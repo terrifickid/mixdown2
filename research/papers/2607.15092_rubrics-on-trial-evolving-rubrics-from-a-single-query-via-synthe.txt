@@ -1,0 +1,632 @@
+Preprint
+RUBRICS ON TRIAL: EVOLVING RUBRICS FROM A SIN-
+GLE QUERY VIA SYNTHETIC PAIRWISE EVIDENCE
+Haocheng Yang1
+Licheng Pan2,3
+Xiaoxi Li2
+Zhichao Chen4
+Zhiheng Zhang5
+Yuan Lu2
+Haoxuan Li6∗
+Hao Wang2∗
+1School of Computing, National University of Singapore
+2Xiaohongshu Inc.
+3School of Cyber
+Science and Technology, Zhejiang University
+4School of Intelligence Science and Technology, Peking
+University
+5School of Statistics and Data Science, Shanghai University of Finance and Economics
+6Institute for Artificial Intelligence, Peking University
+hxli@stu.pku.edu.cn, Ho-ward@outlook.com
+ABSTRACT
+Rubrics provide structured, fine-grained signals for training and evaluating large
+language models (LLMs). Yet reliable query-specific rubrics are difficult to con-
+struct. Existing approaches often derive supervision from human-written rubrics,
+preference data, or sampled responses. Direct query-to-rubric generation avoids
+these resources, but provides no explicit check that a plausible rubric is useful.
+Such a rubric may fail to distinguish answer quality, reward an optional style, or pe-
+nalize a valid alternative strategy. We introduce RUBRICS ON TRIAL, a query-only
+framework that evolves a rubric set from an empty set without external annotations
+or model training. It derives supervision solely from synthetic rubric-conditioned
+response pairs and validates each proposed rubric before adding it, screening out
+non-discriminative, over-specific, and style-only candidate rubrics. Experiments
+across five preference benchmark suites demonstrate the effectiveness of RUBRICS
+ON TRIAL, which achieves the best average accuracy and leads on six of seven
+evaluation sets.
+1
+INTRODUCTION
+Reliable reward signals are central to aligning large language models (LLMs) with human preferences,
+motivating reward models that handle implicit or noisy feedback and expose predictive uncertainty
+(Wang et al., 2026; Pan et al., 2026a;b). Yet beyond learning reliably from available feedback, open-
+ended tasks require specifying which dimensions of response quality should be rewarded. Rubrics
+provide a structured interface for this purpose: a rubric set breaks response quality into explicit
+checks, making judgments easier to inspect and reward signals more fine-grained. Recent work on
+long-horizon agents underscores the growing need for transparent evaluation of complex, multi-step
+outputs (Li et al., 2025; 2026b). In evaluation, generated rubric checklists can improve agreement
+between LLM judges and human preferences (Cook et al., 2024). In post-training, rubric-based
+rewards have been used for on-policy reinforcement learning in domains without automatically
+verifiable outcomes (Gunjal et al., 2026). As rubrics become useful for both evaluation and learning,
+a key bottleneck moves upstream: where do reliable, query-specific rubrics come from?
+Many existing approaches rely on annotated or external data, either to train rubric generators or to
+infer and validate rubrics from preference pairs (Liu et al., 2026b;a; Xie et al., 2025; Lv et al., 2026).
+Such supervision can improve discrimination, but collecting preference labels, response pairs, or
+human-written rubrics is costly and ties generation to a dataset. To reduce this cost, annotation-free
+methods generate rubrics directly from a query through one-pass prompting, recursive expansion,
+or multiple evaluator roles (Cook et al., 2024; Gao et al., 2026; Fu et al., 2026). We study this
+strict query-only setting: given only q, evolve R(q) from an empty set. The generator never sees
+benchmark responses, preference labels, reference answers, or reference rubrics and receives no
+model training.
+Removing external supervision creates a rubric-quality gap: a rubric may sound sensible without
+providing a useful quality signal. A useful rubric should distinguish materially better responses
+∗Haoxuan Li and Hao Wang are the corresponding authors.
+1
+arXiv:2607.15092v1  [cs.CL]  16 Jul 2026
+
+Preprint
+from worse ones without rewarding optional surface choices or excluding valid alternative strategies.
+However, direct generation does not explicitly test whether each proposed rubric has these properties,
+and may therefore produce non-discriminative, style-only, or over-specific rubrics (Shen et al., 2026;
+Fu et al., 2026), which may cause reward hacking in rubric-based reinforcement learning (Mahmoud
+et al., 2026).
+Closing this gap requires validating each candidate before it enters the rubric set. At evolution step
+t, the underlying decision is whether a proposed update R′
+t improves on the current set Rt. Yet we
+find empirically that LLMs cannot reliably make this judgment by reading the two abstract rubric
+sets. We instead move the comparison into response space. For each candidate rubric r, we construct
+pairs that preserve all unchanged rubrics but differ in whether r is satisfied, and ask which response
+is better. This turns abstract rubric-set comparison into pairwise response comparison, a task that
+LLM judges handle more reliably (Liusie et al., 2024; Qin et al., 2024).
+RUBRICS ON TRIAL uses two complementary pairs. The local pair begins with a strong response
+a+ satisfying the background rubrics together with r, then makes the smallest coherent edit a−that
+violates r. This tests whether violating r makes an otherwise unchanged response worse. But a
+local edit can overstate the value of r. If a+ is organized around one method, heading, or style,
+removing it may make a−awkward even when q does not require that choice. The alternative pair is
+instead written independently from scratch. It constructs the strongest response b−that satisfies the
+background rubrics while violating r, then minimally repairs it into b+. If b−remains good under
+another solution strategy, r is over-specific. If it remains good without a prescribed surface form, r is
+optional or style-only. A rubric-blind judge compares the two responses within each pair, with both
+pairs presented in both orders. A fixed rule adds r only when both comparisons favor the responses
+satisfying it.
+Starting from an empty rubric set, RUBRICS ON TRIAL applies this test one patch at a time in a
+tree-structured evolution process. A proposer either ADDs one atomic rubric or SPLITs a bundled
+rubric. Accepted rubrics update the current active leaves; rejected proposals leave them unchanged.
+Every decision and its reason enter evolution memory to guide the next proposal. The final rubric set
+is derived only from q and synthetic response comparisons.
+The main contributions of this paper can be summarized as follows: (1) Query-only rubric evolution.
+We evolve a rubric set from scratch, using comparisons of rubric-conditioned response pairs as
+supervision. (2) A complementary two-pair gate. The local pair tests quality discrimination,
+while the from-scratch pair rejects over-specific and optional/style-only rubrics. (3) Empirical
+effectiveness. Across five preference benchmark suites, we demonstrate that RUBRICS ON TRIAL
+achieves the strongest overall preference-judgment performance among query-only and trained rubric
+generators.
+2
+PRELIMINARIES AND RELATED WORK
+2.1
+RUBRIC-BASED EVALUATION
+Let q be a query, y a response, and r a binary rubric that describes one checkable property of a good
+response. A verifier returns v(q, y, r) ∈{0, 1}, indicating whether y passes r. A query-specific
+rubric set R(q) = {r1, . . . , rK} therefore maps a response to a vector of interpretable judgments. An
+evaluator may aggregate this vector to compare responses, while a learning algorithm may reuse the
+individual judgments as fine-grained rewards. Our method generates the rubric set itself and does not
+require a particular weighting rule. In our experiments, unless stated otherwise, we use the uniform
+score
+sR(q, y) =
+X
+r∈R(q)
+v(q, y, r),
+(1)
+so that a pair is predicted by comparing its two scores.
+2.2
+EXISTING RUBRIC GENERATION
+Existing methods obtain rubric-quality signals in two broad ways. Externally supervised methods use
+annotated rubrics or externally provided response preferences. OpenRubrics constructs rubrics from
+contrasts between preferred and rejected responses and trains a prompt-conditioned rubric generator
+2
+
+Preprint
+(Liu et al., 2026b). CDRRM likewise profiles preference pairs before synthesizing discriminative
+rubrics (Liu et al., 2026a). Auto-Rubric uses preference pairs in a propose–evaluate–revise pipeline,
+while query-specific rubric learning for DeepResearch trains on human-labeled report pairs (Xie et al.,
+2025; Lv et al., 2026). These methods show that behavioral supervision can improve rubric quality,
+but require external response data, and several additionally require training a dedicated generator.
+Query-only methods instead construct a rubric for each query without training a task-specific generator
+or receiving external preference data. TICK produces instruction-specific yes/no checklists (Cook
+et al., 2024), while the checklist-generation stage of RocketEval creates an instance-specific grading
+checklist (Wei et al., 2025). RRD samples responses conditioned on the query, then recursively
+decomposes broad rubrics and filters misaligned or redundant criteria (Shen et al., 2026). Qworld
+recursively expands a question into scenarios, perspectives, and binary criteria (Gao et al., 2026),
+and Multi-Role Rubric Generation (MRRG) aggregates criteria proposed by multiple evaluator roles
+(Fu et al., 2026). These methods reduce annotation cost and improve rubric coverage or structure.
+However, the selection of an individual rubric is still mainly determined by generation, decomposition,
+or refinement prompts. A plausible rubric can therefore enter the final set even when it adds little
+discrimination, rewards an optional surface form, or rules out a valid alternative strategy. We target
+this candidate-level validation gap.
+2.3
+PAIRWISE COMPARISON AS RUBRIC SUPERVISION
+Comparing two responses gives an LLM judge a direct behavioral contrast and has been shown
+effective for zero-shot generation evaluation and text ranking (Liusie et al., 2024; Qin et al., 2024).
+Rubric-generation methods also exploit this signal. OpenRubrics, CDRRM, and Auto-Rubric derive
+criteria from preference-labeled response pairs (Liu et al., 2026b;a; Xie et al., 2025). OnlineRubrics
+elicits rubrics from comparisons between current-policy and reference-policy responses (Rezaei et al.,
+2025), while EvoLM co-evolves rubrics and a policy using contrasts between responses from different
+policy checkpoints (Li et al., 2026a). Together, these works establish pairwise response comparison
+as a useful source of rubric supervision, but obtain the compared responses from a dataset or a policy
+trajectory.
+Our framework creates that supervision from the query itself. For each proposed rubric, it synthesizes
+two rubric-conditioned response pairs and asks a rubric-blind judge which response is better within
+each pair. This replaces difficult direct comparison between rubric sets with targeted response
+comparisons. The resulting pairwise acceptance gate screens every proposed ADD or SPLIT before
+the current rubric set is updated, without requiring external response pairs or preference labels.
+2.4
+PROBLEM DEFINITION: QUERY-ONLY RUBRIC EVOLUTION
+We study query-only rubric evolution: given only a query q, the goal is to construct a query-specific
+rubric set R(q) from an empty set, without external supervision or task-specific model training. The
+framework has no access to benchmark responses, preference labels, reference answers, or externally
+written rubrics. We formulate this task as a tree-structured evolution problem, rather than generating
+the complete rubric set in one pass. At evolution step t, the tree Tt records the lineage of accepted
+rubric additions and refinements, Ht stores feedback from earlier proposals, and its active-leaf frontier
+defines the current rubric set
+Rt = Leaves(Tt).
+(2)
+Here Leaves(·) omits the virtual root. Given (q, Rt, Ht), a proposer emits one patch pt. An ADD(r)
+patch proposes attaching one new atomic rubric, while a SPLIT(rp →{r1, . . . , rm}) patch proposes
+retiring a bundled parent and replacing it with atomic children. An accepted patch produces Tt+1 and
+its new frontier Rt+1; a rejected patch leaves the tree unchanged. Thus, the tree preserves how broad
+rubrics are progressively introduced and refined, while its leaves always represent the rubric set used
+for evaluation. Every outcome is appended to memory to produce Ht+1. Initially, T0 contains only
+the virtual root and R0 = H0 = ∅. The output is the final active-leaf set RT .
+3
+
+Preprint
+3
+METHODOLOGY
+3.1
+FRAMEWORK OVERVIEW
+RUBRICS ON TRIAL is a role-specialized multi-agent framework with three LLM roles: a rubric
+proposer, response generators, and a rubric-blind pairwise judge. A deterministic controller maintains
+Tt, Rt, and Ht. At step t, the proposer reads (q, Rt, Ht) and emits a patch pt. An ADD patch
+contains one candidate rubric r; a SPLIT patch contains multiple child rubrics, each of which is
+evaluated separately as a candidate rubric.
+The central decision is whether a candidate rubric should enter the active rubric set. Directly
+comparing Rt with its hypothetical update asks an LLM to judge two abstract rubric sets. We instead
+evaluate the candidate rubric through pairwise response comparisons. For each candidate rubric r,
+the controller first defines the trial background
+Bt =
+Rt,
+for ADD(r),
+Rt \ {rp},
+for each child of SPLIT(rp).
+(3)
+The trial background contains the existing rubrics that must remain satisfied while r is evaluated,
+and it remains unchanged across all four constructed responses. To construct the two pairs, response
+generators are given q, Bt, and the candidate rubric r. Each generator is instructed to produce a
+response that either satisfies or violates r, while satisfying every rubric in Bt. Together, the four
+responses form the local and alternative-answer pairs. The rubric-blind judge then independently
+compares the two responses within each pair, with each pair presented in both orders. It sees only
+q and the responses—not r, Bt, or the plus/minus labels. A fixed lookup maps the two pairwise
+outcomes to an accept/reject decision. The controller updates the tree after an acceptance and records
+every outcome in Ht+1 before the next proposal. Figure 1 summarizes the framework.
+3.2
+RUBRIC-CONDITIONED RESPONSE PAIR CONSTRUCTION
+At step t, consider a candidate rubric r and its trial background Bt. We call the response pairs
+rubric-conditioned because each response generator sees q, Bt, r, and whether its assigned response
+must pass or fail r. Every response must continue to pass all rubrics in Bt; within each pair, the
+intended difference is whether the response passes r. Table 1 summarizes the four constructions.
+Table 1: The two complementary rubric-conditioned pairs. Pass/fail refers to rubric satisfaction, not
+the final admission decision.
+Response Background Bt Candidate rubric r Construction
+a+
+✓Pass
+✓Pass
+Generate a response from scratch; maximize quality while
+passing Bt and r.
+a−
+✓Pass
+✗Fail
+Minimally edit a+; make it fail only r while preserving its
+strategy and satisfying Bt.
+b−
+✓Pass
+✗Fail
+Generate a response from scratch; maximize quality while
+passing Bt and failing r.
+b+
+✓Pass
+✓Pass
+Minimally repair b−; pass r while preserving b−’s strategy,
+content, and satisfaction of Bt.
+Local edit pair.
+We first generate a strong a+ from scratch that passes Bt ∪{r}. We then minimally
+edit it into a−, which fails only the candidate rubric r while continuing to pass every rubric in Bt.
+Comparing a+ with a−tests whether violating r makes an otherwise unchanged response materially
+worse. Because a−is derived from a+, however, this comparison may depend on the particular
+strategy or surface form around which a+ was written.
+Alternative-answer pair.
+We therefore generate b−independently from scratch as the strongest
+response that passes Bt while failing r, and then minimally repair it into b+. This pair tests whether a
+response can remain fully correct, compliant, and useful without satisfying the candidate rubric. If b−
+solves the task through another valid strategy and remains as good as b+, then r is over-specific. If
+b−is equally good while omitting an unrequested heading, list format, length, or stylistic choice, then
+4
+
+Preprint
+Figure 1: Overview of RUBRICS ON TRIAL. At evolution step t, a proposer suggests an ADD or
+SPLIT patch. Response generators construct two rubric-conditioned pairs for each candidate rubric
+under the same trial background Bt. A rubric-blind judge independently compares each pair in both
+orders. A deterministic lookup decides whether the patch updates the active-leaf rubric set, while
+both accepted and rejected outcomes enter evolution memory.
+r is optional or style-only. Generating b−from scratch allows the model to find a strong alternative
+that does not rely on r. This prevents a poor edit of a+ from making r appear more useful than it is.
+Construction verification.
+Before either pair is judged, a rubric-aware verifier checks that every
+response satisfies all rubrics in Bt and that its assigned pass/fail condition for r holds. A response
+that fails any check is regenerated. If no valid construction is obtained within a fixed retry budget,
+the trial is treated as inconclusive and r is not admitted at that step. The subsequent pairwise judge
+remains rubric-blind.
+3.3
+RUBRIC-BLIND PAIRWISE GATE
+The judge evaluates the local and alternative pairs independently. For each pair, it receives only q and
+the two responses; it does not see the candidate rubric r, the trial background Bt, the construction
+instructions, or the plus/minus labels. Each pair is presented in both orders. An order-consistent
+result is normalized as the plus response being better, the responses being equivalent, or the minus
+response being better. Let Ja and Jb denote the outcomes for the local and alternative pairs. Table 2
+gives the terminal lookup rule.
+The gate accepts the candidate rubric only in the first row. The asymmetric case a+ ≃a−but
+b+ ≻b−, and any order conflict, do not support a clear decision; we reconstruct and rejudge only the
+ambiguous pair. An unstable comparison provides no reliable evidence, so r is not added at this step.
+We do not conclude that r is inherently invalid or harmful.
+5
+
+Preprint
+Table 2: Pairwise gate. The interpretation is also stored as feedback for subsequent proposals.
+Ja
+Jb
+Decision
+Interpretation
+a+ ≻a−
+b+ ≻b−
+✓ACCEPT In both constructed contexts, satisfying r improves
+response quality.
+a+ ≻a−
+b+ ≃b−
+✗REJECT
+The local edit becomes worse, but a separately written
+response is equally good without r (over-specific).
+a+ ≃a−
+b+ ≃b−
+✗REJECT
+Both pairs remain equally good with or without r
+(optional or style-only).
+Either pair prefers its minus response ✗REJECT
+Enforcing r makes a response worse (harmful).
+3.4
+TREE-STRUCTURED RUBRIC EVOLUTION
+The evolution tree records how accepted ADD and SPLIT operations update the active rubric set.
+Algorithm 1 gives the complete procedure, including the pairwise trial for every candidate rubric and
+the two update rules. PAIRWISETRIAL returns the gate decision and feedback, which contains the
+gate interpretation and, when applicable, a compact counterexample for evolution memory.
+Algorithm 1 Tree-structured query-only rubric evolution.
+1: function PAIRWISETRIAL(q, Bt, r)
+2:
+(a+, a−) ←BUILDVERIFIEDLOCALPAIR(q, Bt, r)
+3:
+(b−, b+) ←BUILDVERIFIEDALTERNATIVEPAIR(q, Bt, r)
+4:
+Ja ←BLINDCOMPAREBOTHORDERS(q, a+, a−)
+5:
+Jb ←BLINDCOMPAREBOTHORDERS(q, b+, b−)
+6:
+(decision, feedback) ←LOOKUP(Ja, Jb)
+7:
+return (decision, feedback)
+8:9: function EVOLVERUBRICTREE(q)
+10:
+T0 ←{virtual root}; R0 ←∅; H0 ←∅; t ←0
+11: while the evolution budget is not exhausted do
+12:
+pt ←PROPOSE(q, Rt, Ht)
+13:
+Tt+1 ←Tt; outcomest ←∅
+14:
+if pt = ADD(r) then
+15:
+Bt ←Rt
+16:
+(decision, feedback) ←PAIRWISETRIAL(q, Bt, r)
+17:
+outcomest ←{(r, decision, feedback)}
+18:
+if decision = ACCEPT then
+19:
+Tt+1 ←ADDLEAF(Tt, r)
+20:
+end if
+21:
+else if pt = SPLIT(rp →{r1, . . . , rm}) then
+22:
+Bt ←Rt \ {rp}
+23:
+for i = 1, . . . , m do
+24:
+(decisioni, feedbacki) ←PAIRWISETRIAL(q, Bt, ri)
+25:
+end for
+26:
+outcomest ←{(ri, decisioni, feedbacki)}m
+i=1
+27:
+acceptedt ←{ri : decisioni = ACCEPT}
+28:
+if acceptedt = {r1, . . . , rm} or SAFEPARTIAL(acceptedt, outcomest) then
+29:
+Tt+1 ←REPLACELEAF(Tt, rp, acceptedt)
+30:
+end if
+31:
+end if
+32:
+Rt+1 ←Leaves(Tt+1)
+33:
+Ht+1 ←RECORD(Ht, pt, outcomest)
+34:
+t ←t + 1
+35: end while
+36: return Rt
+An accepted ADD attaches a new rubric r as an active leaf. For SPLIT(rp →{r1, . . . , rm}), every
+child is evaluated against the same Bt = Rt \ {rp}; neither the parent nor any sibling is included in a
+child’s trial background. A committed split retires rp and attaches its accepted children. Rejected
+patches leave Tt+1 = Tt, and at every step the active leaves form Rt+1.
+Ordinarily, a split is committed only when all children pass. We allow a partial split when at least
+one child passes and every omitted child receives a stable over-specific or optional/style rejection.
+A harmful or inconclusive child result leaves the entire patch unchanged. Evolution memory Ht+1
+records the patch, each decision, its plain-language reason, and a compact counterexample. For
+6
+
+Preprint
+example, an over-specific rejection stores the valid b−strategy so that the next proposer does not
+restate the same strategy as another universal requirement. Rejected operations guide subsequent
+proposals without entering the active rubric set.
+4
+EXPERIMENTS
+Benchmarks and metric.
+We first evaluate whether query-only rubric evolution produces rubric
+sets that support accurate pairwise preference judgments. Our evaluation covers five benchmark
+suites and seven evaluation sets: JudgeBench (Tan et al., 2025), RM-Bench Chat (Liu et al., 2024),
+RewardBench Chat and Chat-Hard (Lambert et al., 2024), RewardBench 2 Precise-IF and Focus
+(Malik et al., 2026), and RubricBench (Zhou et al., 2026). We report pairwise accuracy on every set,
+assigning 0.5 credit when the two responses receive equal rubric scores.
+Baselines.
+We compare against two groups of rubric generators. The query-only baselines—Direct-
+Generate, TICK (Cook et al., 2024), and RocketEval (Wei et al., 2025)—construct a rubric from
+the query without training a task-specific generator. The trained open-weight baselines—Rubric-
+RM-8B (Liu et al., 2026b), Rubric-ARM-8B (Xu et al., 2026), and Rubric-ARROW-8B (Jiang et al.,
+2026)—learn dedicated rubric generators from external data.
+Implementation details.
+For a controlled comparison, all API-based query-only methods use
+Gemini 3.5 Flash for rubric generation, and all methods use Gemini 3.1 Pro as the shared verifier.
+Our rubric proposer and alternative-pair generator use temperatures of 0.7 and 0.2, respectively; all
+other decoding temperatures, including those of every baseline generator and the shared verifier, are
+set to 0.
+Results & Analysis.
+Table 3 reports the pairwise preference accuracy of all rubric generators.
+Table 3: Pairwise preference accuracy (%) across seven evaluation sets from five benchmark suites.
+JudgeBench
+RM-Bench
+RewardBench
+RewardBench 2
+RubricBench
+Avg.
+Method
+All
+Chat
+Chat
+Chat-Hard
+Precise-IF
+Focus
+All
+Query-only baselines
+Direct-Generate
+82.90
+66.41
+86.31
+71.38
+70.52
+83.00
+53.66
+73.45
+TICK
+91.21
+66.02
+81.84
+75.22
+75.31
+84.98
+54.80
+75.63
+RocketEval
+83.15
+69.77
+87.99
+74.23
+74.27
+87.61
+58.33
+76.48
+Trained open-weight baselines
+Rubric-RM-8B
+73.95
+70.54
+87.43
+71.82
+69.06
+87.31
+53.75
+73.41
+Rubric-ARM-8B
+76.69
+72.22
+80.45
+78.84
+71.67
+87.78
+54.88
+74.65
+Rubric-ARROW-8B
+64.60
+67.05
+74.16
+77.30
+71.35
+87.34
+54.23
+70.86
+RUBRICS ON TRIAL (Ours)
+88.55
+74.16
+92.18
+80.48
+76.88
+89.09
+61.20
+80.36
+Note: Higher is better. Avg. is the unweighted mean across the seven evaluation sets. The best result in each column is bolded.
+We have the following observations: ❶Direct rubric generation is unreliable without a quality
+signal. Although a one-pass generator can produce plausible rubrics from the query, it receives no
+supervision that distinguishes a useful rubric from a merely reasonable-sounding one. It therefore
+has no mechanism to identify or correct poor rubrics before they enter the final set. ❷Existing
+generators can propose useful rubrics but cannot ensure their quality. Query-only and trained
+generators both perform well on individual benchmarks, showing that they can recover important
+aspects of response quality. However, their rankings vary substantially across evaluation sets because
+they lack candidate-level validation. Over-specific requirements and shallow criteria based on format
+or style can therefore remain in the rubric set and degrade preference judgments. ❸Pairwise
+validation enables RUBRICS ON TRIAL to produce consistently high-quality rubrics. RUBRICS
+ON TRIAL obtains the highest accuracy on six of the seven evaluation sets, improving over the
+strongest baseline in each of these columns by 1.31–4.19 percentage points. It also outperforms every
+trained open-weight generator on all seven sets. The only exception is JudgeBench, where RUBRICS
+ON TRIAL ranks second to TICK (88.55 versus 91.21). By admitting a candidate rubric only after
+both complementary response-pair checks support it, RUBRICS ON TRIAL filters out low-value,
+over-specific, and style-level rubrics before they affect the final rubric set.
+7
+
+Preprint
+5
+CONCLUSION
+In this work, we introduced RUBRICS ON TRIAL, a query-only framework that evolves a rubric set
+from an empty set using synthetic rubric-conditioned response pairs. Rather than directly comparing
+abstract rubric sets, the framework tests each candidate rubric through two complementary response
+comparisons. The local pair evaluates whether violating the candidate makes an otherwise matched
+response worse, while the alternative-answer pair checks whether another correct strategy can remain
+equally strong without it. Accepted ADD and SPLIT operations update a tree-structured rubric set,
+and rejected proposals provide feedback for subsequent evolution. Across five preference benchmark
+suites and seven evaluation sets, RUBRICS ON TRIAL achieves the best average accuracy and the
+highest accuracy on six sets, demonstrating the effectiveness of pairwise validation for query-specific
+rubric generation.
+Limitations & Future Work.
+Our current experiments focus primarily on preference benchmarks,
+which measure whether generated rubrics can discriminate between responses in agreement with
+human preferences. Although this provides broad evidence for rubric quality in evaluation, it does
+not yet establish whether the resulting rubric signals improve downstream reinforcement learning
+or policy performance. Future work will therefore evaluate RUBRICS ON TRIAL in rubric-based
+post-training. We also have not yet conducted systematic component ablations or sensitivity analyses.
+These studies should isolate the contributions of the local pair, alternative-answer pair, tree-structured
+evolution, and evolution memory, and examine sensitivity to the evolution budget, generator and
+judge models, and decoding settings. Finally, because the framework relies on synthetic responses
+and LLM pairwise judgments, broader model families, task domains, and human evaluation are
+needed to characterize its robustness.
+REFERENCES
+Jonathan Cook, Tim Rockt¨aschel, Jakob Foerster, Dennis Aumiller, and Alex Wang. TICKing
+all the boxes: Generated checklists improve LLM evaluation and generation. arXiv preprint
+arXiv:2410.03608, 2024.
+Dazhi Fu, Jiuding Yang, Yiwen Guo, and Jicong Fan. Many voices, one reward: Multi-role rubric
+generation for LLM judging and reward modeling. arXiv preprint arXiv:2607.01830, 2026.
+Shanghua Gao, Yuchang Su, Pengwei Sui, Curtis Ginder, and Marinka Zitnik. Qworld: Question-
+specific evaluation criteria for LLMs. arXiv preprint arXiv:2603.23522, 2026.
+Anisha Gunjal, Anthony Wang, Elaine Lau, Vaskar Nath, Yunzhong He, Bing Liu, and Sean M.
+Hendryx. Rubrics as rewards: Reinforcement learning beyond verifiable domains. In The Four-
+teenth International Conference on Learning Representations, 2026.
+Haoxiang Jiang, Zihan Dong, Tianci Liu, Wanying Wang, Ran Xu, Tony Yu, Linjun Zhang, and Haoyu
+Wang. RUBRIC-ARROW: Alternating pointwise rubric reward modeling for LLM post-training in
+non-verifiable domains. arXiv preprint arXiv:2605.29156, 2026.
+Nathan Lambert, Valentina Pyatkin, Jacob Morrison, LJ Miranda, Bill Yuchen Lin, Khyathi Chandu,
+Nouha Dziri, Sachin Kumar, Tom Zick, Yejin Choi, Noah A. Smith, and Hannaneh Hajishirzi.
+RewardBench: Evaluating reward models for language modeling. arXiv preprint arXiv:2403.13787,
+2024.
+Shuyue Stella Li, Rui Xin, Teng Xiao, Yike Wang, Rulin Shao, Zoey Hao, Melanie Sclar, Sewoong
+Oh, Faeze Brahman, Pang Wei Koh, and Yulia Tsvetkov. EvoLM: Self-evolving language models
+through co-evolved discriminative rubrics. arXiv preprint arXiv:2605.03871, 2026a.
+Xiaoxi Li, Jiajie Jin, Guanting Dong, Hongjin Qian, Yongkang Wu, Ji-Rong Wen, Yutao Zhu, and
+Zhicheng Dou. WebThinker: Empowering large reasoning models with deep research capability.
+In Advances in Neural Information Processing Systems, volume 38, 2025.
+Xiaoxi Li, Wenxiang Jiao, Jiarui Jin, Guanting Dong, Jiajie Jin, Yinuo Wang, Hao Wang, Yutao Zhu,
+Ji-Rong Wen, Yuan Lu, and Zhicheng Dou. DeepAgent: A general reasoning agent with scalable
+toolsets. In Proceedings of the ACM Web Conference 2026, 2026b.
+8
+
+Preprint
+Dengcan Liu, Fengkai Yang, Xiaohan Wang, Shurui Yan, Jiajun Chai, Jiahao Li, Yikun Ban, Zhendong
+Mao, Wei Lin, and Guojun Yin. CDRRM: Contrast-driven rubric generation for reliable and
+interpretable reward modeling. arXiv preprint arXiv:2603.08035, 2026a.
+Tianci Liu, Ran Xu, Tony Yu, Ilgee Hong, Carl Yang, Tuo Zhao, and Haoyu Wang. OpenRubrics:
+Towards scalable synthetic rubric generation for reward modeling and LLM alignment. In Pro-
+ceedings of the 64th Annual Meeting of the Association for Computational Linguistics (Volume
+1: Long Papers), pp. 17417–17437. Association for Computational Linguistics, 2026b. doi:
+10.18653/v1/2026.acl-long.791.
+Yantao Liu, Zijun Yao, Rui Min, Yixin Cao, Lei Hou, and Juanzi Li. RM-Bench: Benchmarking
+reward models of language models with subtlety and style. arXiv preprint arXiv:2410.16184,
+2024.
+Adian Liusie, Potsawee Manakul, and Mark Gales. LLM comparative assessment: Zero-shot
+NLG evaluation through pairwise comparisons using large language models. In Proceedings of
+the 18th Conference of the European Chapter of the Association for Computational Linguistics
+(Volume 1: Long Papers), pp. 139–151. Association for Computational Linguistics, 2024. doi:
+10.18653/v1/2024.eacl-long.8.
+Changze Lv, Jie Zhou, Wentao Zhao, Jingwen Xu, Zisu Huang, Muzhao Tian, Shihan Dou, Tao
+Gui, Le Tian, Xiao Zhou, Xiaoqing Zheng, Xuanjing Huang, and Jie Zhou. Learning query-
+specific rubrics from human preferences for deepresearch report generation. arXiv preprint
+arXiv:2602.03619, 2026.
+Anas Mahmoud, MohammadHossein Rezaei, Zihao Wang, Anisha Gunjal, Bing Liu, and Yunzhong
+He. Reward hacking in rubric-based reinforcement learning. arXiv preprint arXiv:2605.12474,
+2026.
+Saumya Malik, Valentina Pyatkin, Sander Land, Jacob Morrison, Noah A. Smith, Hannaneh Ha-
+jishirzi, and Nathan Lambert. RewardBench 2: Advancing reward model evaluation. In The
+Fourteenth International Conference on Learning Representations, 2026.
+Licheng Pan, Haocheng Yang, Haoxuan Li, Yunsheng Lu, Yongqi Tong, Yinuo Wang, Shijian Wang,
+Zhixuan Chu, Lei Shen, Yuan Lu, and Hao Wang. Optimal transport for LLM reward modeling
+from noisy preference. arXiv preprint arXiv:2605.06036, 2026a.
+Licheng Pan, Haocheng Yang, Haoxuan Li, Yichen Sun, Yunsheng Lu, Shijian Wang, Lei Shen, Yuan
+Lu, Zhixuan Chu, and Hao Wang. Uncertainty-aware reward modeling for stable RLHF. arXiv
+preprint arXiv:2606.19818, 2026b.
+Zhen Qin, Rolf Jagerman, Kai Hui, Honglei Zhuang, Junru Wu, Le Yan, Jiaming Shen, Tianqi Liu,
+Jialu Liu, Donald Metzler, Xuanhui Wang, and Michael Bendersky. Large language models are
+effective text rankers with pairwise ranking prompting. In Findings of the Association for Compu-
+tational Linguistics: NAACL 2024, pp. 1504–1518. Association for Computational Linguistics,
+2024. doi: 10.18653/v1/2024.findings-naacl.97.
+MohammadHossein Rezaei, Robert Vacareanu, Zihao Wang, Clinton Wang, Bing Liu, Yunzhong He,
+and Afra Feyza Aky¨urek. Online rubrics elicitation from pairwise comparisons. arXiv preprint
+arXiv:2510.07284, 2025.
+William F. Shen, Xinchi Qiu, Chenxi Whitehouse, Lisa Alazraki, Shashwat Goel, Francesco Barbieri,
+Timon Willi, Akhil Mathur, and Ilias Leontiadis. Rethinking rubric generation for improving LLM
+judge and reward modeling for open-ended tasks. arXiv preprint arXiv:2602.05125, 2026.
+Sijun Tan, Siyuan Zhuang, Kyle Montgomery, William Y. Tang, Alejandro Cuadron, Chenguang
+Wang, Raluca Ada Popa, and Ion Stoica. JudgeBench: A benchmark for evaluating LLM-based
+judges. In The Thirteenth International Conference on Learning Representations, 2025.
+Hao Wang, Haocheng Yang, Licheng Pan, Lei Shen, Xiaoxi Li, Yinuo Wang, Zhichao Chen, Yuan Lu,
+Haoxuan Li, and Zhouchen Lin. ImplicitRM: Unbiased reward modeling from implicit preference
+data for LLM alignment. arXiv preprint arXiv:2603.23184, 2026.
+9
+
+Preprint
+Tianjun Wei, Wei Wen, Ruizhi Qiao, Xing Sun, and Jianghong Ma. RocketEval: Efficient automated
+LLM evaluation via grading checklist. In The Thirteenth International Conference on Learning
+Representations, 2025.
+Lipeng Xie, Sen Huang, Zhuo Zhang, Anni Zou, Yunpeng Zhai, Dingchao Ren, Kezun Zhang,
+Haoyuan Hu, Boyin Liu, Haoran Chen, Zhaoyang Liu, and Bolin Ding. Auto-rubric: Learning to
+extract generalizable criteria for reward modeling. arXiv preprint arXiv:2510.17314, 2025.
+Ran Xu, Tianci Liu, Zihan Dong, Tony Yu, Ilgee Hong, Carl Yang, Linjun Zhang, Tao Zhao,
+and Haoyu Wang. Alternating reinforcement learning for rubric-based reward modeling in non-
+verifiable LLM post-training. arXiv preprint arXiv:2602.01511, 2026.
+Junyi Zhou, Qiyuan Zhang, Yufei Wang, Fuyuan Lyu, Yidong Ming, Can Xu, Qingfeng Sun, Kai
+Zheng, Peng Kang, Xue Liu, and Chen Ma. RubricBench: Aligning model-generated rubrics with
+human standards. In Proceedings of the 64th Annual Meeting of the Association for Computational
+Linguistics (Volume 1: Long Papers), pp. 31179–31200. Association for Computational Linguistics,
+2026. doi: 10.18653/v1/2026.acl-long.1439.
+10

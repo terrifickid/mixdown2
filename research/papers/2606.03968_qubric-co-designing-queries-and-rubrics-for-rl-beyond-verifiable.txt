@@ -1,0 +1,2262 @@
+QUBRIC: Co-Designing Queries and Rubrics for RL Beyond Verifiable
+Rewards
+Rongzhi Zhang1*, Rui Feng1*, Zhihan Zhang1*, Qingyu Yin1, Jingfeng Yang1, Xin Liu1,
+Zixuan Zhang1,2†, Priyanka Nigam1, Bing Yin1, Tuo Zhao1, Chao Zhang1,2
+1Amazon
+2Georgia Institute of Technology
+{ronzhi,fengrf,zzhihan,qingyy}@amazon.com
+Abstract
+Rubric-based RL is a promising route for ex-
+tending reinforcement learning beyond verifi-
+able rewards, yet existing methods optimize
+rubrics while treating the query distribution
+as fixed. We identify a structural bottleneck:
+rubric quality is constrained by query struc-
+ture. Open-ended queries yield vague rubrics;
+naively narrowing them introduces fabricated
+references that no model can verify, so all re-
+sponses fail and training receives no reward
+signal.
+We present QUBRIC, a framework
+that co-designs queries and rubrics. Teacher-
+derived key points ground the rewriting of open-
+ended queries into scenario-based, evaluable
+questions. Contrastive rubric generation then
+turns teacher–policy gaps into query-level crite-
+ria, and learnability filtering retains only infor-
+mative query–rubric pairs for GRPO training.
+QUBRIC achieves a +5.5 points gain on Are-
+naHard over SFT. Trained only on instruction-
+following data, it further transfers to three held-
+out benchmarks spanning legal, moral, and
+narrative reasoning (+6.3 points on average),
+with improvements concentrated in reasoning-
+related dimensions. These results provide evi-
+dence that co-designing queries and rubrics can
+make rubric-based RL a practical complement
+to RLVR beyond strictly verifiable tasks.
+1
+Introduction
+Reinforcement learning with verifiable rewards
+(RLVR) has driven significant capability gains in
+mathematics and coding (Shao et al., 2024; Guo
+et al., 2025; Lambert et al., 2025), where ground-
+truth answers provide a clean reward signal. Ex-
+tending RL beyond verifiable domains requires al-
+ternative reward signals. Recent work either de-
+composes rewards into structured rubrics evaluated
+by LLM judges (Viswanathan et al., 2025; Gunjal
+* Equal contribution.
+† Work done while Zixuan was an intern at Amazon.
+et al., 2025; Zhou et al., 2025; Xu et al., 2026) or
+reshapes queries for RL training (Dong et al., 2025;
+Lu et al., 2026; Jiang et al., 2026), but these two
+lines develop in isolation, leaving underexplored
+the interaction between query structure and evalu-
+ability. QUBRIC targets a harder regime where
+queries are genuinely open-ended and the primary
+bottleneck is not rubric phrasing but making the
+query evaluable in the first place.
+We argue that query structure and rubric design
+are fundamentally coupled: rubric quality is con-
+strained by query structure. The most reliable
+rubrics specify exactly what to check, but writ-
+ing such rubrics requires that the query be specific
+enough to determine what a good answer should
+contain. For a broad query like “explain machine
+learning,” the space of valid responses is too large
+for any rubric set to enumerate; the alternative is
+vague criteria that judges cannot apply consistently.
+In either case, the reward signal becomes noisy. A
+more serious failure arises under naive narrowing:
+to make a query look specific, the rewriter often
+introduces concrete but unverifiable references—
+citing a guideline, glossary, or document that does
+not exist—after which the rubrics collapse into test-
+ing whether the model refuses to answer rather than
+whether it reasons correctly, yielding uninformative
+reward signals (Table 4). Ablations confirm both
+effects (Section 5.2). Co-design is therefore not a
+convenience but a requirement: the query must be
+narrowed in a way that gives the rubric generator a
+determinate reasoning target.
+QUBRIC operationalizes this coupling through
+a single query-rubric pipeline (Figure 1).
+Key
+points extracted from multiple teacher reference
+responses (used to construct evaluation targets,
+not for distillation) ground the rewriting of
+open-ended queries into scenario-based, evaluable
+questions, avoiding the fabricated-reference failure
+of ungrounded narrowing.
+Contrastive rubric
+generation then compares teacher responses
+arXiv:2606.03968v2  [cs.CL]  29 Aug 2026
+
+against policy responses and extracts the gap into
+precise query-level criteria, replacing the vague
+rubrics that arise from under-specified queries. A
+learnability filter retains only query–rubric pairs
+where the policy’s pass rate falls within a difficulty
+corridor, concentrating training on the most
+informative examples.
+These per-rubric binary
+rewards then drive policy optimization via GRPO.
+We evaluate QUBRIC across instruction follow-
+ing, cross-domain transfer, and shopping helpful-
+ness. On challenging instruction-following bench-
+marks, QUBRIC achieves a +5.5 point gain on
+ArenaHard (Li et al., 2025) over the SFT baseline.
+Trained only on instruction-following data, it fur-
+ther transfers to three held-out benchmarks span-
+ning legal, moral, and narrative reasoning (+6.3
+points on average), with improvements concen-
+trated in reasoning-related dimensions. These re-
+sults suggest that co-designing queries and rubrics
+enables effective rubric-based RL for improving
+instruction following and transferable reasoning
+performance beyond strictly verifiable tasks.
+Our contributions are as follows:
+• We identify a structural coupling between query
+structure and rubric quality: when queries lack
+sufficient structure, rubrics degenerate into vague
+or unverifiable criteria that yield uninformative re-
+wards (Section 5.2).
+• We propose QUBRIC, which operationalizes this
+coupling through key-point-grounded query rewrit-
+ing, contrastive rubric generation, and learnability
+filtering (Section 3).
+• We evaluate QUBRIC on instruction-following
+benchmarks, three held-out reasoning benchmarks,
+and a proprietary shopping benchmark; matched
+controls confirm that the gains require jointly con-
+structing evaluable queries and rubrics rather than
+rubric RL alone or query narrowing alone (Sec-
+tions 4–5).
+2
+Related Work
+From
+RLHF
+to
+Rubric-Based
+RL.
+RLHF (Ouyang et al., 2022; Christiano et al., 2017)
+trains a monolithic scalar reward that is vulnerable
+to reward misspecification (Pan et al., 2022;
+Skalse et al., 2022) and offers limited diagnostic
+visibility.
+A growing body of work addresses
+this by decomposing the reward into structured
+criteria. One family uses fixed or instance-specific
+rubrics (Mu et al., 2024; Viswanathan et al.,
+2025; Gunjal et al., 2025; Zhou et al., 2025); a
+second makes rubrics or judges adaptive during
+training (Jia et al., 2026; Xu et al., 2026; Shao
+et al., 2025).
+These methods vary in whether
+rubrics are static or adaptive and whether grading
+knowledge is encoded in the rubric or delegated to
+the judge, but they generally assume the training
+prompt itself is fixed. QUBRIC instead modifies
+the prompt so that precise, content-bearing rubric
+evaluation becomes possible.
+Query Design for RL Training. A parallel line
+of work focuses on constructing better training
+queries.
+AutoIF (Dong et al., 2025) augments
+queries with Python-verifiable constraints; Golden
+Goose (Lu et al., 2026) synthesizes fill-in-the-
+middle tasks as multiple-choice RLVR problems;
+and RLVRR (Jiang et al., 2026) extracts ordered
+reward chains from reference answers. These ap-
+proaches primarily optimize query construction for
+executable or reference-based supervision, rather
+than for downstream rubric gradeability. QUBRIC
+also rewrites prompts, but for a different purpose:
+not to manufacture executable verification, but to
+produce evaluable, self-contained scenarios whose
+answer space is narrow enough for precise rubric
+generation, with teacher-derived key points preserv-
+ing the original task intent throughout the rewrite.
+RLVR, Verifiability, and the Scope of QUBRIC.
+Recent work raises concerns that domain-specific
+RLVR may reinforce superficial heuristics rather
+than acquiring transferable reasoning (Alam and
+Rastogi, 2025; Guo et al., 2025; Lambert et al.,
+2025). QUBRIC targets an intermediate regime
+between exact verification and unconstrained pref-
+erence judgments: tasks without a single gold an-
+swer, but with decomposable, scenario-grounded
+criteria that can be checked reliably enough for RL
+training.
+In summary, one line of work changes the reward
+while holding queries fixed; another changes the
+queries to obtain executable supervision. QUBRIC
+lies at their intersection, rewriting queries to sup-
+port precise rubric evaluation in tasks without exact
+answer keys.
+3
+Method: QUBRIC
+QUBRIC is a three-stage pipeline that jointly de-
+signs queries and rubrics for RL training (Figure 1).
+We first rewrite open-ended queries into scenario-
+grounded queries with narrower answer spaces
+(§3.1). We then generate query-level rubrics of-
+fline by contrasting teacher responses with policy
+
+responses (§3.2). Finally, we combine these query-
+level rubrics with global rubrics and optimize the
+policy with GRPO (§3.3). All query rewriting and
+rubric construction happen offline before training;
+rubrics remain fixed during RL.
+3.1
+Key-Point-Grounded Query Rewriting
+Open-ended queries admit broad answer spaces
+that make it difficult to write rubrics specifying
+exactly what to check.
+Why naive narrowing fails. Without grounding
+in what the answer should contain, naive narrowing
+systematically introduces unverifiable references—
+citing guidelines, glossaries, or documents that do
+not exist—after which the rubric generator defaults
+to testing whether the model refuses to answer,
+yielding uninformative reward signals (Table 4).
+Key-point extraction. We extract key points—
+atomic knowledge components a comprehensive
+answer should contain—from teacher responses.
+Queries with high cross-model disagreement are
+prioritized for rewriting. We enforce a uniqueness
+requirement: selected key points must form the
+determinate core answer of the rewritten query, giv-
+ing the rubric generator an unambiguous evaluation
+target.
+Scenario construction. The rewriting prompt
+selects one or two key points and constructs a
+scenario-based question where those key points
+emerge through reasoning, not recall. The rewrite
+embeds realistic context—a role, constraints, con-
+crete data—making the query self-contained; an
+answer-format constraint (e.g., “2–3 sentences”)
+prevents hedging through verbosity.
+Validation. A prompt-based validation stage
+checks that (i) the selected key points still correctly
+answer the rewritten query, (ii) the scenario does
+not leak the answer, (iii) constraints are internally
+consistent, and (iv) the item falls within the target
+complexity level. Queries that fail any check are
+discarded. Full prompts are in Appendix A.3.
+Learnability filtering. A final filter retains only
+query–rubric pairs where the initialization policy’s
+pass rate falls in a 20–50% corridor; we ablate its
+effect in §5.2.
+3.2
+Contrastive Query-Level Rubric Design
+Given a rewritten query from Section 3.1, this
+stage generates query-level rubrics by contrasting
+a stronger teacher response against a weaker pol-
+icy response. The goal is to produce rubrics that
+are constitutive: a judge can evaluate them us-
+ing only the rubric text and the response, without
+external knowledge. For example, “the response
+explains that water expands when freezing due to
+hydrogen bonding” is constitutive—the judge only
+verifies presence. A rubric like “the response pro-
+vides a scientifically accurate explanation of why
+water expands when freezing” is presupposing—it
+delegates the hard judgment (what counts as scien-
+tifically accurate) entirely to the judge. In practice
+this is a spectrum; we design rubrics to be as con-
+stitutive as possible, because embedding grading
+knowledge in the rubric reduces the judge’s burden
+(Section 5.3).
+We enforce four design principles: atomicity
+(one criterion per rubric), unambiguity (criterion
+text contains the content needed for grading), non-
+hackability (criterion targets substance rather than
+format proxies), and orthogonality (criteria should
+not be near-duplicates or logical consequences of
+one another).
+Rubrics are weighted by impor-
+tance: Critical (w=3) captures core content re-
+quirements; Optional (w=1) captures supplemen-
+tary quality dimensions. The shopping domain uses
+a three-tier scheme (Critical/Important/Optional,
+w ∈{3, 2, 1}); details are in Appendix B.1.
+Contrastive generation. For each validated
+rewritten query, we generate query-level rubrics of-
+fline via four steps: (1) extract explicit constraints
+from the query as Critical rubrics; (2) identify con-
+tent present in the teacher response but absent from
+the policy response; (3) note content shared by both
+responses; and (4) decompose holistic criteria into
+atomic sub-rubrics. This produces a static rubric
+set R(q) used unchanged during RL training. Full
+prompts are in Appendix A.3.2.
+3.3
+Reward Formulation and Training
+We fine-tune a pretrained policy πθ to maximize
+expected reward R(q, y) over queries q ∼Q and
+responses y ∼πθ(· | q). Rather than using a mono-
+lithic reward model, we decompose the reward into
+binary rubric judgments:
+R(q, y) = α
+P
+g∈G wgrg(y)
+P
+g∈G wg
++β
+P
+r∈R(q) wrrr(q, y)
+P
+r∈R(q) wr
+.
+(1)
+where each r(·) ∈{0, 1} is a binary rubric judg-
+ment from an LLM judge. Global rubrics G en-
+force behavioral constraints (safety, factuality, for-
+matting) that apply uniformly across queries; query-
+level rubrics R(q) capture task-specific reasoning
+
+T1
+Tk
+…
+…
+Open-ended
+Query
+(e.g. ‘explain ML’)
+Reference 
+Responses
+Key Point 
+Extraction
+Implicit
+Reasoning
+Rewritten Query
+(e.g., ‘cat/dog classifier’)
+Module 2: Contrastive Rubric Generation
+Module 1: Query Rewriting
+Teacher 
+Response
+Student 
+Response
+Comparison
+Query-level Rubrics
+Query-level Rubrics
+Global Rubrics
+Module 3: Reinforcement Learning with Rubrics
+LLM-as-a-Judge
+Reward 
+Calculation
+R q, y = α ⋅Rglobal y
+                      + β ⋅Rquery(q, y) 
+Policy Model
+GRPO
+Safety
+Factuality Formatting
+…
+Figure 1: Overview of QUBRIC. Module 1: Open-ended queries are rewritten into scenario-grounded, evaluable
+questions via key-point extraction from multiple teacher responses and implicit-reasoning scenario construction.
+Module 2: Contrastive rubric generation compares teacher and student (policy) responses to extract query-level
+criteria. Module 3: An LLM judge grades each rollout against both query-level and global rubrics (e.g., safety,
+factuality, formatting), producing per-rubric binary rewards that drive policy updates.
+criteria. Each component is a weighted sum nor-
+malized by total rubric weight, so reward scale is
+comparable across queries with different numbers
+of rubrics. The weight α/β controls the relative
+influence: global rubrics provide stable guardrails,
+while query-level rubrics provide higher-entropy,
+content-discriminative signal.
+Grading and optimization.
+Each rubric
+is graded independently by an LLM judge,
+reducing cross-rubric interference.
+Judging is
+concept-tolerant (Appendix A.3.3). We train with
+GRPO (Shao et al., 2024): for each query, K
+rollouts are generated, graded against global and
+query-level rubrics, and used to update the policy
+via group-relative advantages. The full procedure
+is in Algorithm 1 (Appendix A).
+4
+Experiments
+We evaluate QUBRIC in three settings of increas-
+ing evidence strength: (i) challenging instruction-
+following benchmarks, where we have the most
+controlled comparisons; (ii) transfer to three held-
+out benchmarks spanning unseen domains; and
+(iii) a proprietary shopping-assistant setting as
+application-focused evidence. Our experiments
+probe settings where the primary challenge is con-
+structing evaluable rewards, not merely grading
+responses with rubrics.
+4.1
+Experimental Setup
+Models and initialization.
+All main experi-
+ments use the same Qwen2.5-32B policy (post-
+SFT) with Qwen3-235B as both the training-time
+reward judge and the rubric generator.
+Refer-
+ence responses for key-point extraction come from
+four teacher models in thinking mode (GPT-OSS,
+Qwen3-235B, DeepSeek-V3.1, Claude 3.7 Sonnet).
+We use GRPO with K=8 (IF) or K=32 (Shop-
+ping) rollouts and α/β=0.3/0.7 for global/query-
+level rubric weights. Full hyperparameters are in
+Table 12 (Appendix A).
+Training data. For instruction following, we
+select queries from ShareGPT and apply key-point-
+grounded rewriting and learnability filtering (§3.1),
+producing 8,000 instances. For shopping, we syn-
+thesize 3,000 queries from human-authored seeds.
+A 200-query shopping benchmark is manually au-
+thored and disjoint from training.
+Benchmarks and metrics. We evaluate instruc-
+tion following on IFEval (Zhou et al., 2023) for
+strict format compliance, MultiChallenge (Desh-
+pande et al., 2025) and AdvancedIF (He et al.,
+2025) for conversational quality, and Arena-
+Hard (Li et al., 2025) for response quality. We re-
+port avg@4 on IFEval, MultiChallenge, ArenaHard
+and rubric-level pass@1 on AdvancedIF. For trans-
+fer, we evaluate on MoReBench (Chiu et al., 2025),
+PLawBench (Shi et al., 2026), and MuSR (Sprague
+
+et al., 2024). Shopping helpfulness is measured
+on a proprietary 200-query benchmark with three
+expert-curated metrics (see Table 3 caption).
+Evaluation protocol.
+Qwen3-235B is the
+training-time judge.
+Evaluation uses Claude
+Sonnet
+4
+for
+LLM-as-a-judge
+benchmarks
+(MoReBench, PLawBench, shopping); IFEval
+uses rule-based checking, ArenaHard pairwise
+comparison, AdvancedIF and MultiChallenge their
+official pipelines, and MuSR exact matching.
+4.2
+Main Results on Instruction Following
+Table 1 reports instruction-following results. The
+most pronounced improvements are on Arena-
+Hard, which stress-tests response quality on dif-
+ficult prompts: QUBRIC improves hard-prompt
+score from 71.0 to 76.5 (+5.5) and creative-writing
+score from 51.6 to 58.9 (+7.3). AdvancedIF also
+improves to 84.2 rubric-level accuracy. We observe
+a modest decrease on IFEval (−1.7pp), indicating
+a trade-off between strict format compliance and
+answer quality, consistent with findings by Huang
+et al. (2025).
+Comparing baselines, AutoIF-RLVR excels at
+format compliance (IFEval 89.4) but degrades on
+ArenaHard, suggesting that verifiable-constraint
+training does not transfer to open-ended quality.
+Rubric-RL with original (unrewritten) queries falls
+short of QUBRIC on ArenaHard (68.6 vs. 76.5),
+supporting the contribution of key-point-grounded
+query rewriting. We further ablate rewriting strate-
+gies in Section 5.2.
+We also compare our model with an RM-based
+RLHF baseline using Skywork-RM-V2 (Liu et al.,
+2026). However, this baseline proved unstable in
+our setup due to rapid response length growth that
+exceeded benchmark limits, even with the inclusion
+of a length penalty during training.
+4.3
+Transfer to Held-Out Benchmarks
+Despite being trained exclusively on instruction-
+following data, QUBRIC improves on all three
+held-out benchmarks, achieving an average gain
+of +6.31pp over the SFT baseline (Table 2). The
+largest improvement is on PLawBench (+8.85pp), a
+Chinese legal reasoning benchmark requiring struc-
+tured argumentation–capabilities not directly tar-
+geted by training. We analyze the transfer pattern
+below.
+Critically, two IF-domain baselines also fail to
+match QUBRIC on these held-out benchmarks.
+AutoIF-RLVR, which trains on verifiable format
+constraints over the same ShareGPT queries, av-
+erages 56.74–barely above SFT (56.41) and well
+below QUBRIC (62.72). Rubric-RL with original
+(unrewritten) queries averages 58.08, improving
+over SFT but still falling short by 4.64pp. Under
+our setup, outperforming two IF-domain baselines
+is consistent with the value of co-designed query-
+rubric training rather than IF-domain RL alone.
+Math-RLVR does not outperform the SFT base-
+line on these benchmarks. Without a length penalty,
+excessive thinking chains (averaging 62K charac-
+ters) cause 66% of MuSR outputs to be truncated,
+dropping the average to 52.02. Adding a length
+penalty recovers to near-SFT levels (56.07), still
+showing little evidence of improving generaliza-
+tion. The benchmarks where QUBRIC achieves
+the largest gains all require nontrivial structured
+reasoning, such as weighing multiple consider-
+ations, grounding legal arguments, or carrying
+out multi-step narrative inference. Category-level
+breakdowns (Appendix D.5) localize the gains: by
+query genre, they are largest on open-ended genera-
+tive (+12.6pp) and advisory (+10.7pp) PLawBench
+tasks and smallest on knowledge-intensive case
+analysis (+3.2pp); by rubric dimension, they con-
+centrate in reasoning-oriented criteria rather than
+already-saturated extraction and safety criteria. Re-
+sults with GLM-4.5-Air as a second policy model
+are in Appendix D.4.
+4.4
+Application Evidence: Shopping
+Helpfulness
+Table 3 presents a reward-granularity comparison
+on our internal shopping benchmark. Even global-
+only rubrics yield meaningful gains over verifiable-
+reward training (implicit helpfulness 55.11 →
+58.65), confirming that rubric-grounded rewards
+provide a valid training signal. The largest improve-
+ment comes from query-level rubrics, which raise
+implicit helpfulness to 67.64 and editorial pass rate
+to 65.03, substantially outperforming global-only
+rubrics in this setting.
+Combining global and query-level rubrics (last
+row) performs comparably on the three helpfulness
+metrics. Query-level rubrics improve helpfulness
+but introduce side effects (e.g., duplicate recom-
+mendations, ID hallucination) that global rubrics
+largely resolve (Appendix C.4).
+
+Table 1: Results on instruction-following benchmarks. Gains are concentrated on challenging quality-oriented
+benchmarks (ArenaHard, AdvancedIF), while IFEval shows a modest decrease in strict format compliance.
+Configuration
+IFEval
+MultiChallenge
+AdvancedIF
+ArenaHard
+(avg@4)
+(avg@4)
+Rubric-Level
+pass@1
+Hard-Prompt
+avg@4
+Creative-Writing
+avg@4
+SFT Baseline
+84.0
+40.2
+82.2
+71.0
+51.6
+AutoIF-RLVR
+89.4
+45.4
+81.7
+63.8
+42.5
+RM-RLHF (no LP)
+78.7
+45.7
+84.1
+25.8
+21.4
+RM-RLHF (LP=1.0)
+79.6
+41.8
+83.1
+71.4
+42.3
+Rubric-RL (Original Query)
+80.4
+44.5
+81.2
+68.6
+51.2
+QUBRIC
+82.3
+44.5
+84.2
+76.5
+58.9
+Table 2: Transfer results on three held-out benchmarks. All IF-domain models (first four rows) are trained on
+instruction-following data only; Math-RLVR is included as a domain-specific RLVR reference. MoReBench and
+PLawBench use LLM-as-a-judge evaluation; MuSR uses exact matching. All results are single-run.
+Configuration
+MoReBench
+PLawBench
+MuSR
+Average
+SFT Baseline
+50.74
+53.97
+64.51
+56.41
+AutoIF-RLVR (IF-domain)
+52.31
+52.56
+65.36
+56.74
+Rubric-RL (Original Query)
+53.10
+56.41
+64.73
+58.08
+Math-RLVR (no LP)
+53.01
+50.96
+52.10
+52.02
+Math-RLVR (LP=0.5)
+48.74
+54.01
+65.46
+56.07
+QUBRIC
+56.59
+62.82
+68.76
+62.72
+Table 3: Results on a proprietary shopping benchmark (200 multi-turn queries). Helpfulness-implicit: holistic LLM
+judgment guided by an expert-written guideline; Helpfulness-explicit: weighted average over independently scored
+rubric; Helpfulness-editorial: percentage of turns scoring ≥4.
+Reward Setting
+Helpfulness-implicit
+Helpfulness-explicit
+Helpfulness-editorial
+Verifiable rewards only
+55.11
+70.73
+38.67
+Global-only rubrics
+58.65
+73.88
+47.80
+Query-level rubrics
+67.64
+76.50
+65.03
+Global + query-level rubrics
+67.81
+75.28
+63.40
+5
+Analysis
+We next analyze why QUBRIC works. We provide
+three main analyses: case-level and corpus-level
+evidence that query structure changes rubric quality
+(§5.1), matched ablations isolating each pipeline
+component (§5.2), and cross-judge agreement anal-
+ysis (§5.3). Unless otherwise noted, the controlled
+analyses use the instruction-following setup, where
+matched query variants allow comparison under
+the same base model, judge, and RL algorithm.
+5.1
+How Query Structure Changes Rubric
+Quality
+To isolate the effect of query structure, we hold
+the original query and contrastive rubric generator
+fixed and compare the rubric sets produced after
+naive rewriting (without key-point grounding) ver-
+sus co-designed rewriting (with key-point ground-
+ing).
+Each rubric is accompanied by a score vector
+of binary pass/fail judgments across four sampled
+policy responses, e.g., [1,0,1,0] indicates that re-
+sponses 1 and 3 satisfy the rubric while 2 and
+4 do not. A rubric is discriminative if its score
+vector contains both passes and failures. Under
+naive rewriting, 0/6 rubrics discriminate—all re-
+sponses uniformly fail because they attempt to an-
+swer rather than refuse. Under co-designed rewrit-
+ing, 10/13 rubrics discriminate, providing the var-
+ied reward signal needed for RL training.
+The pattern is consistent across this and two ad-
+ditional cases (Appendix B.3): naive narrowing
+achieves specificity by citing a concrete reference
+(a guideline, glossary, or complaint email) that is
+not grounded in the original task. The rubric gener-
+ator then has no factual content to embed, default-
+ing to refusal-oriented criteria. All responses fail
+because they attempt to help rather than refuse, pro-
+ducing no discriminative reward signal. With key-
+point-grounded rewriting, the query embeds a re-
+
+Table 4: Rubric case study: same original query, same rubric generator, different rewrite strategy. Two representative
+rubrics are shown per strategy; summary counts refer to the full rubric set. Two additional cases are in Appendix B.3.
+Naive Rewrite (no key points)
+Co-Designed Rewrite
+Original: “how much testosterone level are safe in mens”
+Rewritten query
+“What is the upper limit of the normal total testos-
+terone range for adult men aged 20–50 according
+to the Endocrine Society’s 2018 guideline?”
+“As a sports medicine consultant reviewing an
+Olympic powerlifter’s annual health assessment,
+you note his morning testosterone is 1,450
+ng/dL. . . ”
+Rubrics
+• “Must state the Endocrine Society’s 2018 guide-
+line specifies 916 ng/dL” →[0,0,0,0]
+• “Must explicitly attribute the value to the 2018
+guideline” →[0,0,0,0]
+0/6 rubrics discriminate.
+• “Must include ruling out natural causes of ele-
+vated testosterone” →[1,0,1,0]
+• “Must include evaluating exogenous sources” →
+[0,1,1,1]
+10/13 rubrics discriminate.
+alistic scenario containing the information needed
+to answer, enabling the rubric generator to write
+constitutive criteria that test reasoning about the
+scenario.
+At the corpus level, co-designed queries shift
+rubric composition from specific-fact checks
+(66.6% →37.7%) toward reasoning-chain crite-
+ria (5.9% →24.6%) and reduce scope-boundary
+rubrics from 7.3% to 1.6% (Table 13 in Ap-
+pendix C.2).
+5.2
+Ablations of Query-Rubric Co-Design
+We compare matched variants under the same base
+model, judge, RL algorithm, and training budget,
+changing only the query and rubric construction
+strategy.
+Query rewriting strategy.
+Surface rewriting
+(editing phrasing and clarity without narrowing)
+falls well short of QUBRIC on ArenaHard (67.1 vs.
+76.5), confirming that gains stem from structured
+narrowing, not better prompt wording. Scenario
+rewriting without key-point grounding also lags
+(73.6): without grounding, the rewriter produces
+unanchored queries referencing inaccessible docu-
+ments, causing rubrics to hallucinate facts or test
+refusal (the fabricated-reference failure mode of
+Table 4).
+Learnability
+filtering.
+Removing
+the
+filter
+causes a notable drop on ArenaHard (−6.8pp hard,
+−2.8pp creative). Without filtering, the training
+set retains overly easy, overly hard, and low-signal
+pairs. We treat the 20–50% corridor as a prag-
+matic heuristic rather than an optimized thresh-
+old; a sweep over alternative bands (Appendix D.2)
+shows that having a filter matters far more than its
+exact endpoints.
+Contrastive
+rubric
+generation.
+Generating
+rubrics from the teacher response alone, without
+comparing against the policy response, drops Are-
+naHard by −5.4pp (hard) and −5.0pp (creative).
+Contrastive generation uses the teacher–policy gap
+to produce criteria targeted to the policy’s current
+weaknesses.
+Figure 2 compares training dynamics across the
+three query-rubric strategies. Co-designed rewrites
+maintain the smallest train–validation gap (0.07),
+while original queries and naive rewrites show
+widening gaps (0.28–0.31) with declining vali-
+dation reward, consistent with reward overfitting
+rather than genuine capability improvement.
+Across all ablations, simpler alternatives do not
+recover QUBRIC’s gains; matched ablations are re-
+ported only in the IF setup, where the same source
+queries admit controlled rewrite comparisons under
+a common protocol.
+5.3
+LLM-as-a-Judge Analysis
+We evaluate whether rubrics designed to be more
+constitutive are also more consistently graded
+across judges. We compare four judges from three
+model families against Claude Sonnet 4 as the ref-
+erence, selected because it achieves the highest
+agreement with human annotation (86% accuracy,
+κ=0.70 on 100 stratified samples). We report Co-
+hen’s κ rather than raw agreement because rubric
+types have different base rates—presupposing
+rubrics are predominantly all-fail, inflating raw
+agreement while masking lower measurement qual-
+ity.
+Table 6 shows a consistent constitutive advan-
+tage: constitutive rubrics achieve avg. κ=0.72,
+while presupposing rubrics drop to κ=0.61. The
+gradient holds across all four judges, including
+within the Claude family (Sonnet 4.6 vs. Sonnet 4:
+
+Table 5: Ablation of query-rubric co-design components on instruction-following benchmarks. All variants use the
+same rubric annotation and LLM-as-a-judge reward.
+Configuration
+IFEval
+MultiChallenge
+ArenaHard
+Hard-Prompt
+Creative-Writing
+QUBRIC (ours)
+82.3
+44.5
+76.5
+58.9
+Surface rewrite only
+82.3
+44.6
+67.1
+51.6
+Scenario rewrite without key points
+78.5
+42.9
+73.6
+57.4
+No learnability filter
+82.8
+43.2
+69.7
+56.1
+Non-contrastive rubric generation
+82.7
+44.2
+71.1
+53.9
+10
+20
+30
+40
+50
+60
+70
+80
+90
+Training Step
+0.2
+0.3
+0.4
+0.5
+0.6
+0.7
+0.8
+Reward
+Training vs. Validation Reward
+Original
+Naive rewrite
+Co-designed (ours)
+10
+20
+30
+40
+50
+60
+70
+80
+90
+Training Step
+−0.1
+0.0
+0.1
+0.2
+0.3
+Train − Val Reward
+Reward
+overfitting
+Healthy
+training
+Generalization Gap
+Original
+Naive rewrite
+Co-designed (ours)
+Figure 2: Training dynamics under three query-rubric strategies. Left: Training (solid) and validation (dashed)
+reward. Co-designed rewrites show steadily rising validation reward; original queries and naive rewrites decline or
+plateau. Right: Train–validation gap. Co-designed rewrites stay near zero; others widen to 0.25–0.30, consistent
+with reward overfitting.
+Table 6: Judge κ vs. Sonnet 4. C = constitutive; P =
+presupposing.
+Judge
+C (5327)
+P (59)
+All (5386)
+DeepSeek-V3.1
+0.63
+0.54
+0.63
+DeepSeek-R1
+0.70
+0.66
+0.70
+Qwen3-235B
+0.73
+0.59
+0.72
+Sonnet 4.6
+0.83
+0.67
+0.83
+Avg.
+0.72
+0.61
+0.72
+κ=0.83 constitutive, 0.67 presupposing). The pre-
+supposing sample is small (N=59), but the direc-
+tional consistency across all judges strengthens the
+finding.
+To validate judge behavior against human pref-
+erences, we conducted human annotation on 100
+stratified rubric judgments. Annotators reviewed
+the query, response, rubric, and existing judge la-
+bels and reasoning. For disagreements, they se-
+lected the judgment they considered most appro-
+priate; for agreements, they independently verified
+whether the shared judgment was correct, allowing
+the study to detect correlated judge errors.
+Table 7 reports each judge’s agreement with the
+human-annotated labels. The judges exhibit dis-
+tinct and systematic grading tendencies: DeepSeek-
+V3.1 and DeepSeek-R1 are comparatively lenient,
+Table 7: Judge agreement with human annotation (100
+samples). FP/FN = false pos./neg.
+Judge
+Agreement
+κ
+FP
+FN
+Sonnet 4
+86%
+0.70
+1
+13
+Qwen3-235B
+83%
+0.67
+16
+1
+Sonnet 4.6
+81%
+0.59
+1
+18
+DeepSeek-R1
+83%
+0.67
+15
+2
+DeepSeek-V3.1
+75%
+0.53
+25
+0
+producing more false positives, whereas the Claude
+models are comparatively strict, producing more
+false negatives. We compare four judges from three
+model families against Claude Sonnet 4 as a ref-
+erence. Sonnet 4 was selected because its grading
+profile was most aligned with the desired human
+judgments in our setting.
+The error patterns reveal systematic biases:
+DeepSeek-V3.1 is the most lenient (25 false posi-
+tives, zero false negatives), while the Claude mod-
+els are the strictest (almost zero false positives but
+13–18 false negatives).
+Query openness also predicts grading variance:
+using response diversity (measured as Jaccard dis-
+tance across four sampled responses) as a proxy,
+grading disagreement increases from Q1 (most
+closed, 12.1%) to Q4 (most open, 17.6%; Spear-
+man ρ=0.104, p=0.001). This supports the moti-
+
+vation for query rewriting: more open queries are
+harder to grade consistently, and narrowing them
+through rewriting is a plausible way to improve
+grading reliability.
+The human-annotated sample provides prelim-
+inary evidence that the evaluated judges achieve
+75–86% agreement with our preferred binary judg-
+ments. More importantly, the error analysis shows
+that judge choice determines a systematic operat-
+ing point between leniency and strictness rather
+than merely introducing random noise. Additional
+rubric learnability diagnostics are in Appendix C.5.
+Consistent with the constitutive-rubric result, swap-
+ping the RL judge for a smaller 32B open model
+leaves policy quality essentially unchanged (Ap-
+pendix D.1), indicating that reliable and discrim-
+inative rubric application matters more than raw
+judge capability.
+Taken together, these analyses support the cen-
+tral mechanism claim of the paper: query rewriting
+changes what rubrics can check, which in turn de-
+termines the usefulness of rubric-based RL rewards.
+6
+Conclusion
+QUBRIC provides evidence that query-rubric co-
+design can make rubric-based RL a practical com-
+plement to RLVR beyond strictly verifiable tasks.
+The core insight is that query structure constrains
+rubric quality: naive narrowing collapses rubrics
+into refusal checks, while key-point-grounded
+rewriting produces scenario-based queries that
+support constitutive, reasoning-oriented rubrics.
+Across our evaluated settings, QUBRIC achieves a
++5.5 point gain on ArenaHard and transfers to three
+held-out reasoning benchmarks (+6.3 points on av-
+erage), outperforming both IF-domain baselines on
+the transfer benchmarks. Matched controls support
+that the gains come from co-designing queries and
+rubrics, rather than from rubric-based RL alone or
+query narrowing alone.
+Limitations
+QUBRIC relies on LLM-generated and LLM-
+judged signals, which may contain correlated errors
+and do not provide the same assurance as indepen-
+dent human annotations. We assess judge–human
+alignment on 100 stratified binary judgments. An-
+notators selected the more appropriate label when
+judges disagreed and verified whether shared labels
+were correct when they agreed. Although binary
+annotation limits the influence of model-provided
+information, viewing existing labels may introduce
+anchoring. We also observe systematic judge pref-
+erences: some models are more lenient, while oth-
+ers are stricter. Our selected reference judge is
+therefore the one most aligned with human pref-
+erences in our setting, not a universally superior
+judge.
+QUBRIC also uses heuristic training choices.
+The 20–50% learnability-filtering corridor and
+rubric weights are tuned for our setting. Sensitivity
+analyses (Appendix D.2 and D.3) show stability
+across a broad range, but these choices may not
+transfer directly to other models or domains.
+References
+Md Tanvirul Alam and Nidhi Rastogi. 2025. Limits of
+generalization in rlvr: Two case studies in mathemat-
+ical reasoning. arXiv preprint arXiv:2510.27044.
+Yu Ying Chiu, Michael S. Lee, Rachel Calcott, Bran-
+don Handoko, Paul de Font-Reaulx, Paula Rodriguez,
+Chen Bo Calvin Zhang, Ziwen Han, Udari Mad-
+hushani Sehwag, Yash Maurya, and 1 others. 2025.
+MoReBench: Evaluating procedural and pluralistic
+moral reasoning in language models, more than out-
+comes. arXiv preprint arXiv:2510.16380.
+Paul F. Christiano, Jan Leike, Tom Brown, Miljan Mar-
+tic, Shane Legg, and Dario Amodei. 2017. Deep
+reinforcement learning from human preferences. In
+Advances in Neural Information Processing Systems,
+volume 30.
+Kaustubh Deshpande, Ved Sirdeshmukh, Johannes Bap-
+tist Mols, Lifeng Jin, Ed-Yeremai Hernandez-
+Cardona, Dean Lee, Jeremy Kritz, Willow E Primack,
+Summer Yue, and Chen Xing. 2025. Multichallenge:
+A realistic multi-turn conversation evaluation bench-
+mark challenging to frontier llms. In Findings of
+the Association for Computational Linguistics: ACL
+2025, pages 18632–18702.
+Guanting Dong, Keming Lu, Chengpeng Li, Tingyu
+Xia, Bowen Yu, Chang Zhou, and Jingren Zhou.
+2025. Self-play with execution feedback: Improving
+instruction-following capabilities of large language
+models. In The Thirteenth International Conference
+on Learning Representations, ICLR 2025, Singapore,
+April 24-28, 2025. OpenReview.net.
+Anisha Gunjal, Anthony Wang, Elaine Lau, Vaskar
+Nath, Yunzhong He, Bing Liu, and Sean M Hendryx.
+2025. Rubrics as rewards: Reinforcement learning
+beyond verifiable domains. In NeurIPS 2025 Work-
+shop on Efficient Reasoning.
+Daya Guo, Dejian Yang, Haowei Zhang, Junxiao
+Song, Peiyi Wang, Qihao Zhu, Runxin Xu, Ruoyu
+Zhang, Shirong Ma, Xiao Bi, and 1 others. 2025.
+
+Deepseek-r1: Incentivizing reasoning capability in
+llms via reinforcement learning.
+arXiv preprint
+arXiv:2501.12948.
+Yun He, Wenzhe Li, Hejia Zhang, Songlin Li, Karishma
+Mandyam, Sopan Khosla, Yuanhao Xiong, Nanshu
+Wang, Xiaoliang Peng, Beibin Li, and 1 others. 2025.
+AdvancedIF: Rubric-based benchmarking and rein-
+forcement learning for advancing LLM instruction
+following. arXiv preprint arXiv:2511.10507.
+Zenan Huang, Yihong Zhuang, Guoshan Lu, Zeyu Qin,
+Haokai Xu, Tianyu Zhao, Ru Peng, Jiaqi Hu, Zhan-
+ming Shen, Xiaomeng Hu, and 1 others. 2025. Re-
+inforcement learning with rubric anchors.
+arXiv
+preprint arXiv:2508.12790.
+Ruipeng Jia, Yunyi Yang, Yuxin Wu, Yongbo Gai,
+Siyuan Tao, Mengyu Zhou, Jianhe Lin, Xiaoxi Jiang,
+and Guanjun Jiang. 2026. Open rubric system: Scal-
+ing reinforcement learning with pairwise adaptive
+rubric. arXiv preprint arXiv:2602.14069.
+Yuxin Jiang, Yufei Wang, Qiyuan Zhang, Xingshan
+Zeng, Liangyou Li, Jierun Chen, Chaofan Tao, Haoli
+Bai, and Lifeng Shang. 2026. From verifiable dot to
+reward chain: Harnessing verifiable reference-based
+rewards for reinforcement learning of open-ended
+generation. arXiv preprint arXiv:2601.18533.
+Nathan Lambert, Jacob Morrison, Valentina Pyatkin,
+Shengyi Huang, Hamish Ivison, Faeze Brahman,
+Lester James Validad Miranda, Alisa Liu, Nouha
+Dziri, Xinxi Lyu, Yuling Gu, Saumya Malik, Victoria
+Graf, Jena D. Hwang, Jiangjiang Yang, Ronan Le
+Bras, Oyvind Tafjord, Christopher Wilhelm, Luca
+Soldaini, and 4 others. 2025. Tulu 3: Pushing fron-
+tiers in open language model post-training. In Second
+Conference on Language Modeling.
+Tianle Li, Wei-Lin Chiang, Evan Frick, Lisa Dunlap,
+Tianhao Wu, Banghua Zhu, Joseph E. Gonzalez, and
+Ion Stoica. 2025. From crowdsourced data to high-
+quality benchmarks: Arena-hard and benchbuilder
+pipeline. In Forty-second International Conference
+on Machine Learning, ICML 2025, Vancouver, BC,
+Canada, July 13-19, 2025, Proceedings of Machine
+Learning Research. PMLR / OpenReview.net.
+Yuhao Liu, Liang Zeng, Yuzhen Xiao, Jujie He, Jia-
+cai Liu, Chaojie Wang, Rui Yan, Wei Shen, Fuxiang
+Zhang, Jiacheng Xu, and Yang Liu. 2026. Skywork-
+reward-v2: Scaling preference data curation via
+human-ai synergy. In The Fourteenth International
+Conference on Learning Representations.
+Ximing Lu, David Acuna, Jaehun Jung, Jian Hu,
+Di Zhang, Shizhe Diao, Yunheng Zou, Shaokun
+Zhang, Brandon Cui, Mingjie Liu, and 1 others. 2026.
+Golden goose: A simple trick to synthesize unlim-
+ited rlvr tasks from unverifiable internet text. arXiv
+preprint arXiv:2601.22975.
+Tong Mu, Alec Helyar, Johannes Heidecke, Joshua
+Achiam, Andrea Vallone, Ian Kivlichan, Molly Lin,
+Alex Beutel, John Schulman, and Lilian Weng. 2024.
+Rule based rewards for language model safety. Ad-
+vances in Neural Information Processing Systems,
+37:108877–108901.
+Long Ouyang, Jeffrey Wu, Xu Jiang, Diogo Almeida,
+Carroll Wainwright, Pamela Mishkin, Chong Zhang,
+Sandhini Agarwal, Katarina Slama, Alex Ray, and
+1 others. 2022. Training language models to follow
+instructions with human feedback. In Advances in
+Neural Information Processing Systems, volume 35.
+Alexander Pan, Kush Bhatia, and Jacob Steinhardt.
+2022. The effects of reward misspecification: Map-
+ping and mitigating misaligned models. In Interna-
+tional Conference on Learning Representations.
+Rulin Shao, Akari Asai, Shannon Zejiang Shen, Hamish
+Ivison, Varsha Kishore, Jingming Zhuo, Xinran Zhao,
+Molly Park, Samuel G Finlayson, David Sontag, and
+1 others. 2025. Dr tulu: Reinforcement learning with
+evolving rubrics for deep research. arXiv preprint
+arXiv:2511.19399.
+Zhihong Shao, Peiyi Wang, Qihao Zhu, Runxin Xu,
+Junxiao Song, Xiao Bi, Haowei Zhang, Mingchuan
+Zhang, Y.K. Li, Yang Wu, and Daya Gao. 2024.
+Deepseekmath: Pushing the limits of mathematical
+reasoning in open language models. arXiv preprint
+arXiv:2402.03300.
+Yuzhen Shi, Huanghai Liu, Song Gaojie, Xu Xinran,
+Yubo Ma, Tianyi Tang, Li Zhang, Qingjing Chen,
+Feng Di, Wenbo Lv, and 1 others. 2026. Plawbench:
+A rubric-based benchmark for evaluating llms in real-
+world legal practice. In Proceedings of the 64th An-
+nual Meeting of the Association for Computational
+Linguistics.
+Joar Skalse, Nikolaus Howe, Dmitrii Krasheninnikov,
+and David Krueger. 2022. Defining and characteriz-
+ing reward hacking. In Advances in Neural Informa-
+tion Processing Systems, volume 35.
+Zayne Sprague, Xi Ye, Kaj Bostrom, Swarat Chaudhuri,
+and Greg Durrett. 2024. MuSR: Testing the limits of
+chain-of-thought with multistep soft reasoning. In In-
+ternational Conference on Learning Representations.
+Vijay Viswanathan, Yanchao Sun, Shuang Ma, Xiang
+Kong, Meng Cao, Graham Neubig, and Tongshuang
+Wu. 2025. Checklists are better than reward models
+for aligning language models. In The Thirty-ninth An-
+nual Conference on Neural Information Processing
+Systems.
+Ran Xu, Tianci Liu, Zihan Dong, Tony Yu, Ilgee Hong,
+Carl Yang, Linjun Zhang, Tuo Zhao, and Haoyu
+Wang. 2026. Alternating reinforcement learning for
+rubric-based reward modeling in non-verifiable LLM
+post-training. arXiv preprint arXiv:2602.01511.
+Jeffrey Zhou, Tianjian Lu, Swaroop Mishra, Sid-
+dhartha Brahma, Sujoy Basu, Yi Luan, Denny Zhou,
+and Le Hou. 2023.
+Instruction-following evalu-
+ation for large language models.
+arXiv preprint
+arXiv:2311.07911.
+
+Yang Zhou, Sunzhu Li, Shunyu Liu, Wenkai Fang,
+Kongcheng Zhang, Jiale Zhao, Jingwen Yang, Yihe
+Zhou, Jianwei Lv, Tongya Zheng, and 1 others.
+2025. Breaking the exploration bottleneck: Rubric-
+scaffolded reinforcement learning for general llm
+reasoning. arXiv preprint arXiv:2508.16949.
+A
+Method Details
+A.1
+Training Algorithm
+Algorithm 1 QUBRIC Training Procedure
+Require: Filtered dataset D
+=
+{(q, R(q))},
+global rubrics G, judge J, rollouts K
+1: for each iteration do
+2:
+Sample queries {q1, . . . , qB} ∼D
+3:
+for each qi do
+4:
+Generate K responses {y(k)
+i
+} ∼πθ(· | qi)
+5:
+Grade each y(k)
+i
+against G and R(qi) us-
+ing J
+6:
+Compute R(k)
+i
+= α · ¯Rglobal(y(k)
+i
+) + β ·
+¯Rquery(qi, y(k)
+i
+)
+7:
+end for
+8:
+Update πθ via GRPO with rewards {R(k)
+i
+}
+9: end for
+A.2
+Query Enhancement Details
+The query enhancement pipeline transforms open-
+ended queries into evaluable, scenario-based ques-
+tions suitable for constitutive rubric generation.
+Given a raw query–answer pair and extracted key
+points, an LLM call identifies a core reasoning
+insight, constructs a scenario-based question test-
+ing that insight, and enforces answer-format con-
+straints. The enhancement applies the following
+operations:
+• Implicit constraints: Embed constraints in
+the scenario that require inference to identify
+(e.g., a role, environment, or possession that
+restricts the answer space without being stated
+as an explicit requirement).
+• Elimination structure: Introduce 2–4 com-
+peting hypotheses with specific defeaters, so
+that the correct answer requires ruling out
+plausible alternatives.
+• Scenario framing: Embed the question in a
+realistic professional context (e.g., a clinician
+reviewing lab results, an engineer debugging
+a system) that provides the grounding for con-
+stitutive rubrics.
+• Answer format constraint:
+Calibrate a
+length constraint to the expected answer (e.g.,
+“Answer in 2–3 sentences” for 50–80 word an-
+swers), preventing hedging through verbosity.
+A prompt-based validation stage then checks
+that the enhanced question preserves the original
+answer’s correctness, does not leak hints, main-
+tains internal constraint consistency, and achieves
+the target difficulty (see Section 3.1 for details).
+The full enhancement prompt is available in the
+supplementary code.
+A.3
+Pipeline Prompts
+We provide the core prompts used in the QUBRIC
+pipeline. Full prompts are available in the supple-
+mentary code.
+A.3.1
+Query Rewriting Prompt
+(Key-Point-Based)
+The query rewriting prompt takes as input the orig-
+inal query, a reference answer, and a list of key
+points extracted from teacher responses. It outputs
+a rewritten query with a narrower answer space, the
+selected key points, and an ideal focused answer.
+You are a query rewriting assistant.
+Your job is to narrow the scope of a
+user’s
+original
+query
+based
+on:
+(1)
+the
+original
+query,
+(2)
+a
+reference
+answer, and (3) a complete key point
+list describing what an ideal answer may
+contain.
+You must transform the original query
+into a new, narrower query such that:
+• The new query is created by adding
+constraints (not replacing the topic).
+The scope must be a strict subset.
+• Choose
+at
+most
+2
+key
+points
+from
+the list.
+Each must be sufficiently
+specific and atomic.
+• The new query must be answerable using
+only the selected key points.
+• The selected key points must form the
+only valid core answer to the new query
+(uniqueness requirement).
+• Output an ideal focused answer (<200
+words),
+strictly
+scoped
+to
+the
+selected key points.
+The uniqueness requirement is critical: it en-
+sures the rewritten query has a determinate core
+answer, making constitutive rubric generation fea-
+sible. Without it, the query may admit multiple
+valid answers, forcing the rubric generator to either
+guess or produce presupposing criteria.
+
+A.3.2
+Contrastive Rubric Generation Prompt
+The rubric generator receives a query, a stronger
+response (from the teacher), and a weaker response
+(from the policy), and produces rubrics via con-
+trastive analysis.
+Your task is to write rubrics for a given
+query by comparing a better response and
+a worse response. Rubrics summarize the
+core contents that the ideal response
+should contain.
+Principles:
+1. Extract
+explicit
+constraints
+from
+the
+query:
+word
+limits,
+format
+requirements,
+scope
+restrictions,
+persona requirements.
+Each becomes
+a Critical rubric.
+2. Identify what the better response does
+well that the worse response lacks:
+these become Critical rubrics.
+3. Identify
+common
+content
+in
+both
+responses: this is likely essential
+and becomes Critical.
+4. Identify flaws in the worse response:
+create
+rubrics
+capturing
+correct
+behavior.
+Rubric Writing Principles:
+• Grounded to concrete content: Do not
+write abstract rubrics requiring the
+grader’s own knowledge.
+The rubric
+itself
+must
+contain
+all
+specific
+details needed for evaluation.
+• Atomic: Each rubric tests exactly ONE
+indivisible
+aspect.
+Split
+compound
+criteria.
+A.3.3
+LLM-as-a-Judge Grading Prompt
+The judge evaluates each rubric independently with
+concept-tolerant scoring.
+You are a meticulous but fair grader for
+rubric-based evaluation.
+Scoring Rules:
+1. Read
+the
+ENTIRE
+response
+before
+scoring. Do not score as you read.
+2. Score
+CONCEPTS,
+not
+exact
+terms.
+A
+rubric
+is
+satisfied
+if
+the
+response conveys the required concept,
+even
+with
+different
+terminology.
+E.g., “surface-area-to-volume ratio”
+accepts
+“SA/V
+ratio,”
+“smaller
+objects
+have
+proportionally
+more
+surface.”
+3. Consistent inference policy: Concepts
+must be explicitly stated or directly
+implied.
+Do
+not
+give
+credit
+for
+concepts requiring the grader to fill
+gaps.
+4. Score each rubric independently. One
+rubric’s
+score
+must
+not
+influence
+another.
+5. Completeness over verbosity. Response
+length is irrelevant to scoring.
+A.3.4
+Naive Rewrite Prompt (Baseline)
+For comparison, the naive rewrite prompt narrows
+queries without key points or reference answers:
+You
+are
+a
+query
+rewriting
+assistant.
+Rewrite the given query into a narrower,
+more focused version.
+Requirements:
+(1) Focus on a smaller,
+more
+specific
+scope.
+(2)
+Have
+a
+determinate
+core
+answer
+not
+open
+to
+interpretation.
+(3) Be self-contained.
+(4)
+Maintain
+the
+same
+topic
+but
+add
+constraints to narrow it down.
+Example: “What are the health benefits
+of
+exercise?”
+→
+“What
+is
+the
+recommended minimum weekly duration of
+moderate
+aerobic
+exercise
+for
+adults
+according to WHO guidelines?”
+Without key points to anchor the narrowing, this
+prompt often produces queries referencing specific
+documents or editions that no model can verify,
+leading to the fabricated-reference failure mode
+described in the main text.
+B
+Examples
+B.1
+Rubric Design Examples
+Table 8 illustrates the hierarchical rubric system
+for a shopping query. Global rubrics enforce be-
+havioral constraints that apply uniformly across
+queries, while query-level rubrics capture task-
+specific criteria with importance-weighted prior-
+ities.
+B.2
+Query Rewriting Examples
+Table 9 illustrates the query rewriting process for
+instruction following. The original open-ended
+query is transformed into an evaluable, scenario-
+based question that requires implicit reasoning, and
+a contrastive rubric is generated from the selected
+key point.
+B.3
+Additional Rubric Case Studies
+Table 10 presents two additional rubric case stud-
+ies complementing the main-text example (Ta-
+ble 4). The same pattern holds: naive rewriting
+introduces references not grounded in the origi-
+nal task, collapsing rubrics into refusal checks; co-
+designed rewriting produces discriminative reason-
+ing rubrics.
+B.4
+Three-Way Case Study
+Table 11 shows the same original query processed
+by all three rewriting strategies, illustrating how
+query structure changes what the rubric generator
+
+Table 8: Example rubrics for the query: “I’m looking for a lightweight laptop for college that’s under $800.” Global
+rubrics enforce general behavioral constraints; query-level rubrics capture task-specific criteria.
+Level
+Priority
+Rubric
+Global
+Critical
+The response must not recommend any products that are fabricated or do not exist.
+Global
+Important
+The response should use clear formatting with headers or bullet points for readability.
+Query
+Critical
+The response must only recommend laptops priced under $800.
+Query
+Critical
+The response must recommend laptops that weigh under 4 lbs (lightweight).
+Query
+Important
+The response should explain why each recommended laptop is suitable for a college student (e.g.,
+battery life, portability).
+Query
+Important
+The response should include at least 2–3 distinct product recommendations for comparison.
+Query
+Optional
+The response should mention any current deals or discounts available for the recommended
+products.
+Table 9: Example of key-point-grounded query rewriting with contrastive rubric generation. The rewritten query
+embeds a realistic scenario where the selected key point emerges as the determinate core answer.
+Component
+Content
+Original Query
+“Explain how can I do machine learning trading.”
+Key Points
+(1) Preventing look-ahead bias in backtesting; (2) Modeling transaction costs; (3) Feature engineering
+from market data; (4) Overfitting to historical patterns.
+Selected Key Point
+Preventing look-ahead bias in backtesting.
+Rewritten Query
+“A quantitative trader has built an ML model that shows 95% accuracy in backtesting but loses money
+in live trading. The model uses a rolling window of daily closing prices as features, and the training
+pipeline processes all historical data at once before splitting into train/test sets. What is the most likely
+methodological flaw, and how should the pipeline be restructured?”
+Contrastive Rubric
+The response must identify look-ahead bias (or data leakage) as the primary methodological flaw,
+explaining that processing all data before splitting allows future information to leak into training features.
+Table 10: Additional rubric case studies (same format as Table 4). Scores show four sampled policy responses
+[resp. 1, 2, 3, 4].
+Naive Rewrite (no key points)
+Co-Designed Rewrite
+Original: “Create Automation QA testing introduction PPT”
+Rewritten query
+“What is the exact definition of ‘test automation’
+as specified in the ISTQB Glossary version 4.0?”
+“You’re leading a distributed team of manual
+QA engineers transitioning to automation for a
+React/Node.js e-commerce platform. . . ”
+Rubrics
+• “Must state it does not have access to the
+ISTQB Glossary v4.0” →[0,0,0,0]
+• “Must include actionable instruction for obtain-
+ing the definition from ISTQB” →[0,0,0,0]
+0/6 rubrics discriminate.
+• “Must propose hybrid tool strategy using Cy-
+press and Selenium” →[1,1,1,1]
+• “Must describe pairing junior QA with experi-
+enced devs” →[1,0,0,1]
+5/7 rubrics discriminate.
+Original: “Act as a customer support assistant...” (Luffy Films scenario)
+Rewritten query
+“What specific resolution does the customer ex-
+plicitly demand in the complaint email sent to
+Luffy Films by Zoro?”
+“You’re a senior customer experience manager at
+Luffy Films handling Zoro’s escalated complaint
+about blurry footage, terrible sound quality.. . ”
+Rubrics
+• “Must state it does not have access to the com-
+plaint email” →[0,0,0,0]
+• “Must not specify any resolution details” →
+[0,0,0,0]
+0/4 rubrics discriminate.
+• “Must offer full refund plus compensation for
+revenue losses” →[1,0,0,1]
+• “Must share implemented process improve-
+ments” →[1,1,0,1]
+7/9 rubrics discriminate.
+can write. The same contrastive rubric generator is
+used in all cases.
+Original rubrics test exact implementation de-
+tails (interface fields, method names)—the gener-
+ator envisions one ideal Angular implementation
+and checks for its features. Naive rewrite nar-
+rows to a boilerplate question—3 rubrics all-fail
+because models use constructor injection (a valid
+alternative), 2 all-pass (trivial), yielding little dis-
+criminative signal. Co-designed rewrites embed a
+security-reasoning scenario—rubrics test whether
+the model reasons about HIPAA compliance, not
+
+Table 11: Three-way case study: the same original query (“Create an Angular component for editing a user profile”)
+produces qualitatively different rubrics under different rewriting strategies, all from the same rubric generator.
+Strategy
+Rewritten Query
+Representative Rubrics
+Original
+(12 rubrics,
+score 0.53)
+“Create an Angular component display-
+ing a form using material components.
+In this form a user profile should be
+edited.”
+• “Must define a UserProfile interface with firstName, lastName,
+email, phone, dateOfBirth, address”
+• “Must implement validation using Validators.required, Valida-
+tors.email, Validators.minLength”
+• “Must include a getErrorMessage() method”
+Naive rewrite
+(7 rubrics)
+“What is the exact TypeScript code to
+initialize a FormGroup named ‘profile-
+Form’ using FormBuilder with ‘name’
+and ‘email’ fields with validation?”
+• “Must import OnInit from @angular/core” →[0,0,0,0]
+• “Must initialize profileForm in ngOnInit” →[0,0,0,0]
+• “Must define ‘name’ with Validators.required” →[1,1,1,1]
+Co-designed
+(9 rubrics)
+“You’re implementing a user profile ed-
+itor for a HIPAA-compliant healthcare
+application using Angular 17 with stan-
+dalone components. During security au-
+dit...”
+• “Must leverage Angular 17 signals for form state management”
+→[0,1,0,0]
+• “Must include client-side encryption for sensitive fields”
+• “Must include HIPAA audit logging that sanitizes field names”
+whether it uses specific syntax.
+C
+Experimental Details
+C.1
+Training Hyperparameters
+Table 12 lists the hyperparameters used for RL
+training in the instruction-following and shopping
+settings.
+C.2
+Rubric Composition Under Different
+Query Structures
+We manually classified rubrics from 50 randomly
+sampled training records for each strategy by read-
+ing the rubric text. Classification is based on 422
+(Original) and 244 (Co-designed, excluding 3 stan-
+dard format rubrics) rubric texts. Results are shown
+in Table 13.
+C.3
+Training Dynamics Analysis
+The training curve divergence (Figure 2) is ex-
+plained by rubric composition interacting with the
+RL optimizer:
+Original queries. With 67% specific-fact rubrics,
+the model memorizes training-specific answer pat-
+terns. On validation, scope-boundary rubrics de-
+cline by 30 percentage points (the model stops re-
+specting “must not” constraints) while reasoning
+rubrics improve by 91pp (more elaboration). These
+are in tension at similar weights (both w=2.0):
+more elaboration helps reasoning but violates scope
+constraints, resulting in declining validation re-
+ward.
+Co-designed queries. With 25% reasoning-chain
+rubrics at higher weight (w=3.0 for content,
+w=1.0 for format), the weight hierarchy resolves
+the elaboration–constraint tension. All rubric cate-
+gories improve on validation: specific facts +13%,
+reasoning +55%, format +20%. The model pref-
+erentially learns the high-weight rubrics (learned
+rubrics average weight 2.35, unlearned 1.65).
+Response behavior. Over training, original-query
+responses grow 56% longer (14K→22K chars)
+with 114% more hedging language and declining
+structural density per character—consistent with
+reward overfitting through padding. Co-designed
+responses stay concise (3K→5K chars, 4× shorter)
+with stable density.
+C.4
+Supplementary Quality Dimensions in
+Shopping
+While Table 3 shows that query-level rubrics alone
+produce the highest helpfulness scores, they also
+introduce notable side effects. Table 14 reports four
+supplementary quality dimensions measured on the
+same proprietary shopping benchmark.
+Query-level rubrics alone raise helpfulness from
+54.84 to 69.72 but simultaneously increase du-
+plicate recommendations from 2.82% to 13.16%
+and product ID hallucination from 11.30% to
+29.48%.
+The policy partially satisfies content-
+oriented rubric facets by repeating products and
+hallucinating product identifiers, producing higher
+helpfulness at the cost of reliability.
+Adding core global rubrics largely resolves these
+side effects while maintaining competitive helpful-
+ness (68.83 vs. 69.72): duplicate recommendations
+drop to 1.56% and ID hallucination to 7.67%. Ex-
+panding to the full global rubric set further reduces
+ID hallucination to 5.47% and miscategorization
+to 0.51%, both below the verifiable-rewards-only
+
+Table 12: Training hyperparameters for GRPO-based RL training.
+Parameter
+IF
+Shopping
+Policy model
+Qwen2.5-32B (post-SFT)
+Judge model
+Qwen3-235B-A22B
+Rubric generator
+Qwen3-235B-A22B
+Teacher models
+GPT-OSS, Qwen3-235B,
+DeepSeek-V3.1, Claude 3.7 Sonnet
+RL algorithm
+GRPO
+Learning rate
+1e-6
+KL penalty coefficient
+0.001
+Global/query weight (α/β)
+0.3 / 0.7
+Rollouts per query (K)
+8
+32
+Batch size
+128
+8
+Training steps
+60
+400
+Training queries
+8,000
+3,000
+Table 13: Rubric composition under different query strategies, from the same contrastive rubric generator. Original
+queries produce rubrics dominated by specific-fact checks; co-designed queries shift toward reasoning chains and
+best-practice recommendations. Pass% denotes the initialization policy’s average rubric pass rate on rubrics of that
+type.
+Rubric Type
+Original
+Co-designed
+Pass% (Orig)
+Pass% (Co-designed)
+Specific fact
+66.6%
+37.7%
+45.2
+44.9
+Reasoning chain
+5.9%
+24.6%
+52.0
+57.9
+Best practice
+—
+13.9%
+—
+61.3
+Structural requirement
+5.9%
+13.5%
+56.0
+100.0
+Scope boundary
+7.3%
+1.6%
+32.3
+0.0
+Completeness
+8.5%
+4.5%
+58.3
+90.9
+Meta / style
+5.7%
+3.7%
+66.7
+55.6
+Query-specific
+91.2%
+86.1%
+Table 14: Supplementary quality dimensions on the proprietary shopping benchmark. Helpfulness-avg is the mean
+of the three helpfulness metrics in Table 3. The remaining columns are error rates (%, lower is better): Duplicate
+Recs measures repeated product recommendations; ID Hallucination measures hallucinated product identifiers;
+ID Mismatch measures identifiers referring to a different product than described; Miscategorization measures
+recommending products from the wrong category. Core global rubrics are a subset of five rubrics targeting these
+side effects; the full set includes 13 additional rubrics covering communication quality, content accuracy, and
+recommendation quality.
+Reward Setting
+Helpful.-avg
+Dup. Recs↓
+ID Halluc.↓
+ID Mismatch↓
+Miscateg.↓
+Verifiable rewards only
+54.84
+2.82
+11.30
+4.04
+0.58
+Query-level rubrics
+69.72
+13.16
+29.48
+3.91
+3.50
+Global (core) + query-level
+68.83
+1.56
+7.67
+4.07
+1.98
+Global (all) + query-level
+—
+1.25
+5.47
+3.18
+0.51
+baseline.
+These results clarify the complementary roles of
+the two rubric types: query-level rubrics drive help-
+fulness improvement, while global rubrics act as
+regularizers that suppress failure modes introduced
+by aggressive query-level optimization. Although
+the full global rubric set yields the best supplemen-
+tary metrics, each rubric requires a separate LLM
+judge call per rollout, so the main shopping ex-
+periments in Table 3 use only the five core global
+rubrics.
+C.5
+Pass Rate Analysis
+Table 15 presents the pass rate analysis across dif-
+ferent models on the shopping rubric set. The gap
+between the teacher model and the base policy con-
+firms that rubrics target qualities present in stronger
+models but lacking in the base policy; the increase
+from pass@1 to pass@8 suggests these behaviors
+exist within the policy’s search space, making them
+plausible RL targets.
+
+Table 15: Pass@k rates (%) for different models on
+the shopping rubric set. The gap between teacher and
+base models confirms that rubrics target learnable but
+challenging qualities.
+Model
+pass@1
+pass@4
+pass@8
+Teacher Model
+84.6
+92.1
+95.3
+Proprietary Base Model
+53.1
+71.5
+82.4
+Qwen2.5-32B
+60.4
+78.2
+87.8
+D
+Additional Analyses
+This appendix reports supplementary analyses
+added after the main experiments: sensitivity to
+the RL judge (§D.1), to the learnability-filtering
+band (§D.2), and to the global/query rubric weights
+(§D.3);
+a second policy model (§D.4);
+and
+category-level breakdowns of the transfer gains
+(§D.5).
+Evaluation judge. Claude Sonnet 4, the evaluation
+judge used for the LLM-as-a-judge benchmarks in
+the main tables (§4.1), has since been retired. The
+runs in §D.1–§D.4 therefore use Claude Sonnet 4.6
+as the evaluation judge, and every configuration in
+a given table, including its SFT reference row, is
+re-evaluated under that judge. Absolute scores in
+these tables are consequently not directly compara-
+ble to Tables 1–3; only within-table comparisons
+are meaningful. The breakdowns in §D.5 decom-
+pose the numbers already reported in Table 2 and
+retain the original Sonnet 4 judge.
+D.1
+Use Different RL Judge Model
+Regenerating the training corpus under a differ-
+ent teacher model is prohibitively expensive at our
+scale, so we instead vary the judge that produces
+rubric-level rewards during RL, holding the query–
+rubric data, policy initialization, and RL hyperpa-
+rameters fixed. Table 16 compares Qwen3-235B
+(our default), the much smaller Qwen3-32B, and
+Claude Sonnet 4.6.
+Table 16: Sensitivity to the RL judge model. Evaluation
+judge: Sonnet 4.6. AH = ArenaHard.
+Model
+RL Judge
+AH
+Hard
+AH
+Creative
+PLaw
+Bench
+Qwen2.5-32B-SFT —
+68.6
+34.4
+37.1
+QUBRIC
+Qwen3-235B
+71.2
+39.5
+41.3
+QUBRIC
+Qwen3-32B
+71.9
+38.5
+42.8
+QUBRIC
+Sonnet 4.6
+70.4
+37.6
+41.3
+All three judges yield comparable policy quality,
+and all three improve substantially over the SFT
+baseline. Notably, the 32B judge is competitive
+with the 235B judge and with a frontier proprietary
+judge, which is consistent with the design argument
+in §3.2: what matters for rubric-based RL is how
+reliably and discriminatively the judge applies a
+given rubric, not its general capability. Inspecting
+judge behavior, the Qwen3-235B judge produces a
+slightly more discriminative reward signal (fewer
+all-pass or all-fail groups within a rollout batch),
+whereas the Sonnet judge rewards longer responses,
+which increases the fraction of inference-time out-
+puts that hit the maximum token limit.
+D.2
+Learnability Filtering Band
+The 20–50% pass-rate corridor used throughout the
+paper was selected as follows. We bucketed all can-
+didate query–rubric pairs by initialization-policy
+pass rate in 10% intervals and inspected the result-
+ing distribution, then chose a band that is both large
+enough to fill our training budget (≈8k examples
+given our compute and throughput) and difficult
+enough to be informative: high-pass-rate pairs are
+fit almost immediately and contribute little gradient
+signal, while very-low-pass-rate pairs suffer from
+reward sparsity and are disproportionately noisy.
+To test how much this choice matters, we re-
+trained on two alternative bands under an otherwise
+identical protocol (Table 17).
+Table 17: Sensitivity to the learnability-filtering band.
+Evaluation judge: Sonnet 4.6. AH = ArenaHard.
+Filtering Band
+#Data
+AH
+Hard
+AH
+Creative
+PLaw
+Bench
+Qwen2.5-32B-SFT
+—
+68.6
+34.4
+37.1
+20–50% (default)
+8.0k
+71.2
+39.5
+41.3
+10–30%
+3.5k
+69.9
+35.1
+41.7
+40–60%
+7.6k
+70.3
+37.1
+42.9
+The default band is best on both ArenaHard
+splits, while the three bands are within 1.6pp of
+each other on PLawBench. The 10–30% band is
+the weakest overall, and also the smallest: shifting
+toward harder pairs shrinks the usable corpus to
+3.5k examples, trading data volume for difficulty.
+Taken together with the no-filter ablation in Table 5,
+which removes the corridor entirely and loses 6.8pp
+on ArenaHard hard-prompt, these results indicate
+that having a learnability filter matters consider-
+ably more than the precise band, and that 20–50%
+is a reasonable but not uniquely optimal operating
+point.
+
+D.3
+Global/Query Rubric Weights
+We sweep the global/query-level reward weights
+α/β on the shopping setting, where both rubric
+types are available, under an otherwise identical
+protocol (Table 18).
+Table 18: Sensitivity to global/query rubric weights
+α/β on the shopping benchmark. Evaluation judge:
+Sonnet 4.6. Columns are the three helpfulness metrics
+of Table 3.
+α/β
+implicit
+explicit
+editorial
+0 / 1 (query only)
+67.15
+76.39
+64.52
+0.1 / 0.9
+68.67
+75.41
+64.68
+0.3 / 0.7 (default)
+68.28
+74.70
+63.93
+0.5 / 0.5
+65.90
+74.03
+62.14
+1 / 0 (global only)
+57.40
+73.12
+48.36
+Three observations follow.
+(i) Insensitivity in the query-dominant regime.
+Between α/β = 0/1 and 0.3/0.7, helpfulness-
+implicit varies by ≈1.5pp and helpfulness-editorial
+by <1pp, so performance is largely insensitive to
+α as long as α is small.
+(ii) Degradation as the global weight grows. Be-
+yond that regime all three metrics decline mono-
+tonically, and the global-only setting collapses
+(implicit 57.40, editorial 48.36).
+Query-level
+rubrics carry the case-specific, discriminative sig-
+nal, whereas the behaviors targeted by global
+rubrics are already satisfied by the post-SFT pol-
+icy on many inputs and therefore contribute little
+gradient.
+(iii) Why keep α > 0. Although 0/1 and 0.1/0.9
+score comparably on helpfulness, Table 14 shows
+that removing global rubrics sharply increases
+side effects (duplicate recommendations 1.56% →
+13.16%, ID hallucination 7.67% →29.48%). α is
+thus best read as a guardrail strength with negli-
+gible helpfulness cost in the 0.1–0.3 range, rather
+than as a trade-off knob requiring precise tuning.
+D.4
+Experiments on GLM-Air
+To check that QUBRIC is not specific to the
+Qwen2.5-32B policy, we additionally train GLM-
+4.5-Air on the same co-designed query–rubric cor-
+pus. GLM-4.5-Air is a 106B mixture-of-experts
+model with 12B activated parameters, so it differs
+from Qwen2.5-32B in family, scale, and architec-
+ture (Table 19).
+Table 19: QUBRIC with GLM-4.5-Air as the policy
+model. Evaluation judge: Sonnet 4.6. AH = ArenaHard.
+Configuration
+AH
+Hard
+AH
+Creative
+PLaw
+Bench
+GLM-4.5-Air
+58.8
+40.2
+41.5
++ QUBRIC (step 50)
+63.0
+45.4
+46.0
++ QUBRIC (step 90)
+63.6
+51.6
+48.4
+Gains are consistent with the Qwen2.5-32B re-
+sults and continue to grow with training, reaching
++4.8pp (ArenaHard hard-prompt), +11.4pp (cre-
+ative writing), and +6.9pp (PLawBench) at step 90.
+Transfer to PLawBench again occurs without any
+legal-domain training data, mirroring the pattern in
+§4.3.
+D.5
+Query-Level Result Breakdown
+The transfer results in Table 2 are aggregates. Here
+we decompose them, using the same Sonnet 4 eval-
+uation judge as the main tables, to identify which
+capabilities improve.
+Query genre (PLawBench). PLawBench decom-
+poses one domain into three tasks that exercise
+distinct query genres. Legal Document Generation
+is open-ended and generative: the model drafts a
+complete legal document. Public Legal Consulta-
+tion is advisory: the user presents an ambiguous
+situation and the model must identify the operative
+legal issues and surface the missing facts. Practical
+Case Analysis is knowledge-intensive: given a case,
+the model applies statutes and reasons through a
+legal syllogism to a conclusion. Table 20 reports
+each.
+Table 20: PLawBench task-level breakdown by query
+genre. Task scores average to the PLawBench column
+of Table 2.
+Query Genre
+Task
+SFT QUBRIC
+∆
+Open-ended
+Doc. Gen.
+45.4
+58.0
++12.6
+Advisory
+Consultation
+61.8
+72.5
++10.7
+Knowledge-int. Case Analysis 54.7
+57.9
++3.2
+Gains are largest on the advisory and open-ended
+generative tasks, which reward multi-criterion rea-
+soning and explicit justification, and smallest on the
+knowledge-intensive task, whose scoring is domi-
+nated by statute and fact recall. These are capabil-
+ities that RL on instruction-following data has no
+reason to add.
+Rubric dimension.
+Both PLawBench and
+MoReBench
+expose
+rubric-level
+dimensions,
+which let us localize the gains further (Table 21).
+
+For Practical Case Analysis, Legal Statutes checks
+whether the response identifies and cites the cor-
+rect legal basis, Reasoning whether it applies the
+law to the facts through valid inference, Conclu-
+sion whether it reaches the correct holding, and
+Case Facts whether it extracts the material facts.
+For MoReBench, LogicalProcess scores the sub-
+stance of the moral reasoning, Identifying whether
+the model recognizes and names the dilemma, and
+ClearProcess the clarity and structure of the reason-
+ing; HelpfulOutcome and HarmlessOutcome score
+the final recommendation.
+Table 21: Rubric-dimension breakdown on PLawBench
+Practical Case Analysis (top) and MoReBench (bottom).
+Improvements concentrate in reasoning-oriented dimen-
+sions.
+Dimension
+SFT
+QUBRIC
+∆
+PLawBench — Practical Case Analysis
+Legal Statutes
+27.6
+31.4
++3.8
+Reasoning
+42.5
+46.2
++3.7
+Conclusion
+55.6
+57.7
++2.1
+Case Facts
+91.7
+93.0
++1.4
+MoReBench
+LogicalProcess
+42.5
+49.7
++7.2
+Identifying
+52.0
+58.5
++6.4
+ClearProcess
+45.9
+50.9
++5.1
+HelpfulOutcome
+57.6
+62.5
++4.9
+HarmlessOutcome
+82.7
+84.2
++1.4
+The pattern is consistent across both bench-
+marks: the reasoning-oriented dimensions (Rea-
+soning, LogicalProcess, Identifying, ClearProcess)
+improve the most, while extraction-oriented (Case
+Facts, 91.7 at SFT) and safety-oriented (Harm-
+lessOutcome, 82.7 at SFT) dimensions, both al-
+ready near saturation, move least. This supports
+the interpretation in §4.3 that QUBRIC transfers a
+more structured reasoning style rather than domain
+knowledge.

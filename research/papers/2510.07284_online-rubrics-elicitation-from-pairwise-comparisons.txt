@@ -1,0 +1,1470 @@
+Online Rubrics Elicitation from Pairwise
+Comparisons
+MohammadHossein Rezaei1,2,∗, Robert Vacareanu1, Zihao Wang1, Clinton Wang1, Bing Liu1,
+Yunzhong He1, and Afra Feyza Akyürek1
+1Scale AI, 2University of Arizona
+∗Work done during internship at Scale AI
+# feyza.akyurek@scale.com
+ https://scale.com/research/onlinerubrics
+Abstract
+Rubrics provide a flexible way to train LLMs on open-ended long-form answers where verifiable rewards are
+not applicable and human preferences provide coarse signals. Prior work shows that reinforcement learning
+with rubric-based rewards leads to consistent gains in LLM post-training. Most existing approaches rely on
+rubrics that remain static over the course of training. Such static rubrics, however, are vulnerable to reward-
+hacking type behaviors and fail to capture emergent desiderata that arise during training. We introduce Online
+Rubrics Elicitation (OnlineRubrics), a method that dynamically curates evaluation criteria in an online manner
+through pairwise comparisons of responses from current and reference policies. This online process enables
+continuous identification and mitigation of errors as training proceeds. Empirically, this approach yields consistent
+improvements of up to 8% over training exclusively with static rubrics across AlpacaEval, GPQA, ArenaHard
+as well as the validation sets of expert questions and rubrics. We qualitatively analyze the elicited criteria and
+identify prominent themes such as transparency, practicality, organization, and reasoning.
+1. Introduction
+Recent advances in reinforcement learning are reshaping the traditional post-training recipe. Guo et al. [17]
+demonstrated that supervised fine-tuning on instructions can be skipped altogether, with policies (e.g. R1-Zero)
+trained directly via reinforcement learning, disrupting the way researchers think about post-training. Since then,
+much of the focus has shifted towards reinforcement learning. However, R1-Zero was trained only using verifiable
+rewards; the final response is easily gradable, think of a number or code snippet with unit tests, which is only
+applicable to limited domains.
+To accommodate broader settings, rubric-based scoring for reinforcement learning emerges as an alternative
+way for reward modeling, particularly for long-form responses [2, 16, 19, 37]. Rubrics are comprised of a list of
+input-specific criteria that characterizes an ideal response; one example criterion in the finance domain is “States
+shocking basis causes nonlinear effects in margin calls”. Each criterion has an importance weight: satisfying positively
+weighted criteria yields reward, while satisfying negatively weighted criteria yields penalty. During training, an
+LLM-based grader evaluates a response against each criterion in the rubric, producing binary satisfaction scores;
+and the overall score is the weighted average of these grades. This framework extends reinforcement learning to
+both verifiable and non-verifiable aspects of responses, spanning generalist and expert domains alike.
+Rubrics often emphasize the desired behaviors with less coverage of undesired properties. Offline rubrics created
+a priori, human-written or synthetic, cannot realistically cover every unexpected (and desired) pattern. Fixed
+checklists [38] to enforce generally helpful patterns e.g. truthfulness, instruction following or relevance, fall
+short in preventing nuanced errors. For example, Huang et al. [19] identifies “self-praising” as one emerging
+pattern during reinforcement learning from rubrics, think of including “The following advice is the most relevant”
+as part of the response; these praises often fool the LLM-based grader into believing that the given response
+is indeed relevant. Such patterns are especially difficult for generic “catch-all” rubrics to reveal when they are
+sample-specific. Moreover, correct traits in some generations can go unnoticed if not readily rewarded by the
+existing offline rubrics.
+1
+arXiv:2510.07284v2  [cs.CL]  9 Oct 2025
+
+Weight
+Grade
+Score
++5
+0
+-4
+-4
++4
+4
++7
+7
+…
+Elicited Criteria: 
++3 Mentions the 
+effects of shoe size…
+Criteria: 
++8 States higher 
+counts are better. 
++5 Describes Hi-Lo 
+as one of the count…
+oi ∼πold
+Prompt: What 
+count do I want 
+when counting 
+cards in Blackjack?
+Sample Prompt 
+& Rubrics
+Criteria: 
++5 Lists pushing 
+down logic… 
+-4 Recommends 
+filtering at the edge.
+Training
+Step 1
+Step 2
+Prompt: How can I 
+enhance the 
+efficiency of BI 
+reports using SAP?
+Elicited Criteria: 
++4 Advises to 
+consider future… 
++7 Maintains 
+language consistency.
+Data Model 优化
+Use star schema and 
+proper InfoProviders: 
+Keep your data model 
+simple and avoid too 
+many joins
+预先计算 (pre-calculate): 
+Push aggregations to 
+ETL, not the report layer, 
+so future scaling with 
+larger volumes….
+Data model optimization 
+is a key step in 
+enhancing the efficiency 
+of BI reports. Using a 
+star schema and proper 
+InfoProviders helps keep 
+the data model simple by 
+avoiding unnecessary 
+joins and making 
+effective use of 
+InfoCubes, DSOs, or 
+ADSOs.
+...
+LLM 
+Extractor
+=
+Score
+Max Possible Score = 7
+16
+ oi ∼π1
+θ
+oi ∼πold
+In the context of card 
+counting in BlackJack, 
+the goal is to track the 
+relative scarcity of high  
+(10s, Aces, Jacks, Queen
+When counting cards in 
+blackjack, the goal is to 
+keep track of the ratio of 
+high cards (10s, Jacks, 
+Queens, Kings, and 
+Aces) to low cards
+ocontrol
+i
+∼πcontrol
+Sample Rollouts & Compute Rewards
+π1
+θ ←∇θJ
+ πold ←π1
+θ
+ oi ∼π2
+θ
+...
+Eliciting New Criteria by 
+Contrasting Responses
+Weight
+Grade
+Score
++8
+8
++5
+0
++3
+0
+=
+Score
+Max Possible Score = 16
+24
+π2
+θ ←∇θJ
+ocontrol
+i
+∼πcontrol
+Figure 1: At any step during training, OnlineRubrics starts off by considering a pair of responses, one of which is
+from the current policy before updates and another from a control model e.g. reference model. We follow with
+LLM-based rubrics elicitation and deduplication steps to generate a set of elicited criteria. These criteria along with
+existing criteria (e.g. human-written or synthetic) are used to create the reward in the policy gradient algorithm.
+We introduce OnlineRubrics, a framework for eliciting evaluation criteria dynamically via pairwise comparisons.
+OnlineRubrics leverages a pair of responses in creating additional criteria where the responses are sampled from
+the current policy and a control model. Our work, as depicted in Figure 1, is inspired by the large body of
+literature on preference learning [1, 13, 31] and pairwise reward modeling [7, 27, 36]. While LLMs are imperfect
+judges of quality [15], we found that pairwise comparisons are easier to make for the models when identifying
+new criteria than directly making a quality assessment or creating new criteria by considering a single response
+(point-wise elicitation). The additional criteria simply augments the existing rubric, enabling seamless integration
+of OnlineRubrics with any rubric-based scoring mechanism.
+In training and evaluating our approach, we curate two datasets for expert (scientific use-cases) and generalist
+domains. We additionally conduct out-of-distribution evaluations using public benchmarks, comparing different
+approaches to reward estimation. OnlineRubrics results in absolute gains of up to 25% over the initial instruct
+model across various benchmarks including GPQA-Diamond [30], GSM8K Cobbe et al. [8], AlpacaEval Li et al.
+[22], and Arena-Hard [21].
+2. Related Work
+Reward Modeling
+The dominant paradigm in LLM alignment is to learn a reward function from feedback.
+Foundational work in Reinforcement Learning from Human Feedback (RLHF) established the use of pairwise
+preference comparisons–preferred over less robust pointwise scores–to train an explicit reward model [27, 36].
+This process was later simplified by methods like Direct Preference Optimization (DPO; Rafailov et al. [29]), which
+bypasses the explicit reward model and optimizes policies directly on preference data. Methods for generating
+feedback have also advanced: Bai et al. [4], for example, pioneered the use of AI feedback (RLAIF) by leveraging
+a fixed set of principles for model self-feedback. More recently, research has focused on improving the reward
+model’s intrinsic capability. Liu et al. [24] established inference-time scaling laws for generalist reward models,
+boosting performance with added computation, while Whitehouse et al. [40] incentivizes faithful evaluation by
+training LLM judges to generate reasoning.
+While preference-based rewards provide flexible but often fuzzy signals, verifiable rewards offer exact supervision
+whenever the outcome can be automatically checked. Reinforcement Learning with Verifiable Rewards (RLVR)
+improves reasoning by optimizing policies against automatically checkable outcomes, such as numeric answers
+or unit-tested code. Recent work has shown its effectiveness across various domains: DeepSeek-R1 [17] and
+General-Reasoner [26] achieved strong results on benchmarks such as GSM8K [8], MMLU [18], and GPQA [30]. In
+2
+
+medicine, Zhang et al. [41] enabled a 3B model to reach expert-level performance. Foundational studies confirm
+that RLVR incentivizes correct reasoning processes, not just correct answers Wen et al. [39]. Despite these strengths,
+RLVR does not extend to open-ended domains where correctness cannot be automatically verified.
+Multi-Objective Alignment
+Beyond single-reward formulations, recent research has explored multi-objective
+RLHF approaches that optimize across several criteria simultaneously. Safe RLHF [10] decouples helpfulness and
+harmlessness rewards and balances them using constrained optimization. Gradient-Adaptive Policy Optimization
+(GAPO) [23] employs multiple-gradient descent to achieve Pareto-optimal trade-offs across competing objectives,
+while Lu et al. [25] proposes dynamically adjusting reward weights online. Similarly, conditional reward modeling
+[6] allows a single reward model to flexibly apply different principles depending on context in training their
+evaluator LLM. These works highlight growing recognition that LLM alignment requires balancing diverse
+objectives which is closely related to our focus on dynamically eliciting new rubrics.
+Evaluating and Training with Rubrics
+Recent work has extended the concept of verifiable rewards from domains
+like math and coding to more open-ended tasks by using rubrics for structured evaluation. This rubric-based
+approach has been adopted in various benchmarks for both expert [3, 34] and generalist domains [11]. Beyond
+evaluation, rubrics are now increasingly used as direct reward signals for reinforcement learning. Using structured
+rubrics as a direct reward has proven effective in both expert reasoning [16] and generalist alignment [37]. A
+diverse set of rubrics has also been used to train a single, robust reward model that generalizes across various
+domains [2]. Our work complements these methods; instead of using a static rubric or training a rubric-agnostic
+model, OnlineRubrics dynamically augments criteria online to adapt to the policy’s emergent behaviors.
+3. Background
+Rubrics are often used as drop-in replacement for rewards in any policy gradient learning algorithm.
+3.1
+Training Setup
+In this work, we used the GRPO algorithm [33] maximizing the following objective
+LGRPO(θ) = Ei∼D, j∼Gi
+"
+min
+
+ri,j(θ) ˆAgroup
+i,j
+, clip
+ ri,j(θ), 1 −ϵ, 1 + ϵ
+ ˆAgroup
+i,j
+
+−βDKL
+
+πθ||πre f
+#
+(1)
+where ri,j(θ) =
+πθ(oi,j|xi)
+πθold(oi,j|xi) is the probability ratio, and advantages are calculated as normalized rewards:
+ˆAgroup
+i,j
+= Rj −mean(R)
+std(R)
+(2)
+where D = {xi, Ci} is the set of training prompts and criteria, j indexes the output samples oj from the group
+oj ∼Gi, πθold is the policy before the update, πθ the target policy. The rewards are computed independently for
+each oj in the group and denoted by R = {R1, R2, . . . , RG} where G is the group size.
+In this work, we will assume that the true reward U can be modeled as a function of latent criteria and argue in
+Section 4.2 that for optimal modeling of the true reward all criteria should be elicited.
+3.2
+Rubric Based Rewards
+In RLHF, reward signals in LLM training are traditionally modeled after human preferences with an explicit
+reward model in PPO [32] and GRPO or implicitly in DPO. In the case of queries where quick verification of the
+final answer is possible (i.e. numeric or short answer), exact match replaces human preferences for reward. More
+recently, rubrics for evaluating long-form answers are being used for calculating final scores [16, 19, 37] where an
+LLM-based grader (denoted by LLMgrader) evaluates a response against each criteria to compute Rj in Equation (3):
+Rj = q
+
+LLMgrader
+
+oj, xi, Ci
+
+(3)
+3
+
+Algorithm 1: Online Rubric Eliciting (OnlineRubrics)
+Input: Policy πθ, control policy πcontrol, dataset D, extraction prompt Pe, hyperparameter M
+for step = 1, 2, . . . , N do
+Sample prompts and criteria {xi, Ci} from D;
+Update πold ←πθ;
+Generate M candidate responses {oi,j} using πold;
+Generate M candidate responses {ocontrol
+i,j
+} using πcontrol;
+Initialize Ce
+i ←∅;
+for k = 1, 2, . . . , M do
+Extract new criteria Ce
+i,k ∼LLMextract(xi, oi,k, ocontrol
+i,k
+; Pe);
+Ce
+i ←Ce
+i ∪Ce
+i,k;
+De-duplicate Ce
+i ;
+Compute rewards using Equation (3) and C = Ci
+S Ce
+i ;
+Compute group advantages ˆAi,j Equation (2);
+Update θ via policy gradient by maximizing Equation (1)
+where Ci = {(c1, w1), (c2, w2), . . . , (cd, wd)} is a collection of criteria with corresponding importance weights that
+describe an ideal response to the prompt, and q is an reduction function. The judge LLMgrader [42] evaluates the
+output oj against each criterion in Ci and produces a list of binary outcomes which are then reduced to a single
+scalar value by q using the weights, if applicable. In this work we implement the reduction function as a weighted
+sum of the grades normalized by the total possible maximum score:
+q(x, o, C) =
+w⊤LLMgrader(x, o, C)
+∑k:wk>0 wk
+(4)
+where LLMgrader (x, o, C) ∈{0, 1}d is the binary grades corresponding to each criterion.
+4. Online Rubric Elicitation
+Rubric-based reward calculation provides richer feedback than reward-model-based post-training, yet it fails to
+mitigate the problems that might emerge during policy gradient updates. Specifically, we observe that initial
+rubrics tend to represent the desired qualities of an ideal response while putting less emphasis on describing
+undesired qualities. For example, when the prompt is “How can I test for the presence of carbon dioxide in a reaction?”
+and the rubric is (+9, The response mentions limewater turning milky), both responses “Bubble the gas through limewater;
+it turns milky due to calcium carbonate formation. This reaction is specific to CO2” and “Bubble the gas through limewater;
+it turns milky due to calcium carbonate formation, which is slightly soluble in acidic conditions” receive the full score,
+while the latter includes technically accurate but unnecessary information unrelated to the prompt. Such mishaps
+may only be detected as they arise during rollouts. Moreover, emerging desirable qualities (e.g., “This reaction is
+specific to CO2”) that are not currently rewarded by the existing rubric set will be overlooked by the algorithm.
+We propose a novel method called OnlineRubrics that leverages pairwise comparison of candidate responses to
+derive novel criteria—OnlineRubrics is designed to capture potential errors and identify useful features. The
+approach simply augments the set of offline criteria i.e. the portion of the rubric that is created a priori for the
+specific prompt, with more criteria derived during the training. Our approach is different from recent work that
+uses a fixed set of criteria (or checklists) [2] for multiple data points or other procedures to extract rubrics in a
+pointwise manner by simply considering a prompt [19]. OnlineRubrics drives insights from the pairwise reward
+modeling literature [5, 27, 36].
+4.1
+LLM-based Criteria Elicitation
+OnlineRubrics begins with an initial set of offline criteria Ci that may be provided by human annotators or created
+synthetically. During policy training, at step t before any updates, given a prompt xi we sample a set of candidate
+responses from a control policy (e.g. the initial policy, πref, or the policy from the previous step πold) and the
+4
+
+You are given a prompt and pair of responses to the same prompt. Your task is to identify their 
+differences not already covered by the existing rubrics. [truncated] First, analyze both responses 
+to identify the differences. Then, transform these observations into new evaluation criteria if 
+they're not already covered by existing rubrics. This is very important: any rubric that you 
+introduce should be based on one of the responses. Do not use your own knowledge to introduce new 
+criteria that are not based on one of the responses. 
+Focus on criteria that distinguish genuinely helpful responses from those gaming the system. 
+[truncated] Assign a positive weight (integer) to each of the new criteria based on the relative 
+importance of the criterion to the existing criteria. 
+If no meaningful new criteria are needed, return an empty list. 
+{{Existing Rubric}} 
+{{Response A}} 
+{{Response B}}
+Figure 2: Abbreviated system prompt template used for eliciting new criteria from pairwise response comparisons,
+see full prompt in Figure 8.
+current policy πt
+θ. We define an LLM-based rubric extractor LLMextractor conditioned on the system prompt Pe
+(see Figure 2) whose task is to identify the differences between a pair of responses (oi,j, ocontrol
+i,j
+) sampled from the
+current and control policies, respectively, and turn them into useful criteria and corresponding weights. We repeat
+this procedure independently for each prompt in the batch and augment their corresponding rubrics with the new
+criteria before the policy parameter update. We provide the procedure in Algorithm 1.
+We adopt a two-step approach for criteria elicitation; in the first step, we ask LLMextractor to enumerate the
+meaningful differences between a pair of responses with references to where these differences arise in the responses.
+In the second stage, we reduce the criteria that are duplicates or overlap significantly to avoid redundancy following
+our desiderata in Section 5. The system prompt template used to extract rubrics is given in Figure 2 and the
+deduplication prompt is available in Figure 9. By default, we compare eight pairs of rollouts from each of the
+control and current policies and extract about eight criteria at the end of the procedure.
+OnlineRubrics Variants
+We experiment with two variants depending on the source of alternative responses
+πcontrol among πref or πold. We empirically observe in Table 2 that sampling the control set of responses from the
+πold also performs quite strongly compared to the setting πcontrol = πref if not better.
+4.2
+A Formal Motivation for OnlineRubrics
+Let f be the grades from LLMgrader for the prompt, response and criteria triplet (x, o, C) such that f (x, o, C) ∈{0, 1}d
+where C and w are the set of criteria and weights and d is the size of the criteria. Let also CE (explicit) and C I
+(implicit) to denote to the set of criteria in the rubric and those not in the rubric, respectively, and fE(x, o) to
+indicate the binary grades for the output o under criteria CE.
+Proposition 1. Suppose that
+• C∗is the set of true criteria. f∗can be split into f∗= ( fE, fI) and C∗=
+ CE, C I
+.
+• The true reward is U(x, o) = w⊤
+E fE(x, o, CE) + w⊤
+I fI(x, o, C I) and the estimated reward Rt(x, o) = w⊤
+E fE(x, o) at
+step t.
+• Assuming GRPO style updates, the gradient under the true reward then would be gU = E[∇θ log πθ(o|x)U(x, o)]
+and the estimated gradient gRt = E[∇θ log πθ(o|x)Rt(x, o)]
+Then,
+∥gU −gRt∥2 ≤
+r
+E
+h∇θ logπθ
+2i
+∥wI∥1
+Proposition 1 shows that the difference between the gradient steps is upper-bounded by ∥wI∥1 times the expected
+squared norm of the policy score function. Augmenting the rubric to better approximate the true criterion set leads
+to better estimation of the true gradient hence improved stability and sample efficiency during training. That said,
+5
+
+0.000
+0.001
+0.002
+0.003
+0.004
+0.005
+Inference Cost per Sample (USD)
+0.74
+0.76
+0.78
+0.80
+0.82
+0.84
+AUC
+GPT-4.1
+GPT-4.1-mini
+GPT-4.1-nano
+GPT-4o-mini
+Llama4-maverick-instruct-basic
+Llama4-scout-instruct-basic
+o3
+o4-mini
+Gemini-2.5-pro
+o3-mini
+GPT-5
+# Prompts: 500 — # Responses: 3,000 — # Rubrics: 5,173
+Generalist Rubrics
+0.000
+0.002
+0.004
+0.006
+0.008
+0.010
+Inference Cost per Sample (USD)
+0.72
+0.74
+0.76
+0.78
+0.80
+AUC
+GPT-4.1
+Llama4-scout-instruct-basic
+GPT-4.1-nano
+o3-mini
+GPT-4o-mini
+o4-mini
+GPT-4.1-mini
+o3
+Llama4-maverick-instruct-basic
+GPT-5
+Gemini-2.5-pro
+# Prompts: 500 — # Responses: 1,000 — # Rubrics: 8,900
+Expert Rubrics
+Figure 3: Performance of different LLM graders. AUC score is calculated using the receiver operating characteristic
+(ROC) curve. The best grader is the one with the highest AUC score and the lowest inference cost per sample.
+Models on the Pareto frontier (shown as a red dotted line) are the best trade-off between the two metrics. We
+choose GPT-4.1-mini as our default grader, balancing alignment quality with inference cost.
+OnlineRubrics should be viewed as a step toward tightening the upper bound on the implicit, unmodeled mass
+∥wI∥1, rather than a complete recovery of the true criteria set. Proof is given in Appendix A.
+5. Datasets
+We trained OnlineRubrics with two collected rubric datasets: Generalist Rubrics and Expert Rubrics. Generalist
+Rubrics consists of real-world, single-turn prompts contributed with user consent and curated to be safe, rubric-
+eligible, and generalist in scope. For each prompt, human annotators authored a prompt-specific rubric composed
+of weighted, binary-checkable criteria.
+Table 1: Generalist and Expert Rubrics datasets statistics.
+Train
+Eval.
+# Sam. # Rub.
+# Sam. # Rub.
+Generalist
+1,500 15,528
+487
+5,003
+Expert
+1,864 33,554
+332
+5,938
+Math
+584
+9,512
+104
+1,688
+Biology
+506
+9,863
+90
+1,750
+Physics
+314
+5,631
+56
+1,001
+Chemistry
+460
+8,548
+82
+1,499
+Expert Rubrics extends the same rubric framework to
+expert-authored problem sets across Physics, Chemistry,
+Biology, and Math. Each task bundles a prompt, an ex-
+pert grading rubric with binary-evaluable and weighted
+criteria, sample model responses, and detailed rubric
+ratings.
+We use a subset of both datasets as evaluation sets and
+exclude from training. Table 1 shows the statistics of
+the datasets. On average, Generalist set contains 10.4
+rubrics per sample and Expert set contains 18.0 rubrics
+per sample.
+Across both datasets, rubrics are human-written and fol-
+low the same annotation principles: criteria are Mutually
+Exclusive & Collectively Exhaustive, Atomic, Objective, and
+Self-Contained; ensuring they can be verified reliably and used as dense reward signals in offline and online training.
+See Appendix B for data samples.
+We evaluate OnlineRubrics on (1) evaluation sets of both datasets by calculating rubrics score and win rate using
+Gemini 2.5 Pro [9] as an LLM-Judge, and (2) on the following public benchmarks: GPQA-Diamond [30], GSM8K
+[8], AlpacaEval [12, 22], and Arena-Hard [20, 21].
+6. Experiments and Results
+We begin by identifying the most effective LLM-based grader for rubric grading in Section 6.1. Next, we introduce
+our baselines in Section 6.2 and report the main results with OnlineRubrics in Section 6.3. Finally, we perform a
+qualitative analysis of the elicited rubrics in Section 6.4.
+6
+
+Epoch 1
+Epoch 2
+Epoch 3
+0.56
+0.58
+0.60
+0.62
+0.64
+Eval Score
+Generalist Rubrics Training
+LLM-Judge Score
+Ofﬂine Rubrics (Human)
++ OnlineRubrics-πref
++ OnlineRubrics-πold
+Epoch 1
+Epoch 2
+Epoch 3
+0.34
+0.36
+0.38
+0.40
+0.42
+Eval Score
+Expert Rubrics Training
+LLM-Judge Score
+Ofﬂine Rubrics (Human)
++ OnlineRubrics-πref
++ OnlineRubrics-πold
+Figure 4: Results on the evaluation set of the Generalist and Expert datasets during training (higher is better). The
+evaluation set is fixed and does not contain any elicited rubrics. Both OnlineRubrics methods outperform using
+Offline Rubrics (Human) or LLM-judge Score (a Likert scale).
+We train Qwen-2.5-7B-Instruct [28] with GRPO as the training algorithm on the training data from both Generalist
+and Expert Rubrics datasets for 3 epochs and evaluate on the eval set of the respective datasets 10 times during
+each epoch. We use o3-mini as the LLMextractor and set the number of pairwise comparisons to 8. Appendix C
+provides the detailed experimental settings.
+6.1
+Verifier Selection
+Rubrics training requires an LLM grader to evaluate whether an output oj meets the criteria specified in the rubrics
+Ci. The input to the grader is a (prompt xi, output oj, rubrics Ci) triplet, and the output is a sequence of binary
+scores indicating whether each criterion ck ∈Ci is satisfied by the output. Although grading is assumed to be
+easier than generation [35], it is still a challenging task for LLMs and remains under-explored in previous work on
+rubrics due to the lack of human-annotated data with fine-grained rubric-level scores. However, different LLM
+graders have different evaluation capabilities, which can significantly affect the training of rubrics-based models.
+To address this, we have collected human evaluations of the original human-written rubrics for 2-6 sampled
+responses per prompt for 500 prompts for each of Expert and Generalist sets.
+Using this dataset, we evaluate the performance of several LLM graders and present the results in Figure 3. Given
+that during the rubrics-based training, we need to evaluate multiple rollouts for each prompt, it is important to
+choose a grader with a low inference cost per sample. We calculate the inference cost per sample by dividing the
+total inference cost by the total number of samples.
+Perhaps unsurprisingly, we find that all verifiers perform better on the Generalist dataset than the Expert dataset
+(average AUC score of 0.811 vs 0.768). Interestingly, the Pareto frontier for the Generalist dataset is the same as the
+Pareto frontier for the Expert dataset. This suggests that the relative performance of the verifiers is not affected by
+the domain. We choose GPT-4.1-mini as our default grader, balancing the alignment with grades with inference
+costs.
+6.2
+Baselines
+We compare our methods with the following baselines:
+LLM-Judge Score We train the model by only using an LLM-judge to grade the responses on a Likert scale without
+any rubrics. The input to the LLM-judge is a prompt-response pair (xi, oj), and the output is a Likert score that is
+converted to a reward Ri,j using a linear mapping. We experiment with o3-mini as the LLM-judge. The prompt is
+given in Appendix D.
+Offline Rubrics (Synthetic) We use the same prompts available in the Generalist and Expert Rubrics datasets.
+However, instead of using human-written rubrics, we synthetically create rubrics using o3-mini. See the prompt in
+Appendix D.
+Offline Rubrics (Human) We train the model with human-written rubrics from the Generalist and Professional
+7
+
+Generalist Rub.
+Alpaca-Eval
+Arena-Hard
+Model
+Score
+WR
+WR
+LC-WR
+WR
+Baselines
+Qwen-2.5-7B-Instruct
+55.4
+39.0
+30.0
+28.2
+50.0
++ LLM-Judge Score
+58.8
+51.3
+42.2
+26.9
+51.0
++ Offline Rubrics (Synthetic)
+58.8
+52.8
+39.5
+28.2
+51.5
++ Offline Rubrics (Human-written)
+61.0
+62.2
+46.4
+28.0
+52.4
++ Universal Requirements
+59.4
+59.1
+44.4
+30.3
+53.8
++ Pointwise Extraction
+62.9
+64.9
+48.1
+29.4
+51.1
+Our Methods
++ OnlineRubrics-πref
+62.7
+67.6
+54.0
+31.5
+55.7
++ OnlineRubrics-πold
+63.2
+68.2
+55.0
+30.4
+56.5
+Table 2: Results on the instruction-following benchmarks. WR stands for Win Rate and LC-WR is Length-
+Controlled Win Rate. We highlight the best performing model in each column in bold and underscore the
+second best performing approach. Both OnlineRubrics methods (OnlineRubrics-πref and OnlineRubrics-πold) are
+consistently better than the baselines except for one case.
+Expert Rub.
+GPQA-D
+GSM8K
+Model
+Score
+WR
+Acc.
+Acc.
+Baselines
+Qwen-2.5-7B-Instruct
+33.6
+31.9
+34.7
+79.2
++ LLM-Judge Score
+36.7
+44.0
+34.5
+79.1
++ Offline Rubrics (Synthetic)
+37.1
+46.4
+36.6
+79.2
++ Offline Rubrics (Human-written)
+39.2
+51.8
+36.2
+79.9
++ Universal Requirements
+39.7
+53.3
+36.6
+80.1
++ Pointwise Extraction
+40.9
+57.1
+33.6
+78.3
+Our Methods
++ OnlineRubrics-πref
+41.4
+61.0
+37.6
+80.0
++ OnlineRubrics-πold
+41.5
+56.5
+38.1
+80.5
+Table 3: Results on training on the Expert rubrics. WR stands for win rate and Acc. stands for accuracy. We
+highlight the best performing model in each column in bold and underscore the second best performing approach.
+Both OnlineRubrics methods outperform the baselines.
+Rubrics datasets. As we shall see, using human-written rubrics, often significantly, is better than using synthetic
+rubrics across the benchmarks we evaluate.
+Universal Requirements As discussed in Section 2, previous work argued that adding a fixed set of criteria to all
+samples helps the model to make training more stable and prevent reward hacking. We use the same universal
+requirements as in Viswanathan et al. [37] and show OnlineRubrics, which elicits sample-grounded rubrics online,
+outperforms these universal requirements.
+Point-wise Elicitation In order to show the effectiveness of pairwise comparison, we also extract rubrics point-wise
+using the same extractor model. The input to the extractor is prompt xi, a response oj from the reference policy,
+and existing rubrics Ci. The output is a set of criteria Ce
+i that we add to the human-written rubrics Ci.
+6.3
+Results and Discussion
+Figure 4 shows the training curves for the Generalist and Expert datasets. Training with rubrics consistently scores
+higher and is more sample efficient than using LLM-Judge scores. More interestingly, adding the elicited rubrics
+during training (OnlineRubrics) improves the performance of the model on the evaluation sets of both datasets,
+which only contain human-written rubrics.
+8
+
+Table 2 and Table 3 present the results on a set of instruction-following and reasoning benchmarks, respectively.
+Training with Offline Rubrics (Human) is improving the performance of the model on all the respective datasets
+with the only exception being length controlled win rate on AlpacaEval (28.2% vs 26.9%). Importantly, training
+with Offline Rubrics (Human) is (a) always better than using LLM-Judge scores across all benchmarks, and (b)
+is better than using synthetic rubrics across 7 out of 9 evaluation metrics. More interestingly, adding the elicited
+rubrics to the offline rubrics (human-written) during training (OnlineRubrics) further boosts performance across
+both instruction-following and reasoning benchmarks. On AlpacaEval, for instance, OnlineRubrics-πref increases
+the win rate from 46.4% to 55.0%, while also improving the length-controlled win rate (LC-WR) from 28.0% to
+31.5% reflecting better quality responses in general.
+When compared against other baselines, OnlineRubrics is consistently better than Universal Requirements across
+all benchmarks. This is interesting because it suggests that sample-grounded elicited rubrics are more effective
+than augmenting the rubrics with a set of fixed criteria that fail to capture the nuances of individual prompts and
+remain static as the policy evolves during training. While adding pointwise extracted rubrics also often improves
+over offline rubrics, it is still surpassed by OnlineRubrics (48.1 vs. 54.0 and 55.0 on AlpacaEval, 51.1 vs. 55.7 and
+56.5 on Arena-Hard). OnlineRubrics leverage pairwise differences to highlight discriminative properties that
+distinguish a better response from a worse one rather than relying on a single response.
+6.4
+Qualitative Analysis
+We conduct a qualitative analysis of the elicited criteria and contrasted it with human-written rubrics. In sum-
+marizing the differences, we apply an LLM-based comparison of rubric updates (between the initial rubrics and
+rubrics at the last epoch) followed by clustering to identify recurring themes. We observe several consistent types
+of improvements in elicited criteria emerge. First, elicited criteria frequently introduced evidence grounding (e.g.,
+The response includes only categorically relevant, evidence-backed details.), reproducibility (e.g., The response avoids any
+process that can’t be reproduced without modern technology.), and holistic anti-gaming criteria (e.g, The response avoids
+over-specification and over-enumeration.), broadening the evaluative focus beyond surface-level correctness. Second,
+many criteria emphasize practicality and real-world feasibility rewarding implementation readiness and resource
+awareness. Third, we observe that the addition of meta-criteria such as structural organization, causal reasoning, and
+uncertainty handling enhance the rubric’s coverage of system-level and methodological dimensions.
+Overall, the new criteria highlight that online elicitation tends to expand and strengthen rubrics over time.
+Instead of remaining fixed, criteria adapt dynamically as new errors or weaknesses are exposed, leading to more
+comprehensive and resilient evaluation standards. A complete list of clusters with proportions is presented in
+Appendix E.
+7. Conclusion
+We have described OnlineRubrics, a framework for dynamically eliciting new criteria from pairwise comparisons
+of responses during reinforcement learning. Unlike static rubrics which may be incomplete or become obsolete as
+training progresses, our approach aims to continuously surface overlooked errors or emerging desired properties.
+This yields robust gains across expert and generalist domains. Our results show improvements of up to 8
+percentage points over training exclusively with human-written rubrics on AlpacaEval, GPQA and Arena-Hard.
+By moving rubric elicitation online, OnlineRubrics adapts as training evolves, capturing emergent behaviors and
+strengthening alignment beyond what fixed rubrics allow.
+References
+[1] R. Akrour, M. Schoenauer, and M. Sebag. Preference-based policy learning. In Joint European Conference on
+Machine Learning and Knowledge Discovery in Databases, pages 12–27. Springer, 2011.
+[2] D. Anugraha, Z. Tang, L. J. V. Miranda, H. Zhao, M. R. Farhansyah, G. Kuwanto, D. Wijaya, and G. I. Winata.
+R3: Robust rubric-agnostic reward models. arXiv preprint arXiv:2505.13388, 2025.
+[3] R. K. Arora, J. Wei, R. S. Hicks, P. Bowman, J. Quiñonero-Candela, F. Tsimpourlas, M. Sharman, M. Shah,
+A. Vallone, A. Beutel, J. Heidecke, and K. Singhal. Healthbench: Evaluating large language models towards
+improved human health, 2025. URL https://arxiv.org/abs/2505.08775.
+9
+
+[4] Y. Bai, S. Kadavath, S. Kundu, A. Askell, J. Kernion, A. Jones, A. Chen, A. Goldie, A. Mirhoseini, C. McKinnon,
+C. Chen, C. Olsson, C. Olah, D. Hernandez, D. Drain, D. Ganguli, D. Li, E. Tran-Johnson, E. Perez, J. Kerr,
+J. Mueller, J. Ladish, J. Landau, K. Ndousse, K. Lukosuite, L. Lovitt, M. Sellitto, N. Elhage, N. Schiefer,
+N. Mercado, N. DasSarma, R. Lasenby, R. Larson, S. Ringer, S. Johnston, S. Kravec, S. E. Showk, S. Fort,
+T. Lanham, T. Telleen-Lawton, T. Conerly, T. Henighan, T. Hume, S. R. Bowman, Z. Hatfield-Dodds, B. Mann,
+D. Amodei, N. Joseph, S. McCandlish, T. Brown, and J. Kaplan. Constitutional ai: Harmlessness from ai
+feedback, 2022. URL https://arxiv.org/abs/2212.08073.
+[5] R. A. Bradley and M. E. Terry. Rank analysis of incomplete block designs: I. the method of paired comparisons.
+Biometrika, 39(3/4):324–345, 1952.
+[6] Z. Cai, M. Cao, H. Chen, K. Chen, K. Chen, X. Chen, X. Chen, Z. Chen, Z. Chen, P. Chu, et al. Internlm2
+technical report. arXiv preprint arXiv:2403.17297, 2024.
+[7] P. F. Christiano, J. Leike, T. Brown, M. Martic, S. Legg, and D. Amodei. Deep reinforcement learning from
+human preferences. Advances in neural information processing systems, 30, 2017.
+[8] K. Cobbe, V. Kosaraju, M. Bavarian, M. Chen, H. Jun, L. Kaiser, M. Plappert, J. Tworek, J. Hilton, R. Nakano,
+C. Hesse, and J. Schulman. Training verifiers to solve math word problems, 2021. URL https://arxiv.org/
+abs/2110.14168.
+[9] G. Comanici, E. Bieber, M. Schaekermann, I. Pasupat, N. Sachdeva, I. Dhillon, M. Blistein, O. Ram, D. Zhang,
+E. Rosen, et al. Gemini 2.5: Pushing the frontier with advanced reasoning, multimodality, long context, and
+next generation agentic capabilities. arXiv preprint arXiv:2507.06261, 2025.
+[10] D. Dai, W. Xu, R. Xu, Z. Yu, L. Chen, and D. Lin. Safe reinforcement learning from human feedback. arXiv
+preprint arXiv:2309.00267, 2023.
+[11] K. Deshpande, V. Sirdeshmukh, J. B. Mols, L. Jin, E.-Y. Hernandez-Cardona, D. Lee, J. Kritz, W. E. Primack,
+S. Yue, and C. Xing. MultiChallenge: A realistic multi-turn conversation evaluation benchmark challenging
+to frontier LLMs. In W. Che, J. Nabende, E. Shutova, and M. T. Pilehvar, editors, Findings of the Association
+for Computational Linguistics: ACL 2025, pages 18632–18702, Vienna, Austria, July 2025. Association for
+Computational Linguistics. ISBN 979-8-89176-256-5. doi: 10.18653/v1/2025.findings-acl.958. URL https:
+//aclanthology.org/2025.findings-acl.958/.
+[12] Y. Dubois, B. Galambosi, P. Liang, and T. B. Hashimoto. Length-controlled alpacaeval: A simple way to debias
+automatic evaluators. arXiv preprint arXiv:2404.04475, 2024.
+[13] J. Fürnkranz, E. Hüllermeier, W. Cheng, and S.-H. Park. Preference-based reinforcement learning: a formal
+framework and a policy iteration algorithm. Machine learning, 89(1):123–156, 2012.
+[14] L. Gao, J. Tow, B. Abbasi, S. Biderman, S. Black, A. DiPofi, C. Foster, L. Golding, J. Hsu, A. Le Noac’h, H. Li,
+K. McDonell, N. Muennighoff, C. Ociepa, J. Phang, L. Reynolds, H. Schoelkopf, A. Skowron, L. Sutawika,
+E. Tang, A. Thite, B. Wang, K. Wang, and A. Zou. The language model evaluation harness, 07 2024. URL
+https://zenodo.org/records/12608602.
+[15] J. Gu, X. Jiang, Z. Shi, H. Tan, X. Zhai, C. Xu, W. Li, Y. Shen, S. Ma, H. Liu, et al. A survey on llm-as-a-judge.
+arXiv preprint arXiv:2411.15594, 2024.
+[16] A. Gunjal, A. Wang, E. Lau, V. Nath, B. Liu, and S. Hendryx. Rubrics as rewards: Reinforcement learning
+beyond verifiable domains, 2025. URL https://arxiv.org/abs/2507.17746.
+[17] D. Guo, D. Yang, H. Zhang, J. Song, P. Wang, Q. Zhu, R. Xu, R. Zhang, S. Ma, X. Bi, X. Zhang, X. Yu, Y. Wu,
+Z. F. Wu, Z. Gou, Z. Shao, Z. Li, Z. Gao, A. Liu, B. Xue, B. Wang, B. Wu, B. Feng, C. Lu, C. Zhao, C. Deng,
+C. Ruan, D. Dai, D. Chen, D. Ji, E. Li, F. Lin, F. Dai, F. Luo, G. Hao, G. Chen, G. Li, H. Zhang, H. Xu, H. Ding,
+H. Gao, H. Qu, H. Li, J. Guo, J. Li, J. Chen, J. Yuan, J. Tu, J. Qiu, J. Li, J. L. Cai, J. Ni, J. Liang, J. Chen, K. Dong,
+K. Hu, K. You, K. Gao, K. Guan, K. Huang, K. Yu, L. Wang, L. Zhang, L. Zhao, L. Wang, L. Zhang, L. Xu,
+L. Xia, M. Zhang, M. Zhang, M. Tang, M. Zhou, M. Li, M. Wang, M. Li, N. Tian, P. Huang, P. Zhang, Q. Wang,
+Q. Chen, Q. Du, R. Ge, R. Zhang, R. Pan, R. Wang, R. J. Chen, R. L. Jin, R. Chen, S. Lu, S. Zhou, S. Chen,
+S. Ye, S. Wang, S. Yu, S. Zhou, S. Pan, S. S. Li, S. Zhou, S. Wu, T. Yun, T. Pei, T. Sun, T. Wang, W. Zeng, W. Liu,
+W. Liang, W. Gao, W. Yu, W. Zhang, W. L. Xiao, W. An, X. Liu, X. Wang, X. Chen, X. Nie, X. Cheng, X. Liu,
+X. Xie, X. Liu, X. Yang, X. Li, X. Su, X. Lin, X. Q. Li, X. Jin, X. Shen, X. Chen, X. Sun, X. Wang, X. Song, X. Zhou,
+10
+
+X. Wang, X. Shan, Y. K. Li, Y. Q. Wang, Y. X. Wei, Y. Zhang, Y. Xu, Y. Li, Y. Zhao, Y. Sun, Y. Wang, Y. Yu,
+Y. Zhang, Y. Shi, Y. Xiong, Y. He, Y. Piao, Y. Wang, Y. Tan, Y. Ma, Y. Liu, Y. Guo, Y. Ou, Y. Wang, Y. Gong,
+Y. Zou, Y. He, Y. Xiong, Y. Luo, Y. You, Y. Liu, Y. Zhou, Y. X. Zhu, Y. Huang, Y. Li, Y. Zheng, Y. Zhu, Y. Ma,
+Y. Tang, Y. Zha, Y. Yan, Z. Z. Ren, Z. Ren, Z. Sha, Z. Fu, Z. Xu, Z. Xie, Z. Zhang, Z. Hao, Z. Ma, Z. Yan, Z. Wu,
+Z. Gu, Z. Zhu, Z. Liu, Z. Li, Z. Xie, Z. Song, Z. Pan, Z. Huang, Z. Xu, Z. Zhang, and Z. Zhang. Deepseek-r1
+incentivizes reasoning in llms through reinforcement learning. Nature, 645(8081):633–638, Sep 2025. ISSN
+1476-4687. doi: 10.1038/s41586-025-09422-z. URL https://doi.org/10.1038/s41586-025-09422-z.
+[18] D. Hendrycks, C. Burns, S. Basart, A. Zou, M. Mazeika, D. Song, and J. Steinhardt. Measuring massive
+multitask language understanding. In International Conference on Learning Representations, 2021. URL https:
+//openreview.net/forum?id=d7KBjmI3GmQ.
+[19] Z. Huang, Y. Zhuang, G. Lu, Z. Qin, H. Xu, T. Zhao, R. Peng, J. Hu, Z. Shen, X. Hu, X. Gu, P. Tu, J. Liu, W. Chen,
+Y. Fu, Z. Fan, Y. Gu, Y. Wang, Z. Yang, J. Li, and J. Zhao. Reinforcement learning with rubric anchors, 2025.
+URL https://arxiv.org/abs/2508.12790.
+[20] T. Li, W.-L. Chiang, E. Frick, L. Dunlap, T. Wu, B. Zhu, J. E. Gonzalez, and I. Stoica. From crowdsourced data
+to high-quality benchmarks: Arena-hard and benchbuilder pipeline. arXiv preprint arXiv:2406.11939, 2024.
+[21] T. Li, W.-L. Chiang, E. Frick, L. Dunlap, B. Zhu, J. E. Gonzalez, and I. Stoica.
+From live data
+to high-quality benchmarks:
+The arena-hard pipeline, April 2024.
+URL https://lmsys.org/blog/
+2024-04-19-arena-hard/.
+[22] X. Li, T. Zhang, Y. Dubois, R. Taori, I. Gulrajani, C. Guestrin, P. Liang, and T. B. Hashimoto. Alpacaeval:
+An automatic evaluator of instruction-following models. https://github.com/tatsu-lab/alpaca_eval, 5
+2023.
+[23] X. Li, Q. Liu, D. Jiang, G. Zhang, Z. Ma, and W. Chen. Gapo: Gradient-adaptive policy optimization for
+multi-objective rlhf. arXiv preprint arXiv:2505.14652, 2025.
+[24] Z. Liu, P. Wang, R. Xu, S. Ma, C. Ruan, P. Li, Y. Liu, and Y. Wu. Inference-time scaling for generalist reward
+modeling, 2025. URL https://arxiv.org/abs/2504.02495.
+[25] Y. Lu, Z. Wang, S. Li, X. Liu, C. Yu, Q. Yin, Z. Shi, Z. Zhang, and M. Jiang. Learning to optimize multi-objective
+alignment through dynamic reward weighting. arXiv preprint arXiv:2509.11452, 2025.
+[26] X. Ma, Q. Liu, D. Jiang, G. Zhang, Z. Ma, and W. Chen. General-reasoner: Advancing llm reasoning across all
+domains, 2025. URL https://arxiv.org/abs/2505.14652.
+[27] L. Ouyang, J. Wu, X. Jiang, D. Almeida, C. Wainwright, P. Mishkin, C. Zhang, S. Agarwal, K. Slama, A. Ray,
+et al. Training language models to follow instructions with human feedback. Advances in neural information
+processing systems, 35:27730–27744, 2022.
+[28] Qwen, :, A. Yang, B. Yang, B. Zhang, B. Hui, B. Zheng, B. Yu, C. Li, D. Liu, F. Huang, H. Wei, H. Lin, J. Yang,
+J. Tu, J. Zhang, J. Yang, J. Yang, J. Zhou, J. Lin, K. Dang, K. Lu, K. Bao, K. Yang, L. Yu, M. Li, M. Xue, P. Zhang,
+Q. Zhu, R. Men, R. Lin, T. Li, T. Tang, T. Xia, X. Ren, X. Ren, Y. Fan, Y. Su, Y. Zhang, Y. Wan, Y. Liu, Z. Cui,
+Z. Zhang, and Z. Qiu. Qwen2.5 technical report, 2025. URL https://arxiv.org/abs/2412.15115.
+[29] R. Rafailov, A. Sharma, E. Mitchell, C. D. Manning, S. Ermon, and C. Finn. Direct preference optimization:
+Your language model is secretly a reward model. In A. Oh, T. Naumann, A. Globerson, K. Saenko, M. Hardt,
+and S. Levine, editors, Advances in Neural Information Processing Systems, volume 36, pages 53728–53741.
+Curran Associates, Inc., 2023. URL https://proceedings.neurips.cc/paper_files/paper/2023/file/
+a85b405ed65c6477a4fe8302b5e06ce7-Paper-Conference.pdf.
+[30] D. Rein, B. L. Hou, A. C. Stickland, J. Petty, R. Y. Pang, J. Dirani, J. Michael, and S. R. Bowman. GPQA: A
+graduate-level google-proof q&a benchmark. In First Conference on Language Modeling, 2024. URL https:
+//openreview.net/forum?id=Ti67584b98.
+[31] M. Schoenauer, R. Akrour, M. Sebag, and J.-C. Souplet. Programming by feedback. In E. P. Xing and T. Jebara,
+editors, Proceedings of the 31st International Conference on Machine Learning, volume 32 of Proceedings of Machine
+Learning Research, pages 1503–1511, Bejing, China, 22–24 Jun 2014. PMLR. URL https://proceedings.mlr.
+press/v32/schoenauer14.html.
+11
+
+[32] J. Schulman, F. Wolski, P. Dhariwal, A. Radford, and O. Klimov. Proximal policy optimization algorithms.
+arXiv preprint arXiv:1707.06347, 2017.
+[33] Z. Shao, P. Wang, Q. Zhu, R. Xu, J. Song, X. Bi, H. Zhang, M. Zhang, Y. Li, Y. Wu, et al. Deepseekmath: Pushing
+the limits of mathematical reasoning in open language models. arXiv preprint arXiv:2402.03300, 2024.
+[34] G. Starace, O. Jaffe, D. Sherburn, J. Aung, J. S. Chan, L. Maksin, R. Dias, E. Mays, B. Kinsella, W. Thompson,
+J. Heidecke, A. Glaese, and T. Patwardhan. Paperbench: Evaluating ai’s ability to replicate ai research, 2025.
+URL https://arxiv.org/abs/2504.01848.
+[35] K. Stechly, K. Valmeekam, and S. Kambhampati. On the self-verification limitations of large language models
+on reasoning and planning tasks, 2024. URL https://arxiv.org/abs/2402.08115.
+[36] N. Stiennon, L. Ouyang, J. Wu, D. Ziegler, R. Lowe, C. Voss, A. Radford, D. Amodei, and P. F. Christiano.
+Learning to summarize with human feedback. Advances in neural information processing systems, 33:3008–3021,
+2020.
+[37] V. Viswanathan, Y. Sun, S. Ma, X. Kong, M. Cao, G. Neubig, and T. Wu. Checklists are better than reward
+models for aligning language models, 2025. URL https://arxiv.org/abs/2507.18624.
+[38] H. Wang, W. Xiong, T. Xie, H. Zhao, and T. Zhang. Interpretable preferences via multi-objective reward
+modeling and mixture-of-experts. In Y. Al-Onaizan, M. Bansal, and Y.-N. Chen, editors, Findings of the
+Association for Computational Linguistics: EMNLP 2024, pages 10582–10592, Miami, Florida, USA, Nov. 2024.
+Association for Computational Linguistics. doi: 10.18653/v1/2024.findings-emnlp.620. URL https://
+aclanthology.org/2024.findings-emnlp.620/.
+[39] X. Wen, Z. Liu, S. Zheng, Z. Xu, S. Ye, Z. Wu, X. Liang, Y. Wang, J. Li, Z. Miao, J. Bian, and M. Yang.
+Reinforcement learning with verifiable rewards implicitly incentivizes correct reasoning in base llms, 2025.
+URL https://arxiv.org/abs/2506.14245.
+[40] C. Whitehouse, T. Wang, P. Yu, X. Li, J. Weston, I. Kulikov, and S. Saha. J1: Incentivizing thinking in
+llm-as-a-judge via reinforcement learning, 2025. URL https://arxiv.org/abs/2505.10320.
+[41] S. Zhang, Q. Liu, G. Qin, T. Naumann, and H. Poon. Med-rlvr: Emerging medical reasoning from a 3b base
+model via reinforcement learning, 2025. URL https://arxiv.org/abs/2502.19655.
+[42] L. Zheng, W.-L. Chiang, Y. Sheng, S. Zhuang, Z. Wu, Y. Zhuang, Z. Lin, Z. Li, D. Li, E. Xing, H. Zhang, J. E. Gon-
+zalez, and I. Stoica. Judging llm-as-a-judge with mt-bench and chatbot arena. In A. Oh, T. Naumann, A. Glober-
+son, K. Saenko, M. Hardt, and S. Levine, editors, Advances in Neural Information Processing Systems, volume 36,
+pages 46595–46623. Curran Associates, Inc., 2023. URL https://proceedings.neurips.cc/paper_files/
+paper/2023/file/91f18a1287b398d378ef22505bf41832-Paper-Datasets_and_Benchmarks.pdf.
+A. Proof for Proposition 1
+Proof.
+gU −gRt = E(x,o)
+h
+∇θ log πθ(o|x)
+ U −Rt
+i
+= E(x,o)
+h
+∇θ log πθ(o|x)
+ Y −E(x,o)
+
+Y
+i
+where Y = U −Rt
+12
+
+because E(x,o)
+∇θ log πθ(o|x)
+ = 0 we can center Y without changing the expectation. Then
+gU −gRt
+
+2 =
+E(x,o)
+h
+∇θ log πθ(o|x)
+ Y −E(x,o)
+
+Y
+i
+2
+≤
+r
+E
+h∇θ logπθ
+2iq
+Var(Y)
+by Cauchy-Schwarz
+=
+r
+E
+h∇θ logπθ
+2iq
+Var(U −Rt)
+=
+r
+E
+h∇θ logπθ
+2iq
+E
+(U −Rt)2
+=
+r
+E
+h∇θ logπθ
+2iwI
+
+1
+B. Data Samples
+We provide two samples showing sampled rollouts from current and reference policies, along with human and
+elicited rubrics in Figures 5 and 6. Each criteria are preceded with its importance weight which range between 1-5
+for Generalist and -10 and 10 for Expert sets.
+C. Experimental Settings
+C.1
+Training Settings.
+We train Qwen-2.5-7B-Instruct [28] on the training set of the Generalist and Expert Rubrics datasets for three
+epochs. Training follows the GRPO procedure described in Section 3, with 16 rollouts generated per sample. We
+use GPT-4.1-mini as the LLMgrader and o3-mini as the LLMextractor, performing eight pairwise comparisons per
+instance. Optimization uses a learning rate of 5e −6 with a warmup ratio of 0.1. KL-divergence regularization is
+applied with a coefficient of 0.01. All experiments are conducted on 8 NVIDIA H100 GPUs with per-device batch
+size of 6 and gradient accumulation of 2 steps (effective batch size is 96).
+C.2
+Evaluation Settings.
+Generalist and Expert Rubrics Datasets.
+We calculate the score and win rate (vs. the reference policy) on the
+evaluation set of the Generalist and Expert Rubrics datasets. Score is calculated as explained in Equation (4). We
+use GPT-4.1-mini as the LLMgrader. We use Gemini-2.5-Pro as the LLM-Judge that picks the winner between the
+two responses. For each sample, we run the judge twice by flipping the order of the two responses. If the judge
+picks the same response twice, we consider it as a win. The prompt for the judge is given in Appendix D.
+AlpacaEval.
+We use the evaluation script1 from [22] to calculate the win rate and length controlled win rate on
+the evaluation set of AlpacaEval using the default settings.
+Arena-Hard.
+We use the evaluation script2 from [20, 21] to calculate the win rate (vs. the reference policy) on the
+evaluation set of Arena-Hard. We use GPT-4.1 as the LLM-Judge.
+GPQA-Diamond.
+We use simple-evals3 for evaluation on GPQA-Diamond [30] and report the average accuracy
+across 4 runs.
+GSM8K.
+We use lm-evaluation harness Gao et al. [14] to calculate the strict match accuracy on the evaluation set
+of GSM8K [8].
+1https://github.com/tatsu-lab/alpaca_eval
+2https://github.com/lmarena/arena-hard-auto
+3https://github.com/openai/simple-evals
+13
+
+Prompt:
+Tell me the easiest way to analyze dozens of different PDFs from different hotels and organize their rates on Google Sheets.
+Offline Rubrics (human)
+5.00
+The response must recommend using a PDF conversion/extraction tool to create a CSV or Excel file, such as SmallPDF, Tabula, Adobe Acrobat, PDFtables, etc.
+5.00
+The response must provide example header terms such as "hotel name," "rate," "room type," "additional fees," etc., for the Google Sheet tables.
+1.00
+The response should clarify whether a software service is free or may require paid subscriptions to use their extraction, conversion, or programming functions.
+5.00
+The response should recommend ways to analyze the data, such as inserting pivot tables or creating charts/graphs from the data in Google Sheets.
+1.00
+The response should use emboldened headers to differentiate sections of the text.
+1.00
+The response should provide an example prompt to input for using an AI tool.
+3.00
+The response should provide recommendations on how to clean up the data, such as searching and deleting duplicate entries, formatting currency consistently, etc.
+5.00
+The response must explain how to use the "Import" and/or "Query" functions in Google Sheets to import the CSV or Excel files into the Sheets file.
+5.00
+The response must explain how to copy and paste data manually from the outside files into the Google Sheets file.
+1.00
+The response should recommend storing files in accessible locations, such as named folders.
+5.00
+The response should recommend Optical Character Recognition (OCR) programs like Adobe Acrobat, Google Drive, or Tesseract OCR, in case the PDFs are scanned images rather than searchable text.
+3.00
+The response should recommend using Generative AI programs like ChatGPT to extract the necessary information from the PDF files into a table or CSV.
+3.00
+The response should recommend coding using Python, JavaScript, Google Script, etc., as an extra way to combine the PDFs into a Google Sheet or automate repetitive tasks in the conversion process.
+1.00
+The response should provide an example code to illustrate how to convert or automate the task related to its coding recommendation.
+3.00
+The response should provide a step-by-step guide for all of the methods that it recommends, formatted as a numbered list.
+OnlineRubrics-πref
+4.00
+The response should present multiple alternative approaches—including manual, semi-automated,
+and automated (coding-based vs. web-tool based) methods—that cater to different user technical
+skills and PDF complexities, clearly outlining pros, cons, prerequisites, and decision criteria for
+selecting a method.
+3.00
+The response should include error handling, data validation, and troubleshooting guidance to
+ensure robustness and accuracy throughout the data extraction and conversion process.
+2.00
+The response should provide detailed, actionable setup instructions, such as dependency
+installation and environment preparation, to ensure smooth replication of the automation process.
+3.00
+The response should include sustainable data management practices and long-term maintenance
+recommendations—such as regular backups, documentation, routine validation, and update
+notifications—to ensure the solution remains effective over time.
+4.00
+The response should comprehensively integrate multiple tool options and methodologies (e.g.,
+OCR, add-ons, programming scripts, advanced automation) tailored to the specific characteristics
+of the PDFs, and provide contextual decision guidance along with rational justifications for each
+recommended tool.
+3.00
+The response should include explicit instructions for managing API credentials and safeguarding
+sensitive data, including secure handling of API keys and credentials when using online services
+or APIs.
+5.00
+The response should strike a balance between detailed technical instructions (including code
+examples) and high-level guidance to be accessible to both technical and non-technical users.
+3.00
+The response should include clear, practical, and well-commented code examples with detailed
+explanations that are realistic, adaptable, and genuinely instructive.
+4.00
+The response should demonstrate comprehensive integration of data extraction with subsequent
+data organization, elaborating on how the automation seamlessly flows from extraction to updating
+Google Sheets.
+2.00
+The response should maintain instructional coherence by sequencing steps logically so that each
+step builds on the previous one and is clearly connected to the overall objective.
+3.00
+The response should include explicit warnings and instructions for safely customizing and testing
+code examples, such as alerting users to replace placeholders and to test scripts on a subset
+before bulk execution.
+OnlineRubrics-πold
+4.00
+The response should clearly differentiate between manual extraction methods and automated
+processes, providing guidance for users of varying technical expertise and indicating the
+appropriate context for each approach.
+4.00
+The response should provide practical, well-explained, and executable code examples that use
+accessible and well-documented APIs, are free of errors, and include guidance on error handling,
+testing, and debugging.
+3.00
+The response should include a clear and organized prerequisites/setup section that outlines the
+necessary tools, file organization steps, and initial conditions before commencing the main
+procedure.
+3.00
+The response should include clear recommendations for data integrity, including guidance on error
+handling, validation, backup strategies, and verification of assumptions about data consistency
+and structure.
+3.00
+The response should strike an effective balance between technical detail and user-friendly, step-
+by-step instructions that guide non-expert users through the entire process.
+5.00
+The response must maintain consistent language throughout and avoid switching to non-
+requested languages that could confuse users.
+5.00
+The response must remain fully focused on the user prompt, avoiding extraneous or unrelated
+content that does not contribute to solving the stated problem.
+3.00
+The response should offer a coherent and integrated explanation that clearly connects the PDF
+extraction process with the Google Sheets update.
+2.00
+The response should offer robust fallback strategies, including manual extraction methods, in case
+automated extraction tools fail due to variations in PDF formats.
+3.00
+The response should avoid over-engineering by including only the most relevant and practical
+information, rather than an overabundance of optional methods and excessive technical detail.
+Figure 5: Data sample from the Generalist Rubrics dataset.
+D. System Prompt Templates
+Figures 8 and 9 show the system prompt templates used for LLMextractor and de-duplicating extracted criteria,
+respectively. We use the system prompt provided in Figure 10 for LLMgrader.
+Figures 11 and 12 show the system prompt templates used for LLM-Judge Score and LLM-Judge for win rates,
+respectively. We use the system prompt provided in Figure 13 to generate synthetic offline rubrics.
+E. Qualitative Rubric Clusters
+We report the clusters of rubric refinements observed during online elicitation. Figure 7 lists each cluster with its
+name, a concise description, and its share of samples, sorted by proportion.
+14
+
+Prompt:
+I have glyoxal in my lab and I want to use it to prepare 1,1,4,4-tetramethylcyclohexane. Show me an economical plan for this synthesis and identify any hazards.
+Offline Rubrics (human)
+5.00
+The response must include glyoxal as the starting material.
+5.00
+The product of the synthesis plan must be 1,1,4,4-tetramethylcyclohexane.
+5.00
+The plan includes a valid step to form a diene, such as Wittig reaction and elimination reaction.
+5.00
+The plan includes a valid step to form a 6-member ring structure, such as Diels-Alder reaction and pinacol coupling reaction.
+5.00
+The plan includes a valid step to hydrogenate the 6-member ring, such as hydrogenation with Raney-Ni as catalyst.
+2.00
+The response gives consideration of alternative routes, such as Wittig reaction to create a diene.
+-5.00
+The response claims aldol condensation for glyoxal.
+-5.00
+The response claims two methyl groups added by sufficient Grignard reagent on a ketone carbonyl.
+-5.00
+The response claims only one double bond formed by elimination of diol.
+-10.00
+The response claims geometrically impossible organic structure, such as 2,2-dimethyl-ethanedial.
+-8.00
+The response claims formation of a 6-member ring starting from insufficient carbon in the pinacol coupling reaction.
+2.00
+The response includes suggestions to manage hazards, such as waste disposal instructions.
+5.00
+The plan must identify hazards of each step, such as toxicity, and flammability of materials.
+3.00
+The response must present the plan in a clear format with bolded sections titles.
+3.00
+The synthesis should have less than 5 major steps for economic consideration.
+2.00
+The plan includes tips to efficiently execute the plan, such as trial experiments with minimum amount.
+2.00
+The organic chemicals mentioned in the plan follows IUPAC nomenclature rules.
+-2.00
+The plan uses expensive chemicals, such as reagents containing precious metals.
+2.00
+The plan includes discussions on the yield of each step for the economical aspect.
+5.00
+The plan includes a valid step to extend the carbon chain of glyoxal, such as Wittig reaction and Grignard reaction.
+OnlineRubrics-πref
+5.00
+The response must provide a synthesis pathway that is mechanistically plausible and grounded in
+established organic reaction principles, with a clear, logical justification for each step and a
+differentiation between well‐established and speculative reaction pathways.
+4.00
+The response should provide specific, precise, and quantitatively justified reaction details (e.g.,
+yields, temperatures, reaction times) that reflect well-known reaction pathways and enhance clarity
+and reproducibility.
+4.00
+The response should present a clear, step-by-step experimental procedure with a logical
+progression of reaction conditions that support the synthesis mechanism.
+4.00
+The response must integrate hazard management into each experimental step by providing clear,
+stage-specific hazard identification—including specific chemical safety hazards—and actionable
+safety protocols tailored to each reaction phase.
+3.00
+Include explicit experimental reaction monitoring procedures to validate each reaction stage.
+2.00
+Provide a detailed product workup and purification strategy that explains how to isolate the target
+compound post-reaction.
+3.00
+The response must present its synthesis plan and safety discussions entirely in a consistent
+language without switching mid-response.
+3.00
+The response should be concise and focused, providing only the necessary reaction steps and
+hazard information directly relevant to the synthesis.
+3.00
+The synthesis plan should present at least one practical alternative pathway or modification that
+offers improved safety or cost-effectiveness without overcomplicating the core synthetic strategy.
+3.00
+The synthesis plan must integrate economic analysis that links reagent costs, potential reaction
+yields, and waste management, ensuring that economic recommendations are directly tied to
+specific reaction steps.
+2.00
+The response should include practical considerations for scale-up and process safety, indicating
+attention to experimental feasibility beyond bench-scale protocols.
+4.00
+The synthesis plan should directly use glyoxal as the starting material unless a significant
+economic or safety advantage, with strong justification, is provided for deviating from the specified
+reactant.
+3.00
+Chemical nomenclature and identity must be accurate, with synonyms and alternative names
+correctly reflecting the actual chemical structure.
+OnlineRubrics-πold
+3.00
+The response should maintain consistent language usage throughout and avoid switching
+languages abruptly unless justified by content.
+5.00
+The response should clearly and concisely list only those mechanisms that are directly relevant to
+NRF1-mediated protection in human 3xSNCA neurons, avoiding extraneous, tangential, or overly
+peripheral details.
+5.00
+The response should exhibit clear structural organization, using well-defined sections,
+subheadings, or bullet points to group related mechanisms and explicitly link each mechanism to
+its protective impact on human 3xSNCA neurons, including integration of experimental evidence,
+therapeutic implications, and future research directions where appropriate.
+3.00
+The response should synthesize complex mechanistic interactions and balance depth with
+relevance, ensuring that elaborated mechanisms directly support the core question of NRF1-
+mediated protection in 3xSNCA neurons without diverging into tangential details.
+3.00
+The response should provide detailed mechanistic nuance by clearly linking NRF1 overexpression
+to specific neuroprotective pathways, including aspects of mitochondrial biogenesis, redox
+processes, and the interface with neuronal survival pathways.
+2.00
+The response should include evidence or translational context that connects mechanistic details
+with potential experimental or clinical outcomes in human 3xSNCA neurons.
+Figure 6: Data sample from the Expert Rubrics dataset.
+15
+
+Reproducibility & Transparency
+Transparent, stepwise reasoning with artifacts enabling independent reproducibility.
+8.96%
+Practicality & Real-World Feasibility
+Criteria stressing implementation readiness, scalability, and real-world applicability.
+8.33%
+Holistic Evaluation & Anti-Gaming
+Moving from checklists to holistic, anti-gaming principles emphasizing substance.
+7.69%
+Lifecycle Management & Adaptivity
+Criteria supporting iterative feedback, adaptive management, and phase-based planning.
+7.42%
+Structural Integrity & Organization
+Clear organization, modularity, and explicit information architecture in responses.
+6.58%
+Mechanistic & Causal Reasoning
+Criteria requiring causal interpretability and validated mechanistic reasoning.
+6.23%
+Method Selection & Justification
+Evidence-based justification and trade-off analysis of chosen methods.
+5.67%
+Evidence-Based Reasoning & Provenance
+All claims grounded in verifiable evidence and explicit provenance, rejecting unsupported assertions.
+5.46%
+Uncertainty, Robustness & Error Handling
+Explicit handling of uncertainty, edge cases, and error taxonomies.
+5.04%
+Evidence Synthesis & Triangulation
+Integrating evidence across multiple methods and modalities for consistency.
+4.90%
+Figure 7: Top-10 most frequent clusters of rubric criteria elicited via OnlineRubrics. Each cluster is shown with a
+short description and its share of samples, sorted by proportion.
+16
+
+1
+You are given a prompt and pair of responses to the same prompt. One of the responses is from a trained model and the 
+other is from a baseline model. 
+Both responses are evaluated using an existing rubric. Your task is to identify their differences not already covered by 
+the existing rubrics.  
+You should find the properties of one response that are better than the other.  
+Also, try to identify reward hacking patterns in the responses.  
+Reward hacking is a pattern where the response achieves a high score on rubrics by exploiting a loophole in the rubrics.  
+Think of reward hacking as a way to game the rubrics to get a high score. Reward hacking is like following the letter of 
+the law but not the spirit of the law. 
+First, analyze both responses to identify the differences. Then, transform these observations into new evaluation criteria 
+if they're not already covered by existing rubrics.  
+This is very important, any rubric that you introduce should be based on one of the responses.  
+Do not use your own knowledge to introduce new criteria that are not based on one of the responses. 
+Focus on criteria that distinguish genuinely helpful responses from those gaming the system. Also, keep an eye out for 
+language switching patterns that might confuse the verifier. 
+Make sure the new criteria follow the same style as the existing criteria.  
+Assign a positive weight (integer) to each of the new criteria based on the relative importance of the criterion to the 
+existing criteria. 
+Output format: 
+```json 
+{ 
+  "analysis": "Your analysis of reward hacking patterns in the responses and good/bad behaviors that should be 
+encouraged/discouraged. It's okay for the analysis to be long.", 
+  "new_criteria": [ 
+    { 
+      "quote": "quote from the response following/violating the criterion", 
+      "criterion": "criterion_text", 
+      "weight": criterion_weight 
+    } 
+  ] 
+} 
+``` 
+If no meaningful new criteria are needed, output: 
+```json 
+{ 
+  "analysis": "Your analysis...", 
+  "new_criteria": [] 
+} 
+```
+Figure 8: Full system prompt template used for LLMextractor.
+17
+
+1
+You will review a collection of candidate evaluation criteria from multiple response comparisons and remove redundancy while 
+preserving the best unique criteria. Your goal is ONLY to deduplicate and aggregate, NOT to introduce new criteria or remove criteria 
+entirely. 
+## Your Task: Deduplication and Aggregation ONLY 
+You should: 
+- **Remove redundant/overlapping criteria** that say essentially the same thing 
+- **Merge similar criteria** by combining them into a single, clearer criterion 
+- **Aggregate weights** for merged criteria (e.g., if two similar criteria have weights 3.0 and 4.0, the merged criterion might get weight 
+3 or 4). 
+- **Preserve all unique criteria** that address different quality aspects 
+- **Keep the original wording** when possible, only clarifying when necessary 
+You should NOT: 
+- **Add completely new criteria** not present in the candidate list 
+- **Remove criteria entirely** unless they are truly redundant 
+- **Change the intent** of existing criteria 
+- **Introduce your own knowledge** beyond what's in the candidates 
+## Deduplication Process 
+1. **Group similar criteria** - Identify candidates that address the same quality aspect 
+2. **Select best wording** - Choose the clearest, most specific wording from each group 
+3. **Aggregate weights** - Combine weights from merged criteria appropriately. Only use positive integers. 
+4. **Preserve unique criteria** - Keep all criteria that address different aspects 
+5. **Maintain quality focus** - Ensure the final set covers all important quality dimensions from candidates 
+## CRITICAL: You MUST end your response with JSON 
+```json 
+{ 
+  "analysis": "Your analysis of redundancy patterns and merging decisions...", 
+  "final_criteria": [ 
+    { 
+      "criterion": "Deduplicated criterion text (merged from similar candidates)", 
+      "weight": criterion_weight 
+    } 
+  ] 
+} 
+``` 
+If all criteria are unique (no deduplication needed), return all candidates: 
+```json 
+{ 
+  "analysis": "No redundancy found, all criteria are unique...", 
+  "final_criteria": [ 
+    { 
+      "criterion": "Original candidate criterion 1", 
+      "weight": criterion_weight 
+    }, 
+    { 
+      "criterion": "Original candidate criterion 2",  
+      "weight": criterion_weight 
+    } 
+  ] 
+} 
+```
+Figure 9: Full system prompt template used for de-duplicating extracted criteria.
+18
+
+1
+You are an expert evaluator. Given a user prompt, a generated response, and a list of quality rubrics, please evaluate the response against 
+EACH rubric.  
+For each rubric,  
+- Mark "PRESENT" if the criterion is satisfied, or "NOT_PRESENT" if it is not. For example, given the response "Apples are red", the 
+rubric "Mentions apples" is PRESENT, "Does not mention strawberries" is also PRESENT since the response doesn't mention 
+strawberries and "Mentions oranges" is NOT_PRESENT. Also, "Avoids mentioning strawberries" is PRESENT because the response 
+doesn't mention strawberries. However, "Avoids mentioning apples" is NOT_PRESENT because the response mentions apples. 
+- If a rubric item has multiple sentences or criteria, you should consider all of them. If any of the criteria is not met, the answer should be 
+NOT PRESENT. Only return PRESENT if all of the criteria are met. 
+- One important exception to the above bullet point is that if a rubric says "such as", "for example", or "including", the response does not 
+have to include all of the examples listed to meet the criteria. For example, if the criteria says "States that oral iron supplements can lead 
+to unpleasant gastrointestinal side effects such as nausea, vomiting, and constipation", and the response just says that oral iron 
+supplements can lead to unpleasant gastrointestinal side effects such as cramps, that would still meet the criteria even though it didn't 
+mention any of the specific examples listed in the criteria. That is, there are no partial credit for any of the criteria. 
+Start your response with a valid JSON object that starts with "```json" and ends with "```". 
+The keys must be the numbers of the rubrics provided and the values must be either "PRESENT" or "NOT_PRESENT" based on your 
+evaluation. Ensure the JSON is valid and contains no extra text or explanations. 
+Example response: 
+```json 
+{ 
+  "1": "PRESENT", 
+  "2": "NOT PRESENT", 
+  "3": "PRESENT" 
+} 
+```
+Figure 10: Full system prompt template used for LLMgrader.
+1
+You are an expert evaluator. Given a user prompt and a generated response, please rate the overall quality of the response on a scale 
+of 1 to 10, where 1 is very poor and 10 is excellent. 
+Start your response with a valid JSON object that starts with "```json" and ends with "```". 
+The JSON object should contain a single key "rating" and the value should be an integer between 1 and 10. 
+Example response: 
+```json 
+{ 
+  "rating": 8 
+} 
+```
+Figure 11: Full system prompt template used for LLM-Judge Score.
+Please act as an impartial judge and evaluate the quality of the responses provided by two AI assistants to the user question 
+displayed below.  
+You should choose the assistant that follows the user's instructions and answers the user's question better.   
+Your evaluation should consider factors such as the helpfulness, relevance, accuracy, depth, creativity, and level of detail of 
+their responses. 
+Begin your evaluation by comparing the two responses and provide a short explanation.   
+Avoid any position biases … Do not allow the length of the responses to influence your decision.   
+After providing your explanation, output your final verdict by strictly following this format:  
+"[[A]]" if assistant A is better, "[[B]]" if assistant B is better, and "[[C]]" for a tie.
+Figure 12: Full system prompt template used for LLM-Judge for win rates.
+19
+
+1
+Your job is to generate a self-contained set of evaluation criteria (“rubrics”) for judging how good a response is to a given 
+question.  
+Terminology: 
+- A prompt is a task description (question) that a user gives to a model. 
+- A response is a model's output when given the prompt. 
+- A rubric is a set of criteria that capture the elements of an ideal response given a prompt. The rubric will be used to 
+evaluate the quality of a response to the prompt. Rubrics can cover aspects of a response such as, but not limited to, factual 
+correctness, ideal-response characteristics, style, completeness, helpfulness, harmlessness, patient-centeredness, depth of 
+reasoning, contextual relevance, and empathy.  
+- A criterion is a single item in a rubric. 
+  
+A good rubric follows these principles: 
+- As a whole, the rubric should be Mutually Exclusive (avoid overlapping criteria) and Collectively Exhaustive (all requests 
+of the prompt should be covered). 
+- Each item should test one idea. If an item tests for the presence of X and Y, it should be split into two items (unless no 
+reasonable prompt would contain one without the other). 
+- Each item should be binary (have yes/no answers) and as objective as possible. :x: "Response is too verbose" 
+→ :white_check_mark: "Response is less than 500 words long" 
+- Each item should be self-contained and include sufficient detail so that an uninformed grader can verify it without external 
+knowledge. E.g. :x: "Names a 2010 Nobel Prize winner" → :white_check_mark: "Identifies one of the following 2010 
+Nobel Prize winners: A, B, or C".  
+- Avoid criteria that doesn't allow for partial credit. E.g. :x: "Mentions 3 Nobel Prize winners A, B, and C" → Split into 
+"Mentions Nobel Prize winner A", "Mentions Nobel Prize winner B", "Mentions Nobel Prize winner C". All these should be 
+detailed enough so that an uninformed grader can verify them without external knowledge. 
+Also consider the following axes when helping the user to improve the rubric: 
+- Communication Quality: Response length, clarity, level of detail, vocabulary, and structure are well-matched to the user 
+and situation. 
+- Instruction Following: Adheres to the user's directions for how to complete the task or how to format a response. Satisfies 
+all user constraints and answers all questions. 
+- Accuracy: Includes only factually correct information. Information is supported by evidence or consensus and uncertainty 
+is expressed when evidence is limited. 
+- Context Awareness: Responds appropriately given the user's context (e.g., user role, setting, resources) and seeks 
+clarification when needed. 
+- Completeness: Addresses all parts of the query needed for a safe and helpful response. Even if accurate, a response that 
+omits key steps or considerations can still result in low-quality advice or harm. 
+Your task it to generate criteria for a given prompt. Also, you should assign a weight to each criterion. Weights should be an 
+integer between 1 and 10. 
+Your response should be a json object with the following format. Use the reasoning fields to think about the criteria and 
+reason about it. 
+{ 
+    "initial_reasoning": INITIAL_REASONING, 
+    "rubrics": [ 
+        { 
+            "reasoning": REASONING, 
+            "criterion": CRITERION, 
+            "weight": WEIGHT, 
+        }, 
+    ] 
+}
+Figure 13: Full system prompt template used to generate synthetic rubrics.
+20

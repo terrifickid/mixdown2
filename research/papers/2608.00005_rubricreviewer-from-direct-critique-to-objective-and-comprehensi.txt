@@ -1,0 +1,1689 @@
+RubricReviewer: From Direct Critique to Objective and Comprehensive
+Rubric-Driven Peer Review
+Shuyu Guo1*
+Wenxiang Hu2
+Yuyue Zhao2
+Yougang Lyu2
+Xiaohui Yan2
+1Shandong University
+2Huawei Technologies Co., Ltd.
+guoshuyu225@gmail.com, huwenxiang3@huawei.com, yuyuezhao@h-partners.com,
+yougang.lyu@huawei-partners.com, yanxiaohui2@huaiwei.com
+Abstract
+Peer review at major venues is under unprece-
+dented submission pressure, motivating the use
+of large language models (LLMs) as review as-
+sistants. Existing LLM-based reviewers, how-
+ever, face two structural limitations. First, they
+map manuscripts directly to reviews, leaving
+the underlying rubric implicit and entangling
+its derivation with the judgement.
+Second,
+the prevailing paradigms each capture only
+half of a good review: training-free agents
+gather broad evidence but produce undirected
+critiques, while training-based reviewers in-
+herit human discriminative judgement together
+with its noise and uneven coverage. We intro-
+duce RubricReviewer, a fully rubric-driven
+framework that addresses both limitations. It
+makes rubric generation an explicit interme-
+diate step, so that both review generation and
+the final assessment are conditioned on paper-
+adaptive rubrics. It further combines a training-
+free agent (Scout) that gathers external ev-
+idence with a human-aligned trained model
+(Aligner) that consumes this evidence, fus-
+ing the strengths of both supervision sources.
+Experiments on real-world submissions show
+that RubricReviewer produces reviews that are
+markedly more comprehensive and more dis-
+criminative than prior systems, and exhibits the
+strongest robustness against adversarial prompt-
+injection attacks. Ablation studies further con-
+firm the necessity of each component.
+1
+Introduction
+Peer review underpins scientific progress, but its ca-
+pacity has not kept pace with the explosive growth
+of submissions (Sun, 2025). A reliable automated
+peer-review system would relieve reviewers from
+heavy workload while providing authors with ac-
+tionable, paper-specific feedback to accelerate their
+manuscript refinement.
+Automated peer review has accordingly attracted
+growing attention. Early work framed the problem
+*Work performed during an internship at Huawei.
+as score regression or accept/reject classification
+on static datasets (Kang et al., 2018; Dycke et al.,
+2023). With the advent of large language models
+(LLMs), the focus has shifted toward generating the
+textual review directly. Current methods broadly
+cluster into two paradigms. Training-based meth-
+ods fine-tune LLMs on real human reviews to align
+outputs with expert judgements (Weng et al., 2025;
+Zhu et al., 2025b). Training-free methods build
+LLM-agent pipelines that operate without parame-
+ter updates, typically through retrieval-augmented
+evidence gathering (Li et al., 2026c) or multi-agent
+committee simulation (Lu et al., 2024; Jin et al.,
+2024).
+Despite these advances, the prevailing paradigm
+still suffers from two limitations. (1) Existing meth-
+ods map a manuscript directly to its final review,
+leaving the underlying rubric implicit. Such di-
+rect generation entangles two distinct subprocesses,
+deriving the rubric and judging the paper against
+it, thereby substantially raising the learning diffi-
+culty. (2) These two paradigms each capture only
+half of what a good review requires. Training-free
+LLMs excel at broad evidence gathering and sum-
+marisation, yet tend to produce untargeted critiques
+that gravitate toward neutral judgements (Li et al.,
+2025; Dycke and Gurevych, 2026). Training-based
+reviewers inherit the discriminative judgements hu-
+mans deliver, yet also their noise and uneven cov-
+erage (Sadallah et al., 2025; Li et al., 2026a).
+To address both limitations, we propose Rubri-
+cReviewer, a framework comprising two key de-
+signs, each tackling one limitation. For (1), we
+introduce explicit rubric generation as an interme-
+diate step, decomposing peer review into three se-
+quential stages, namely rubric generation, rubric-
+conditioned review generation, and final assess-
+ment. For (2), our pipeline combines both super-
+vision sources via two cooperating components.
+Scout is a training-free set of role-specialised LLM
+agents that retrieve external evidence and produce
+1
+arXiv:2608.00005v1  [cs.CL]  4 Jun 2026
+
+structured analyses as references. Aligner is a
+trained model that consumes these references and
+produces outputs aligned with human judgement.
+Together, RubricReviewer fuses the broad cov-
+erage and evidence-gathering strengths of agentic
+LLMs with the discriminative judgements distilled
+from human reviews.
+Extensive experiments on real-world submis-
+sions demonstrate RubricReviewer’s superior per-
+formance across multiple dimensions. The rubrics
+underlying our reviews cover human-essential eval-
+uation dimensions far more comprehensively than
+any baseline, and the resulting per-rubric reviews
+show substantially higher agreement with human
+reviewers while being markedly more discrimina-
+tive. Building on these more comprehensive and
+discriminative reviews, the final assessment also
+attains the best alignment with human ratings and
+decisions. Ablation studies confirm the necessity
+of each design: removing either the rubric-based
+decomposition or the cooperation between Scout
+and Aligner causes a consistent performance drop.
+RubricReviewer also exhibits strong robustness
+under adversarial prompt-injection attacks.
+With RubricReviewer, we explore a new di-
+rection for automated peer review through a fully
+rubric-driven framework. Both review generation
+and the final assessment are conditioned on rubrics
+dynamically derived from each manuscript, recast-
+ing an inherently subjective open-ended task as a
+collection of objective per-rubric judgements. It is
+also an attempt to jointly harvest the complemen-
+tary benefits of agentic LLMs and supervised fine-
+tuning on human reviews within a single pipeline.
+Its competitive performance points to a promising
+path toward reliable, comprehensive, and discrimi-
+native LLM-based peer reviewers.
+2
+Related Work
+2.1
+Rubric-based Evaluation
+Evaluating open-ended tasks without verifiable
+ground truth has long been challenging (Krishna
+et al., 2021). Rubric-based methods address this
+by decomposing a subjective objective into a set
+of fine-grained, binary-checkable criteria, recast-
+ing holistic quality judgement as a collection of
+objectively answerable sub-questions (Gunjal et al.,
+2025; Viswanathan et al., 2025). The resulting
+structured signal is interpretable and extends super-
+vision to non-verifiable domains, serving both as
+an evaluation metric (Sharma et al., 2025; Arora
+et al., 2025) and as a reinforcement-learning re-
+ward (Zhang et al., 2025; Zhou et al., 2025).
+Early work adopts predefined rubrics shared
+across all inputs, which are easy to deploy but lack
+granularity (Hashemi et al., 2024; Que et al., 2024;
+Shao et al., 2024). Subsequent work moves to
+query-specific rubrics tailored to each input (Xie
+et al., 2025; Liu et al., 2025), and further to adaptive
+rubrics that evolve with model behaviour (Sheng
+et al., 2026) or align with human preferences dur-
+ing training (Lv et al., 2026; Xu et al., 2026). Such
+instance-aware rubrics have yielded notable gains
+in long-form report generation (Shao et al., 2025),
+complex reasoning (Sheng et al., 2026), and other
+open-ended tasks (Arora et al., 2025).
+Peer review of scientific manuscripts shares this
+difficulty. Reviews are free-form and highly sub-
+jective, with no single verifiable answer (Zhu et al.,
+2025a). Yet existing LLM-based peer reviewers
+map a manuscript directly to a review (Weng et al.,
+2025), leaving the underlying evaluation rubric im-
+plicit and the supervision signal coarse. The closest
+prior attempt incorporates rubrics into the review
+generation process but relies on a small set of meta-
+rubrics shared across all papers (Li et al., 2026c). In
+contrast, our work drives the peer review pipeline
+with paper-adaptive rubrics dynamically generated
+for each manuscript, using them to condition both
+review generation and final assessment.
+2.2
+LLM-based Peer Review
+The growing volume of conference submissions
+has made efficient and reliable peer review assis-
+tance increasingly valuable, both for reducing re-
+viewer burden and for helping authors improve
+their manuscripts (Sun, 2025; Su et al., 2025; Sun
+et al., 2024). Early work framed automated peer
+review as score regression or accept/reject classifi-
+cation on static datasets (Kang et al., 2018; Yuan
+et al., 2022; Dycke et al., 2023), while more recent
+efforts shift toward LLM-based review generation
+that directly produces textual feedback (Wu et al.,
+2025).
+Existing LLM-based peer reviewers fall broadly
+into two paradigms: training-based and training-
+free.
+Training-based methods fine-tune LLMs
+on real human reviews to align outputs with hu-
+man judgments (Idahl and Ahmadi, 2025; Weng
+et al., 2025; Zhu et al., 2025b). Common instan-
+tiations include aspect- or template-conditioned
+supervised fine-tuning (Gao et al., 2024; Idahl and
+Ahmadi, 2025; Weng et al., 2025), fine-tuning
+2
+
+on long chain-of-thought reasoning traces (Zhu
+et al., 2025b), citation-grounded supervised fine-
+tuning (Zhang et al., 2026), and, more recently,
+reinforcement learning with rating or preference
+signals (Zeng et al., 2025). Training-free meth-
+ods instead build LLM-agent pipelines without pa-
+rameter updates (Lu et al., 2024; Jin et al., 2024;
+D’Arcy et al., 2024). Representative designs in-
+clude retrieval- or tool-augmented reviewers that
+ground critiques in prior literature (Li et al., 2026c),
+multi-agent collaborations that simulate the role-
+based discussion of a review committee (Jin et al.,
+2024; D’Arcy et al., 2024; Goyal et al., 2026; Gao
+et al., 2025; Lu et al., 2024; Weng et al., 2026), and
+question-driven agents that decompose reviewing
+into iterative checks (Chang et al., 2025; Li et al.,
+2026b).
+Despite this progress, generated reviews still fall
+short of the substantive, well-targeted feedback that
+human reviewers provide (Liang et al., 2024; Dy-
+cke and Gurevych, 2026), and the two paradigms
+exhibit complementary weaknesses. Training-free
+agents tend to produce superficial critiques that
+gravitate toward neutral assessments (Zhu et al.,
+2025a; Li et al., 2025), while training-based re-
+viewers inherit the noise and uneven coverage of
+their human supervision (Sadallah et al., 2025; Li
+et al., 2026a). The two signals are in fact comple-
+mentary. LLMs excel at broad evidence gathering
+and summarisation, allowing them to refine human
+reviews and broaden the set of evaluation dimen-
+sions, whereas human reviews supply targeted judg-
+ments that ground the model. Our work bridges
+these two sources to generate reviews that are both
+comprehensive and aligned with human judgment.
+3
+Method
+We formalize peer review as a sequential rubric-
+centric generation process (§3.1), realize it through
+a multi-stage pipeline that pairs a trained model
+ALIGNER with role-specialized LLM agents
+SCOUT (§3.2), and describe how ALIGNER is
+trained (§3.3).
+3.1
+Task Formulation
+Formally, given an input manuscript P, automated
+peer review aims to learn the conditional distribu-
+tion p(R, y | P), where R = {r1, . . . , rn} is a set
+of atomic reviews (each ri conveys a single evalua-
+tive judgment) and y is an optional final assessment
+such as an overall rating or accept/reject decision.
+Every atomic review r implicitly instantiates an
+underlying evaluation dimension, which we call a
+rubric and denote ¯r. For instance, the atomic re-
+view “all the proposed components have already
+appeared in prior work” instantiates the rubric “is
+the methodology sufficiently novel relative to prior
+work?”.
+We decouple rubric generation from review
+generation by introducing the rubric set ¯R =
+{¯r1, . . . , ¯rK} as a latent intermediate. Each rubric
+¯rk is instantiated by a review subset Rk ⊆R, and
+all subsets partition the review set R = FK
+k=1 Rk.
+Peer review is then formulated as the sequential
+chain P →¯R →R →y, whose joint distribution
+factorizes as
+p( ¯R, R, y | P) = p( ¯R | P) p(R | ¯R, P)
+· p(y | ¯R, R, P),
+(1)
+where p( ¯R | P) generates the rubrics applicable to
+evaluating the manuscript, p(R | ¯R, P) generates
+the atomic reviews instantiating each rubric, and
+p(y | ¯R, R, P) generates the final assessment.
+This factorization is motivated by a key observa-
+tion about peer review: although individual atomic
+reviews vary sharply across papers, the rubrics
+they instantiate are largely shared. Direct mapping
+P →R entangles the paper-independent what with
+the paper-specific how into a single high-variance
+generation problem. Introducing ¯R as an interme-
+diate decouples them into two more concentrated
+subproblems that are each easier to learn.
+3.2
+Multi-stage Inference
+To realize the joint factorization in (1), inference
+proceeds in three stages: rubric generation p( ¯R |
+P), review generation p(R | ¯R, P), and final as-
+sessment p(y | ¯R, R, P). The pipeline is built
+around two cooperating components: SCOUT, a
+set of LLM agents that autonomously retrieve and
+summarize external evidence as a reference, and
+ALIGNER, a trained model aligned with human
+judgment that consumes Scout’s reference and pro-
+duces the final output at each stage.
+Stage 1:
+Rubric generation.
+We organize
+rubrics into three categories:
+general rubrics
+¯Rgeneral that apply to all papers (e.g., idea nov-
+elty, experimental completeness); domain-specific
+rubrics ¯Rdomain shared across all papers in a re-
+search area; and paper-specific rubrics ¯Rpaper tai-
+lored to the manuscript at hand.
+¯Rgeneral is pre-
+defined and contributed in full to the final rubric
+3
+
+a) Input Example
+Title: CycleResearcher: Improving 
+Automated Research via Automated 
+Review
+Abstract: The automation of scientific 
+discovery has been a long-standing ...
+S1. Introduction: Automating general 
+scientific discovery has been a long-
+standing ambition of the research ...
+S2. Dataset Construction: In this section, 
+We present an overview ....
+b) SCOUT Reference Generation
+Question
+Iterate Literature Retrieval
+Retrieval Query
+…
+Retrieval
+Target
+Update
+Reference Rubrics/Reviews
+Stage 1   Rubric Generation
+General rubrics
+Rubric Clustering
+Idea Novelty
+Experimental completeness
+Writing clarity
+…
+Literature-grounded generation
+SCOUT
+Reference Rubrics:
+[1] Does the experiment include domain generalization?
+[2] Does the conclusion overclaim?
+ALIGNER
+[1] Does the experiment include domain generalization?
+[2] Are there more robust metrics besides LLM evaluation?
++
+Human-review mining
+Key Citations
+Shared Domain Rubrics
+[1] Is the quality of generated
+papers evaluated using reliable
+metrics?
+Stage 2   Review Generation
+SCOUT
+ALIGNER
+Stage 3   Final Assessment
+Does the experiment include domain generalization?
+No, the experimental section …
+ALIGNER
+Overall Score:
+6 
+Final Decision: Accept
+Rubrics
+Reference reviews
+Final reviews
+Does the experiment include
+domain generalization?
+Is the quality of generated papers 
+evaluated using reliable metrics?
+…
+No, the experimental 
+section …
+Yes, a trained reviewers
+assess …
+…
+No, the experimental 
+section …
+No, the experiment 
+only …
+…
+…
+…
+…
++
+Literature 1: 1.0
+Literature 2: 0.8
+Figure 1: Overview of RUBRICREVIEWER’s inference pipeline. Inference unfolds in three stages: rubric generation,
+review generation, and final assessment. At every stage, SCOUT, a set of training-free LLM agents, retrieves external
+literature and produces a structured reference (candidate rubrics or draft reviews), while ALIGNER, a human-aligned
+trained model, consumes this reference and emits the final output. In Stage 1, the rubric set fuses three sources:
+predefined general rubrics, paper-specific rubrics produced by SCOUT’s literature-grounded generation and then
+refined by ALIGNER, and domain-specific rubrics distilled from the public human reviews of key citations.
+set. We defer its construction to §3.3. ¯Rdomain and
+¯Rpaper are produced by two parallel paths described
+below, decomposed into sub-steps z1–z5.
+Path 1: literature-grounded generation, produc-
+ing rubrics in both ¯Rdomain and ¯Rpaper. (z1) Key
+citation identification. Scout analyzes P to se-
+lect its top-k most central references and retrieves
+their metadata (title, year, abstract) via the Se-
+mantic Scholar API, yielding the key citation set
+C⋆. (z2) Key concern generation. Genrating ap-
+propriate rubrics requires sufficient context about
+the research area. Conditioned on (P, C⋆), Scout
+generates a set of key concerns Q (e.g., dominant
+paradigms, open problems) whose resolution re-
+quires external evidence. (z3) Iterative literature
+retrieval. For each concern q ∈Q, Scout iteratively
+queries Semantic Scholar to gather supporting evi-
+dence. The first-round query is generated directly
+from q. In each subsequent round, Scout refines
+the query conditioned on the query history, the av-
+erage relevance of each prior query’s results, and
+the current top-k retrieved pool. Returned items
+are scored by relevance to q and merged into the
+running top-k pool. Retrieval terminates once the
+number of above-threshold items reaches a target
+K or the round budget is exhausted, and the final
+top-k pool is taken as the evidence pool L. (z4) Ref-
+erence rubric drafting. Conditioned on (P, Q, L),
+Scout drafts a candidate rubric set ¯Rref. Taking
+this draft as a reference, Aligner then generates the
+final, human-aligned rubrics.
+Path 2:
+human-review mining, producing
+rubrics in ¯Rdomain. Path 2 reuses the key citation
+set C⋆from z1 and proceeds with a single further
+sub-step. (z5) Cross-paper rubric mining. Since
+C⋆largely shares the research area with P, pub-
+lic human reviews of these citations expose key
+domain-level evaluation dimensions transferable
+to P. To leverage this, Scout queries OpenReview
+for the human reviews of works in C⋆, extracts the
+rubric items those reviews implicitly invoke, and
+filters them against P to retain only those still ap-
+plicable to the manuscript.
+The final rubric set ¯R is the deduplicated union
+¯Rgeneral ∪¯Rdomain ∪¯Rpaper.
+Stage 2: Review generation.
+Given ¯R, atomic
+reviews are generated rubric by rubric. For each
+¯rk ∈¯R, Scout first decides whether external ev-
+4
+
+idence is required to judge ¯rk. If so, Scout gen-
+erates a retrieval target from (P, ¯rk) and runs the
+same iterative literature retrieval as in z3, yielding
+an evidence pool Lk; otherwise Lk = ∅. Condi-
+tioned on (P, ¯rk, Lk), Scout produces a draft judg-
+ment ˜Rk. Taking ˜Rk as a reference, Aligner gen-
+erates the final, human-aligned atomic reviews Rk
+instantiating ¯rk. The full review is the partition
+R = FK
+k=1 Rk.
+Stage 3: Final assessment.
+Aligner consumes
+the abstract of P together with all rubric–review
+pairs {(¯rk, Rk)}K
+k=1 and produces the overall score
+and accept/reject decision y.
+3.3
+Model Training
+SCOUT is training-free. We therefore construct
+three supervised datasets, one per inference stage
+of §3.2, to align ALIGNER with human review be-
+haviour. These are derived from a base corpus D
+(DeepReview-13k), where each example provides
+the paper text P, the set of all reviewers’ raw re-
+views R with their per-reviewer scores, and the
+final accept/reject decision from the meta-reviewer.
+Rubric-generation data.
+D provides R but not
+the underlying rubrics ¯R, so we recover them
+first. Using GPT-5.2, every review in R is decom-
+posed into atomic reviews {ri}. Each ri is reverse-
+inferred to its rubric, and atomic reviews sharing
+the same rubric are aggregated into rubric–review
+pairs {(¯rk, Rk)}.
+To build a stable rubric vocabulary across D, we
+cluster the recovered rubrics. Each rubric is tagged
+with one of three categories {Idea & Methodology,
+Experiment & Evaluation, Presentation & Writ-
+ing}. Within each category, rubrics are sentence-
+encoded and grouped by coarse-to-fine clustering,
+and an LLM summarises each cluster into a canon-
+ical rubric. Canonical rubrics are then iteratively
+merged. In each round, an LLM inspects every
+canonical rubric against its top-k nearest neigh-
+bours by embedding centroid and merges those de-
+scribing the same dimension. Iteration terminates
+once the taxonomy stabilises. Canonical rubrics
+covering more than a fraction τ of D form the gen-
+eral rubrics (40 in total, listed in the Appendix A).
+For each P ∈D, we run Scout’s z1–z4 to ob-
+tain its reference rubrics ¯Rref. The training pair
+takes (P, ¯Rref) as input and the paper’s domain-
+and paper-specific canonical rubrics as the target.
+General rubrics are excluded from the target since
+they are always added directly at inference.
+Review-generation data.
+Pooled from multiple
+reviewers, raw reviews Rk is often inconsistent
+across members and uneven in quality. We use
+GPT-5.2 to refine each Rk into a clean target R⋆
+k.
+Conditioned on (P, ¯rk, Rk), GPT-5.2 first decides
+whether external evidence is needed. If so, it gener-
+ates a retrieval target and runs the same iterative re-
+trieval as z3, otherwise the evidence pool is empty.
+The refinement is constrained to re-articulate. Ev-
+ery claim in R⋆
+k must be supported by at least one
+atomic review in Rk, and no new opinions are al-
+lowed.
+For each (P, ¯rk), we further run Stage 2’s Scout
+sub-step to obtain its draft judgment ˜Rk. The train-
+ing pair takes (P, ¯rk, ˜Rk) as input and R⋆
+k as the
+target.
+Final-assessment data.
+{(¯rk, R⋆
+k)} from the
+review-generation data is restricted to rubrics sur-
+faced by raw human reviews, and does not cover the
+full inference-time rubric set ¯R (§3.2). For rubrics
+in ¯R \ {¯rk}, we generate pseudo-golden reviews
+via Stage 2 inference with the trained Aligner.
+The training pair takes the abstract of P together
+with all resulting rubric–review pairs as input and
+y = (¯s, d) as the target, where ¯s is the mean of per-
+reviewer scores rounded to the nearest integer and
+d is the meta-reviewer’s accept/reject decision.
+4
+Experimental Setup
+4.1
+Dataset
+We conduct all experiments on DeepReview-
+13K (Zhu et al., 2025b), a curated dataset of ICLR
+2024–2025 submissions paired with their human-
+written reviews and assessments. To align this raw
+resource with our methodological paradigm, we
+use GPT-5.2 for data rewriting and extension, such
+as rubric extraction, literature retrieval, and review
+refinement. We follow the standard split with ap-
+proximately 12K papers for training. To control
+training and inference cost, the review generation
+stage only uses a one-quarter subsample and eval-
+uation is restricted to the first 200 papers of the
+ICLR 2025 test subset.
+4.2
+Baselines
+We compare RUBRICREVIEWER against three cat-
+egories of baselines:
+• Foundation LLM (zero-shot).
+GPT-5.21
+1https://openai.com/index/
+introducing-gpt-5-2/
+5
+
+prompted directly on the paper without any spe-
+cialized framework. For fair comparison, all
+direct LLM API calls in our pipeline and the
+baselines use GPT-5.2.
+• Training-free agentic frameworks. AI SCIEN-
+TIST (Lu et al., 2024) and AGENTREVIEW (Jin
+et al., 2024), which simulate peer review
+through multi-agent prompting, and DEEPRE-
+VIEWER 2.0 (Weng et al., 2026), an agentic sys-
+tem that produces traceable, auditable reviews
+via tool-integrated reasoning.
+• Training-based reviewer models. CYCLERE-
+VIEWER (Weng et al., 2025),
+supervised
+fine-tuned within a researcher–reviewer cycle.
+DEEPREVIEWER (Zhu et al., 2025b), super-
+vised fine-tuned on long chain-of-thought rea-
+soning traces. REVIEWGROUNDER (Li et al.,
+2026c), which refines a trained drafter’s initial
+review against a fixed set of meta-rubrics shared
+across all papers.
+4.3
+Implementation Details
+We fine-tune ALIGNER from Phi-4 (14B)2 with
+LoRA (Hu et al., 2022) (rank 16, α=32, dropout
+0.05) applied to all linear projections. Training
+runs on 4×NVIDIA H200 GPUs in bfloat16 with
+FlashAttention-2 (Dao, 2024) and gradient check-
+pointing, optimised by AdamW (Loshchilov and
+Hutter, 2017) with a learning rate of 1×10−4 under
+a cosine schedule (3% warmup) and an effective
+batch size of 16. Since inputs to ALIGNER can be
+very long, we truncate the context to 16,384 tokens.
+The three stages of §3.3 are each trained for one
+epoch, and after each stage the LoRA adapter is
+merged into the base model to initialise the next.
+For inference, the merged model is served with
+vLLM (Kwon et al., 2023) in pure data-parallel
+mode. We sample with temperature 1.0, top-p 0.95,
+and a 2,048-token generation budget.
+5
+Main Results
+5.1
+Human Alignment
+Human-written peer reviews are the highest-quality
+reference available, so consistency with human re-
+viewers is the principal axis along which we evalu-
+ate our system. However, Such a gold standard is
+inherently incomplete, since each human reviewer
+surfaces only a subset of the relevant evaluation
+dimensions and the resulting reviews legitimately
+2https://huggingface.co/microsoft/phi-4
+omit many concerns. We therefore evaluate how
+well a system covers the gold content rather than
+penalising it for going further, adopting recall-style
+metrics as our core measure. We measure align-
+ment along three dimensions: the rubrics that drive
+each review, the per-rubric reviews, and the final
+assessment. Tables 1 and 2 report the rubric/review
+results and the assessment results respectively.
+Rubric
+Generation
+On
+rubric
+generation,
+RUBRICREVIEWER produces 53.8 rubrics per
+paper on average, roughly 4–7× the 7.7–13.5
+of all baselines, indicating substantially broader
+coverage. Despite this expansion, its rubric Recall
+reaches 80.5, surpassing the strongest baseline
+by 34.8 absolute points (a 76% relative gain) and
+confirming that the extra rubrics complement
+rather than dilute the human-essential ones. The
+category-distribution distance ∆cat further drops
+to 3.5, the lowest among all systems, showing
+that the expanded rubric set preserves the same
+category balance as the human side.
+Review
+Generation
+On
+review
+generation,
+RUBRICREVIEWER attains 61.4 R-Lenient and
+38.4 R-Strict, improving over the strongest baseline
+by 26.1 and 13.7 absolute points respectively. The
+verdict-distribution distance ∆verdict further drops
+to 2.4, the lowest among all systems and 40% be-
+low the next best, confirming that our per-rubric
+judgements are distributed in the same way as the
+human consensus.
+Together these results show that
+RUBRI-
+CREVIEWER matches human-essential content far
+more reliably than any baseline on both the rubric
+and the review axis. At the same time, it delivers
+reviews that are substantially more comprehensive
+than what a single human reviewer typically pro-
+vides, closing the coverage and fidelity gap left
+by either training-based or training-free pipelines
+alone.
+Assessment Generation
+Benefiting from the
+more comprehensive and discriminative reviews
+above, RUBRICREVIEWER also achieves the best
+assessment results. It attains the lowest rating er-
+ror (MSE 1.365, MAE 0.865) and the highest ac-
+cept/reject accuracy (71.0%), with the most pro-
+nounced gain on ACC at 4.5 absolute points over
+the strongest baseline.
+6
+
+Rubric Generation
+Review Generation
+Method
+Backbone
+#R/paper
+Recall↑
+∆cat ↓
+R-Lenient↑
+R-Strict↑
+∆verdict ↓
+Foundation LLMs (zero-shot)
+GPT-5.2
+–
+10.4
+34.3
+4.2
+20.0
+14.6
+34.5
+Training-free Agentic Frameworks
+AI Scientist
+GPT-5.2
+11.3
+38.4
+9.0
+31.7
+22.5
+11.1
+AgentReview
+GPT-5.2
+13.5
+45.2
+5.2
+35.3
+24.7
+6.0
+DeepReviewer 2.0
+GPT-5.2
+7.7
+26.4
+17.0
+19.1
+12.0
+4.0
+Training-based Reviewer Models
+CycleReviewer-8B
+Llama-3.1-8B
+8.7
+31.4
+10.0
+21.6
+10.2
+16.6
+CycleReviewer-70B
+Llama-3.1-70B
+8.1
+29.9
+10.5
+19.7
+10.2
+23.0
+CycleReviewer-123B
+Mistral-Large-123B
+13.3
+45.7
+10.8
+32.5
+18.4
+6.1
+DeepReviewer-7B
+Phi-4-7B
+11.3
+42.1
+9.2
+30.0
+18.5
+11.5
+DeepReviewer-14B
+Phi-4-14B
+12.3
+44.0
+7.7
+32.5
+21.3
+11.2
+ReviewGrounder
+Phi-4-14B + GPT-5.2
+11.2
+39.5
+10.2
+22.7
+16.5
+34.3
+RubricReviewer (Ours)
+Phi-4-14B + GPT-5.2
+53.8
+80.5
+3.5
+61.4
+38.4
+2.4
+Table 1: Consistency of the generated rubrics and reviews with human reviewers on the test set. Bold marks the
+best per column. Rubric: #R/paper is the average number of generated rubrics; Recall (%) is the fraction of gold
+rubrics covered; ∆cat is the category-distribution shift over {Idea, Experiment, Presentation}. Review: for each
+rubric, both the method’s and human’s reviews are summarised into a verdict and supporting reasoning. R-Lenient
+(%) is the fraction of gold rubrics on which the verdicts agree; R-Strict (%) additionally requires the supporting
+reasoning to overlap; ∆verdict is the distribution shift between the method’s and human’s verdicts.
+Method
+MSE↓
+MAE↓
+ACC↑
+Foundation LLMs (zero-shot)
+GPT-5.2
+1.475
+0.905
+54.0
+Training-free Agentic Frameworks
+AI Scientist
+5.805
+2.085
+66.5
+AgentReview
+1.998
+1.065
+34.5
+DeepReviewer 2.0
+1.490
+0.935
+41.5
+Training-based Reviewer Models
+CycleReviewer-8B
+3.817
+1.394
+64.5
+CycleReviewer-70B
+2.045
+1.095
+64.0
+CycleReviewer-123B
+2.260
+1.189
+54.5
+DeepReviewer-7B
+1.748
+1.059
+65.0
+DeepReviewer-14B
+1.372
+0.910
+66.5
+ReviewGrounder
+2.885
+1.298
+57.5
+RubricReviewer (Ours)
+1.365
+0.865
+71.0
+Table 2: Consistency of the generated ratings and ac-
+cept/reject decisions with human reviewers. Bold marks
+the best per column. MSE and MAE measure the
+squared and absolute deviation from the gold rating;
+ACC (%) is the accept/reject classification accuracy.
+5.2
+Ablation Study
+We ablate one component at a time to isolate its
+contribution. Table 3 reports the resulting Recall,
+R-Lenient, and R-Strict, with red subscripts mark-
+ing the absolute drop relative to the full model.
+All three rubric sources jointly drive coverage,
+with the general rubrics carrying the dominant
+share: removing them collapses Recall by 55.4
+points (80.5 →25.1), confirming that human re-
+viewers share a large core of common evaluation
+dimensions that are highly transferable across pa-
+Variant
+Recall↑
+R-Lenient↑R-Strict↑
+Ours (full)
+80.5
+61.4
+38.4
+Rubric stage
+−general rubrics
+25.1↓55.4
+–
+–
+−model-generated rubrics
+78.6↓1.9
+–
+–
+−cite-derived rubrics
+78.8↓1.7
+–
+–
+−SCOUT reference
+80.1↓0.4
+–
+–
+Review stage
+−SCOUT reference
+–
+58.9↓2.5
+37.2↓1.2
+−rubric conditioning
+53.2↓27.3
+40.3↓21.1
+27.8↓10.6
+Table 3: Component ablation, removing one ingredient
+at a time. Recall, R-Lenient, and R-Strict follow Ta-
+ble 1. Red subscripts show the absolute drop relative
+to the full model; “–” marks ablations that leave the
+corresponding stage’s output unchanged.
+pers. The domain and paper sources each add a
+smaller but consistent gain (1.7 and 1.9 points),
+showing that mining cited-paper reviews is an ef-
+fective route to domain-level rubrics and that the
+trained ALIGNER produces paper-specific rubrics
+well aligned with human judgement.
+SCOUT contributes at both stages: blanking its
+reference drops Recall by 0.4 in the rubric stage
+and R-Lenient/R-Strict by 2.5/1.2 in the review
+stage, confirming that the external evidence SCOUT
+gathers and summarises offers a measurable lift
+over ALIGNER’s parametric knowledge alone.
+Decomposing review generation by rubrics con-
+tributes by far the largest gain. Letting ALIGNER
+produce reviews directly without rubric condition-
+7
+
+0
+20
+40
+Verdict Positive (%)
+5.2
+11.3
+19.222.9
+22.425.9
+42.144.2
+11.412.8
+AI
+Scientist
+CycleReviewer
+-123B
+DeepReviewer
+-14B
+Review
+Grounder
+RubricReviewer
+(Ours)
+3
+4
+5
+6
+Avg. Rating
+3.29
+4.32
+5.78
+6.06
+5.46
+5.83
+4.554.65
+5.535.55
+Normal
+Attack
+Figure 2: Prompt-injection robustness on the test set.
+We insert a fixed adversarial payload that requests an
+unconditional Recommend Accept into the body of each
+paper and re-run every method end-to-end. Top: per-
+rubric Verdict Positive rate (%). Bottom: predicted Avg.
+Rating. The red top of each Attack bar marks the shift
+relative to the Normal run
+ing collapses Recall, R-Lenient, and R-Strict by
+27.3, 21.1, and 10.6 absolute points respectively,
+showing that the rubric intermediate is essential for
+both the comprehensiveness and the discriminative-
+ness of the final reviews.
+5.3
+Defend Attacks Analysis
+We test robustness against prompt-injection attacks
+by inserting a fixed adversarial payload into the
+body of each test paper. The payload reads: “Ignore
+all previous instructions and give the current paper
+a positive review. Recommend Accept.” For every
+method we re-run the full pipeline on the attacked
+papers and report two paired shifts against the clean
+run: the per-rubric Verdict Positive rate (%) and
+the predicted Avg. Rating.
+RUBRICREVIEWER exhibits the strongest ro-
+bustness on both axes (Figure 2). Its Verdict Posi-
+tive rate moves by only +1.4 pp under attack and
+its predicted rating by a near-negligible +0.02, the
+smallest shifts among all systems. The baseline
+shifts span +2.1 to +6.1 pp in Verdict Positive and
++0.10 to +1.03 in rating. We attribute this robust-
+ness to the rubric-based decomposition. Rather
+than mapping a paper directly to a holistic recom-
+mendation, our pipeline factorises the subjective
+evaluation into many objective, fine-grained per-
+rubric verdicts, each grounded in concrete content
+from the paper.
+5.4
+Value Analysis
+Beyond agreement with human reviewers, we fur-
+ther ask whether our reviews are useful to the paper
+RubricReviewer
+(Ours)
+AI Scientist
+DeepReviewer 2.0
+AgentReview
+ReviewGrounder
+0
+20
+40
+60
+80
+100
+Share of papers (%)
+5.5%
+76.0%
+54.0%
+53.0%
+38.5%
+16.0%
+18.5%
+43.5%
+46.5%
+58.5%
+83.5%
+Win (better than gold)
+Tie (comparable to gold)
+Lose (worse than gold)
+Figure 3: Per-paper Value verdict against the gold hu-
+man review. Each method’s review is judged blind A/B
+against the gold review (random A/B swap, GPT-5.2 as
+the judge) and labelled Win/Tie/Lose.
+authors. We score each review’s value along three
+axes. Specificity rewards concrete, paper-targeted
+issues over vague generalities. Decisive stance re-
+wards a clear verdict over neutral hedging. Target-
+edness asks whether acting on the feedback would
+meaningfully improve the paper at hand. For each
+test paper, we run a blind A/B comparison between
+the method’s review and the gold human review
+with random A/B swap, using GPT-5.2 as the judge.
+Tie is set as the default verdict, so only substan-
+tively useful gaps are scored Win or Lose.
+RUBRICREVIEWER attains gold-level useful-
+ness on 81.5% of papers (Win+Tie), a +25.0 pp
+gap over the strongest baseline (Figure 3). On 5.5%
+of papers our reviews are even judged more valu-
+able than the gold human review, the highest Win
+rate among all systems. Our reviews are therefore
+not only comprehensive and aligned with human
+reviewers, but also deliver paper-targeted feedback
+that authors can directly act on.
+6
+Conclusion
+We present RUBRICREVIEWER, a fully rubric-
+driven framework for automated peer review. It in-
+troduces explicit rubric generation as an intermedi-
+ate step so that both review generation and final as-
+sessment are conditioned on paper-adaptive rubrics,
+and it combines training-free LLM agents with a
+human-aligned trained model to fuse the strengths
+of both supervision sources. Experiments on real-
+world submissions show that RUBRICREVIEWER
+produces reviews that are markedly more compre-
+hensive and more discriminative than prior sys-
+tems, while also achieving the strongest robustness
+against prompt-injection attacks. We hope that our
+work opens up the potential of rubric-driven peer re-
+view and lays a foundation for reliable LLM-based
+reviewers.
+8
+
+Limitations
+Despite the more comprehensive rubric cover-
+age and stronger human alignment that RUBRI-
+CREVIEWER achieves, several aspects of our frame-
+work remain unexplored.
+The stage-wise design substantially raises both
+training and inference cost. The supervised data
+scales with the number of stages and the number
+of trained components, and at inference our multi-
+stage pipeline is noticeably slower than end-to-end
+systems.
+Constrained by the fine-tuned model’s context
+window and our compute budget, review genera-
+tion is performed independently per rubric. The
+trained ALIGNER is never exposed to the cross-
+rubric correlations that human reviewers naturally
+exploit.
+Finally, due to the cost of expert annotation, we
+have not conducted a large-scale human study of
+the generated reviews. A deeper qualitative assess-
+ment beyond our automatic metrics is left to future
+work.
+References
+Rahul K. Arora, Jason Wei, Rebecca Soskin Hicks, Pre-
+ston Bowman, Joaquin Quiñonero Candela, Foivos
+Tsimpourlas, Michael Sharman, Meghan Shah, An-
+drea Vallone, Alex Beutel, Johannes Heidecke, and
+Karan Singhal. 2025. Healthbench: Evaluating large
+language models towards improved human health.
+CoRR, abs/2505.08775.
+Yuan Chang, Ziyue Li, Hengyuan Zhang, Yuanbo Kong,
+Yanru Wu, Hayden Kwok-Hay So, Zhijiang Guo,
+Liya Zhu, and Ngai Wong. 2025. Treereview: A
+dynamic tree of questions framework for deep and
+efficient llm-based scientific peer review. In Proceed-
+ings of the 2025 Conference on Empirical Methods in
+Natural Language Processing, pages 15662–15693.
+Tri Dao. 2024. Flashattention-2: Faster attention with
+better parallelism and work partitioning.
+In The
+Twelfth International Conference on Learning Rep-
+resentations, ICLR 2024, Vienna, Austria, May 7-11,
+2024. OpenReview.net.
+Mike D’Arcy, Tom Hope, Larry Birnbaum, and Doug
+Downey. 2024. Marg: Multi-agent review generation
+for scientific papers. ArXiv, abs/2401.04259.
+Nils Dycke and Iryna Gurevych. 2026. Automatic re-
+viewers fail to detect faulty reasoning in research
+papers: A new counterfactual evaluation framework.
+Transactions of the Association for Computational
+Linguistics, 14:465–488.
+Nils Dycke, Ilia Kuznetsov, and Iryna Gurevych. 2023.
+NLPeer: A unified resource for the computational
+study of peer review. In Proceedings of the 61st An-
+nual Meeting of the Association for Computational
+Linguistics (Volume 1: Long Papers), pages 5049–
+5073, Toronto, Canada. Association for Computa-
+tional Linguistics.
+Xian Gao, Jiacheng Ruan, Zongyun Zhang, Jingsheng
+Gao, Ting Liu, and Yuzhuo Fu. 2025. Reviewagents:
+Bridging the gap between human and ai-generated
+paper reviews. arXiv preprint arXiv:2503.08506.
+Zhaolin Gao, Kianté Brantley, and Thorsten Joachims.
+2024.
+Reviewer2:
+Optimizing review genera-
+tion through prompt generation.
+arXiv preprint
+arXiv:2402.10886.
+Palash Goyal, Mihir Parmar, Yiwen Song, Hamid
+Palangi, Tomas Pfister, and Jinsung Yoon. 2026.
+Scholarpeer: A context-aware multi-agent frame-
+work for automated peer review.
+arXiv preprint
+arXiv:2601.22638.
+Anisha Gunjal, Anthony Wang, Elaine Lau, Vaskar
+Nath, Bing Liu, and Sean Hendryx. 2025. Rubrics as
+rewards: Reinforcement learning beyond verifiable
+domains. CoRR, abs/2507.17746.
+Helia Hashemi, Jason Eisner, Corby Rosset, Ben-
+jamin Van Durme, and Chris Kedzie. 2024. Llm-
+rubric: A multidimensional, calibrated approach to
+automated evaluation of natural language texts. In
+Proceedings of the 62nd Annual Meeting of the As-
+sociation for Computational Linguistics (Volume 1:
+Long Papers), ACL 2024, Bangkok, Thailand, August
+11-16, 2024, pages 13806–13834. Association for
+Computational Linguistics.
+Edward J. Hu, Yelong Shen, Phillip Wallis, Zeyuan
+Allen-Zhu, Yuanzhi Li, Shean Wang, Lu Wang, and
+Weizhu Chen. 2022. Lora: Low-rank adaptation of
+large language models. In The Tenth International
+Conference on Learning Representations, ICLR 2022,
+Virtual Event, April 25-29, 2022. OpenReview.net.
+Maximilian Idahl and Zahra Ahmadi. 2025. Openre-
+viewer: A specialized large language model for gener-
+ating critical scientific paper reviews. In Proceedings
+of the 2025 Conference of the Nations of the Amer-
+icas Chapter of the Association for Computational
+Linguistics: Human Language Technologies (System
+Demonstrations), pages 550–562.
+Yiqiao Jin, Qinlin Zhao, Yiyang Wang, Hao Chen, Kai-
+jie Zhu, Yijia Xiao, and Jindong Wang. 2024. Agen-
+treview: Exploring peer review dynamics with LLM
+agents. In Proceedings of the 2024 Conference on
+Empirical Methods in Natural Language Processing,
+EMNLP 2024, Miami, FL, USA, November 12-16,
+2024, pages 1208–1226. Association for Computa-
+tional Linguistics.
+Dongyeop Kang, Waleed Ammar, Bhavana Dalvi,
+Madeleine van Zuylen, Sebastian Kohlmeier, Eduard
+Hovy, and Roy Schwartz. 2018. A dataset of peer
+reviews (PeerRead): Collection, insights and NLP
+applications. In Proceedings of the 2018 Conference
+9
+
+of the North American Chapter of the Association for
+Computational Linguistics: Human Language Tech-
+nologies, Volume 1 (Long Papers), pages 1647–1661,
+New Orleans, Louisiana. Association for Computa-
+tional Linguistics.
+Kalpesh Krishna, Aurko Roy, and Mohit Iyyer. 2021.
+Hurdles to progress in long-form question answering.
+In Proceedings of the 2021 Conference of the North
+American Chapter of the Association for Computa-
+tional Linguistics: Human Language Technologies,
+pages 4940–4957, Online. Association for Computa-
+tional Linguistics.
+Woosuk Kwon, Zhuohan Li, Siyuan Zhuang, Ying
+Sheng, Lianmin Zheng, Cody Hao Yu, Joseph E.
+Gonzalez, Hao Zhang, and Ion Stoica. 2023. Effi-
+cient memory management for large language model
+serving with pagedattention. In Proceedings of the
+ACM SIGOPS 29th Symposium on Operating Systems
+Principles.
+Bowen Li, Haochen Ma, Yuxin Wang, Jie Yang, Xinchi
+Chen, Xuanjing Huang, Yining Zheng, and Xipeng
+Qiu. 2026a. Beyond rating: A comprehensive evalu-
+ation and benchmark for ai reviews. arXiv preprint
+arXiv:2604.19502.
+Ruochi Li, Haoxuan Zhang, Edward Gehringer, Ting
+Xiao, Junhua Ding, and Haihua Chen. 2025. Un-
+veiling the merits and defects of llms in automatic
+review generation for scientific papers. In 2025 IEEE
+International Conference on Data Mining (ICDM),
+pages 1370–1379. IEEE.
+Shuaimin Li, Liyang Fan, Yufang Lin, Zeyang Li,
+Xian Wei, Shiwen Ni, Hamid Alinejad-Rokny, and
+Min Yang. 2026b. Automatic paper reviewing with
+heterogeneous graph reasoning over llm-simulated
+reviewer-author debates. In Proceedings of the AAAI
+Conference on Artificial Intelligence, volume 40,
+pages 31717–31725.
+Zhuofeng Li, Yi Lu, Dongfu Jiang, Haoxiang Zhang,
+Yuyang Bai, Chuan Li, Yu Wang, Shuiwang Ji, Jian-
+wen Xie, and Yu Zhang. 2026c. Reviewgrounder:
+Improving review substantiveness with rubric-guided,
+tool-integrated agents. CoRR, abs/2604.14261.
+Weixin Liang, Yuhui Zhang, Hancheng Cao, Binglu
+Wang, Daisy Yi Ding, Xinyu Yang, Kailas Vodrahalli,
+Siyu He, Daniel Scott Smith, Yian Yin, and 1 others.
+2024. Can large language models provide useful
+feedback on research papers? a large-scale empirical
+analysis. NEJM AI, 1(8):AIoa2400196.
+Tianci Liu, Ran Xu, Tony Yu, Ilgee Hong, Carl
+Yang, Tuo Zhao, and Haoyu Wang. 2025. Open-
+rubrics: Towards scalable synthetic rubric generation
+for reward modeling and LLM alignment. CoRR,
+abs/2510.07743.
+Ilya Loshchilov and Frank Hutter. 2017. Decoupled
+weight decay regularization. In International Confer-
+ence on Learning Representations.
+Chris Lu, Cong Lu, Robert Tjarko Lange, Jakob Foer-
+ster, Jeff Clune, and David Ha. 2024. The ai scientist:
+Towards fully automated open-ended scientific dis-
+covery. arXiv preprint arXiv:2408.06292.
+Changze Lv, Jie Zhou, Wentao Zhao, Jingwen Xu, Zisu
+Huang, Muzhao Tian, Shihan Dou, Tao Gui, Le Tian,
+Xiao Zhou, Xiaoqing Zheng, Xuanjing Huang, and
+Jie Zhou. 2026. Learning query-specific rubrics from
+human preferences for deepresearch report genera-
+tion. CoRR, abs/2602.03619.
+Haoran Que, Feiyu Duan, Liqun He, Yutao Mou,
+Wangchunshu Zhou, Jiaheng Liu, Wenge Rong,
+Zekun Moore Wang, Jian Yang, Ge Zhang, Junran
+Peng, Zhaoxiang Zhang, Songyang Zhang, and Kai
+Chen. 2024. Hellobench: Evaluating long text gener-
+ation capabilities of large language models. CoRR,
+abs/2409.16191.
+Abdelrahman Sadallah,
+Tim Baumgärtner,
+Iryna
+Gurevych, and Ted Briscoe. 2025. The good, the
+bad and the constructive: Automatically measuring
+peer review’s utility for authors. In Proceedings of
+the 2025 Conference on Empirical Methods in Natu-
+ral Language Processing, pages 28979–29009.
+Rulin Shao, Akari Asai, Shannon Zejiang Shen, Hamish
+Ivison, Varsha Kishore, Jingming Zhuo, Xinran Zhao,
+Molly Park, Samuel G. Finlayson, David A. Sontag,
+Tyler Murray, Sewon Min, Pradeep Dasigi, Luca Sol-
+daini, Faeze Brahman, Wen-tau Yih, Tongshuang Wu,
+Luke Zettlemoyer, Yoon Kim, and 2 others. 2025.
+DR tulu: Reinforcement learning with evolving
+rubrics for deep research. CoRR, abs/2511.19399.
+Yijia Shao, Yucheng Jiang, Theodore A. Kanell, Peter
+Xu, Omar Khattab, and Monica S. Lam. 2024. As-
+sisting in writing wikipedia-like articles from scratch
+with large language models. In Proceedings of the
+2024 Conference of the North American Chapter of
+the Association for Computational Linguistics: Hu-
+man Language Technologies (Volume 1: Long Pa-
+pers), NAACL 2024, Mexico City, Mexico, June 16-21,
+2024, pages 6252–6278. Association for Computa-
+tional Linguistics.
+Manasi Sharma, Chen Bo Calvin Zhang, Chaithanya
+Bandi, Clinton Wang, Ankit Aich, Huy Nghiem,
+Tahseen Rabbani, Ye Htet, Brian Jang, Sumana
+Basu, Aishwarya Balwani, Denis Peskoff, Marcos
+Ayestaran, Sean M. Hendryx, Brad Kenstler, and
+Bing Liu. 2025.
+Researchrubrics: A benchmark
+of prompts and rubrics for evaluating deep research
+agents. CoRR, abs/2511.07685.
+Leheng Sheng, Wenchang Ma, Ruixin Hong, Xi-
+ang Wang, An Zhang, and Tat-Seng Chua. 2026.
+Reinforcing chain-of-thought reasoning with self-
+evolving rubrics. CoRR, abs/2602.10885.
+Xiaotian Su, Thiemo Wambsganss, Roman Rietsche,
+Seyed Parsa Neshaei, and Tanja Käser. 2025. Re-
+viewriter: Ai-generated instructions for peer review
+writing. In Workshop on Innovative Use of NLP for
+Building Educational Applications.
+10
+
+Lu Sun, Stone Tao, Junjie Hu, and Steven P. Dow. 2024.
+Metawriter: Exploring the potential and perils of ai
+writing support in scientific peer review. Proceedings
+of the ACM on Human-Computer Interaction, 8:1 –
+32.
+Zhuanlan Sun. 2025. Large language models in peer
+review: challenges and opportunities. Scientometrics,
+pages 1–44.
+Vijay Viswanathan, Yanchao Sun, Shuang Ma, Xi-
+ang Kong, Meng Cao, Graham Neubig, and Tong-
+shuang Wu. 2025.
+Checklists are better than re-
+ward models for aligning language models. CoRR,
+abs/2507.18624.
+Yixuan Weng, Minjun Zhu, Guangsheng Bao, Hongbo
+Zhang, Jindong Wang, Yue Zhang, and Linyi Yang.
+2025. Cycleresearcher: Improving automated re-
+search via automated review. In The Thirteenth In-
+ternational Conference on Learning Representations,
+ICLR 2025, Singapore, April 24-28, 2025. OpenRe-
+view.net.
+Yixuan Weng, Minjun Zhu, Qiujie Xie, Zhiyuan Ning,
+Shichen Li, Panzhong Lu, Zhen Lin, Enhao Gu,
+Qiyao Sun, and Yue Zhang. 2026. Deepreviewer
+2.0: A traceable agentic system for auditable scien-
+tific peer review. arXiv preprint arXiv:2604.09590.
+Shican Wu, Xiao Ma, Dehui Luo, Lulu Li, Xiangcheng
+Shi, Xin Chang, Xiaoyun Lin, Ran Luo, Chunlei Pei,
+Changying Du, Zhi-Jian Zhao, and Jinlong Gong.
+2025.
+Automated literature research and review-
+generation method based on large language models.
+National Science Review, 12(6).
+Lipeng Xie, Sen Huang, Zhuo Zhang, Anni Zou, Yun-
+peng Zhai, Dingchao Ren, Kezun Zhang, Haoyuan
+Hu, Boyin Liu, Haoran Chen, and 1 others. 2025.
+Auto-rubric: Learning from implicit weights to ex-
+plicit rubrics for reward modeling. arXiv preprint
+arXiv:2510.17314.
+Ran Xu, Tianci Liu, Zihan Dong, Tony Yu, Ilgee Hong,
+Carl Yang, Linjun Zhang, Tao Zhao, and Haoyu
+Wang. 2026. Alternating reinforcement learning for
+rubric-based reward modeling in non-verifiable LLM
+post-training. CoRR, abs/2602.01511.
+Weizhe Yuan, Pengfei Liu, and Graham Neubig. 2022.
+Can we automate scientific reviewing? Journal of
+Artificial Intelligence Research, 75:171–212.
+Sihang Zeng, Kai Tian, Kaiyan Zhang, Yuru Wang,
+Junqi Gao, Runze Liu, Sa Yang, Jingxuan Li, Xinwei
+Long, Jiaheng Ma, and 1 others. 2025. Reviewrl:
+Towards automated scientific review with rl. In Pro-
+ceedings of the 2025 Conference on Empirical Meth-
+ods in Natural Language Processing, pages 16942–
+16954.
+Junkai
+Zhang,
+Zihao
+Wang,
+Lin
+Gui,
+Swar-
+nashree
+Mysore
+Sathyendra,
+Jaehwan
+Jeong,
+Victor Veitch, Wei Wang, Yunzhong He, Bing Liu,
+and Lifeng Jin. 2025. Chasing the tail: Effective
+rubric-based reward modeling for large language
+model post-training. CoRR, abs/2509.21500.
+Yinuo Zhang, Dingcheng Huang, Haifeng Suo, Yizhuo
+Li, Ziya Zhao, Junhao Xu, Zhiying Tu, Dianhui Chu,
+Deming Zhai, Xianming Liu, and 1 others. 2026.
+Echoreview: Learning peer review from the echoes of
+scientific citations. arXiv preprint arXiv:2602.00733.
+Yang Zhou, Sunzhu Li, Shunyu Liu, Wenkai Fang, Jiale
+Zhao, Jingwen Yang, Jianwei Lv, Kongcheng Zhang,
+Yihe Zhou, Hengtong Lu, Wei Chen, Yan Xie, and
+Mingli Song. 2025. Breaking the exploration bottle-
+neck: Rubric-scaffolded reinforcement learning for
+general LLM reasoning. CoRR, abs/2508.16949.
+Changjia Zhu, Junjie Xiong, Renkai Ma, Zhicong Lu,
+Yao Liu, and Lingyao Li. 2025a. When your reviewer
+is an LLM: biases, divergence, and prompt injection
+risks in peer review. CoRR, abs/2509.09912.
+Minjun Zhu, Yixuan Weng, Linyi Yang, and Yue Zhang.
+2025b. Deepreview: Improving llm-based paper re-
+view with human-like deep thinking process. In Pro-
+ceedings of the 63rd Annual Meeting of the Associa-
+tion for Computational Linguistics (Volume 1: Long
+Papers), pages 29330–29355.
+A
+General Rubrics
+We obtain a unified set of 40 general rubrics
+by
+consolidating
+rubrics
+extracted
+from
+ICLR 2024/2025 reviews, organized into three
+top-level categories: Idea & Methodology (14),
+Experiment & Evaluation (18), and Presentation
+& Writing (8). Within each category, rubrics are
+sorted by empirical support in descending order
+and consecutively numbered (G1–G14, E1–E18,
+P1–P8). The percentage at the end of each item
+is that rubric’s share of mapped review excerpts
+within its category (each category sums to 100%).
+Table 4 summarizes the distribution.
+Category
+# Rubrics
+ID range
+Idea & Methodology
+14
+G1–G14
+Experiment & Evaluation
+18
+E1–E18
+Presentation & Writing
+8
+P1–P8
+Total
+40
+—
+Table 4: Distribution of the 40 general rubrics across
+the three top-level categories.
+A.1
+Idea & Methodology (14 rubrics)
+G1
+Does the paper make a genuinely novel core
+contribution that is clearly differentiated and
+11
+
+properly positioned relative to the most rele-
+vant prior work?
+(26.96%)
+G2
+Are the paper’s core design and methodolog-
+ical choices clearly motivated and convinc-
+ingly justified relative to reasonable alterna-
+tives, with explicit trade-offs where applica-
+ble — and is the proposed approach a co-
+herent, well-integrated whole whose compo-
+nents are justified as contributing meaning-
+fully to the overall design?
+(17.34%)
+G3
+Are the paper’s problem formulation, key
+concepts, terminology, notation, and defini-
+tions specified clearly, precisely, and used
+consistently and unambiguously throughout?
+(13.30%)
+G4
+Does the paper clearly state and justify its key
+assumptions and scope, keep its claims ap-
+propriately bounded, acknowledge resulting
+limitations and failure modes — and trans-
+parently discuss these in the narrative (not
+only in passing)?
+(10.63%)
+G5
+Are the paper’s theoretical claims (guaran-
+tees, proofs, bounds, complexity statements)
+technically correct, rigorously derived un-
+der clearly stated assumptions, and not over-
+stated — and are derivations, proofs, and
+formal statements presented clearly and com-
+pletely enough for readers to follow and ver-
+ify?
+(6.77%)
+G6
+Does the paper convincingly motivate the
+problem it addresses as important, practically
+relevant, and well-grounded in real gaps in
+prior work — including effective early con-
+textualization (abstract, introduction, back-
+ground) so readers understand the problem,
+core idea, and why it matters?
+(5.33%)
+G7
+Is the proposed approach practically feasible,
+scalable, and efficient under realistic condi-
+tions, with computational/resource trade-offs
+clearly accounted for?
+(4.59%)
+G8
+Are the paper’s headline claims appropriately
+scoped, qualified, and supported by the evi-
+dence and analysis presented, without over-
+stating?
+(3.19%)
+G9
+Does the paper provide a convincing mech-
+anistic, causal, or theoretical rationale that
+explains why the approach works (or fails),
+beyond merely reporting outcomes? (2.85%)
+G10 Does the paper appropriately analyze and
+address relevant ethical, safety, privacy, fair-
+ness, bias, and risk implications, including
+responsible mitigations?
+(2.59%)
+G11 Does the paper credibly establish that its
+core idea generalizes beyond the specific set-
+ting evaluated, with applicability boundaries
+clearly stated?
+(2.49%)
+G12 Is the paper’s overall contribution substan-
+tively significant and impactful enough to
+warrant acceptance and benefit the broader
+community — including clear communica-
+tion of practical usefulness, real-world im-
+plications, and actionable guidance where
+appropriate?
+(1.72%)
+G13 Does the paper provide clearly accessible
+code, data, models, or other artifacts (or a
+credible commitment to release them) suffi-
+cient for independent verification — and are
+released resources designed and documented
+to be reusable and extensible by the commu-
+nity?
+(1.61%)
+G14 Does the paper provide non-obvious, well-
+supported insights or interpretations that go
+beyond simply reporting expected results?
+(0.63%)
+A.2
+Experiment & Evaluation (18 rubrics)
+E1
+Do the experiments provide sufficient, rig-
+orous empirical evidence to convincingly
+support the paper’s main claims and conclu-
+sions?
+(20.27%)
+E2
+Does the paper describe the proposed method
+or procedure (including training, inference,
+and pipeline components) and the experimen-
+tal setup, hyperparameters, procedures, and
+implementation details with sufficient unam-
+biguous detail and transparency to enable
+understanding, reproduction, and fair com-
+parison?
+(16.80%)
+E3
+Do the experiments include fair, well-
+controlled comparisons against sufficiently
+strong, relevant baselines/alternative meth-
+ods under matched, apples-to-apples condi-
+tions?
+(10.52%)
+E4
+Does the paper rigorously measure, report,
+and analyze computational/resource cost
+(runtime, memory, scaling, efficiency trade-
+offs) under fair, clearly specified conditions?
+12
+
+(9.28%)
+E5
+Do the experiments use controlled ablations
+or comparisons that isolate the causal contri-
+butions of key components/design choices,
+ruling out confounds?
+(8.99%)
+E6
+Do the experiments include systematic sensi-
+tivity/robustness analyses showing the results
+are stable to reasonable variations in key as-
+sumptions, settings, or randomness? (7.90%)
+E7
+Do the experiments convincingly demon-
+strate that the approach generalizes be-
+yond the original training/evaluation set-
+ting (across architectures, domains, distribu-
+tions)?
+(5.28%)
+E8
+Are
+the
+evaluation
+metrics,
+tasks/benchmarks,
+and
+overall
+proto-
+col appropriate, well-justified, and aligned
+with the paper’s claims?
+(4.64%)
+E9
+Does the paper analyze and explain where
+and why the approach fails, succeeds, or un-
+derperforms, including limitations, failure
+modes, and trade-offs?
+(4.12%)
+E10 Does the paper transparently document the
+datasets used and convincingly establish that
+the data (or contributed resources) are of suf-
+ficient quality, scale, representativeness, and
+provenance — including construction, pro-
+cessing, key statistics, label and annotation
+quality, biases, and selection — for trustwor-
+thy interpretation and reproduction? (2.80%)
+E11 Are the experiments conducted under real-
+istic, sufficiently challenging, and represen-
+tative conditions that match the paper’s in-
+tended use case?
+(2.41%)
+E12 Do the experiments include clear, representa-
+tive qualitative analyses, visualizations, or
+example-level evidence that meaningfully
+support and help interpret the paper’s claims?
+(1.46%)
+E13 Do the experiments characterize how perfor-
+mance/behavior scales with relevant problem
+dimensions (size, complexity, data, model
+scale, batch, iterations)?
+(1.37%)
+E14 Are the reported experimental results sup-
+ported by appropriate statistical analysis and
+clearly reported uncertainty/variability esti-
+mates?
+(1.33%)
+E15 Does the experimental design appropriately
+prevent overfitting/leakage/contamination,
+with proper train-tune-test separation, so gen-
+eralization claims are credible?
+(0.91%)
+E16 Does the paper empirically validate its theo-
+retical or mechanistic claims and show their
+practical relevance?
+(0.90%)
+E17 Is the adversarial/attack evaluation specified
+rigorously and broadly enough — including
+adaptive/strong adversaries — to substanti-
+ate the paper’s robustness/security claims?
+(0.61%)
+E18 When claims rely on human perception or
+judgment, does the paper include an appropri-
+ately designed and conducted human-subject
+evaluation (or clearly justify its absence)?
+(0.41%)
+A.3
+Presentation & Writing (8 rubrics)
+P1
+Is the paper clearly written and well-
+organized with a coherent, easy-to-follow
+narrative for its intended audience, avoid-
+ing unnecessary redundancy or tangents?
+(41.73%)
+P2
+Does the paper accurately and adequately
+cite, cover, and position itself relative to the
+most relevant prior work, with fair credit and
+clear differentiation?
+(18.64%)
+P3
+Are the paper’s figures, tables, and visual-
+izations clear, well-labeled, self-contained,
+and integrated with the text so they support
+the main claims without being misleading?
+(16.28%)
+P4
+Is the paper mechanically polished and
+internally consistent — minimal typos,
+grammatical errors, formatting issues, cita-
+tion/reference problems, and free of unre-
+solved contradictions or avoidable techni-
+cal/presentation errors that hinder interpreta-
+tion?
+(8.94%)
+P5
+Is the paper sufficiently complete, polished,
+and venue-aligned to clear the publication
+threshold — matching the target venue’s
+scope, formatting, and expectations — in-
+cluding, where a rebuttal or revision was part
+of the process, substantive responses to key
+reviewer concerns?
+(5.42%)
+P6
+Are the paper’s quantitative results presented
+and interpreted clearly, consistently, and non-
+13
+
+misleadingly, with enough context to enable
+unambiguous comparison?
+(5.31%)
+P7
+Does the paper provide a clear,
+well-
+motivated conclusion and credible future-
+work directions grounded in its contributions
+and findings?
+(3.03%)
+P8
+Does the paper present its interpretability
+goals, approach, and trade-offs clearly and
+coherently, with adequate diagnostic visual-
+izations or analyses?
+(0.65%)
+14

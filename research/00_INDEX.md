@@ -1,0 +1,275 @@
+# ~/rubrik/research — rubrics for AI generation: source corpus
+
+Compiled 2026-09-25. Scope: rubric-based methods across the LLM lifecycle — rubric
+construction, rubric reward modeling, rubric-driven RL/post-training, rubric-based
+evaluation and judging, benchmarks, reliability/bias/security, industry practice.
+
+Contents: 204 full-text papers (17.9 MB) in papers/ · 21 web sources (1.0 MB) in web/ · working files in _meta/. See SYNTHESIS.md for the distilled map.
+
+Provenance tags: [B] = listed in both community surveys (canon); [S1] = RUC survey list;
+[S2] = AI9Stars survey list; [H2] = 2026-H2 arXiv sweep addition; [F] = flagship seed.
+
+## papers/ — full-text arXiv papers
+
+- H2     2310.08491_prometheus-inducing-fine-grained-evaluation-capability-in-langua.txt (98 KB) — Prometheus: Inducing Fine-grained Evaluation Capability in Language Models
+- F      2403.18771_checkeval-a-reliable-llm-as-a-judge-framework-for-evaluating-tex.txt (100 KB) — CheckEval: A reliable LLM-as-a-Judge framework for evaluating text generation using checklists
+- F      2405.01535_prometheus-2-an-open-source-language-model-specialized-in-evalua.txt (68 KB) — Prometheus 2: An Open Source Language Model Specialized in Evaluating Other Language Models
+- H2     2407.08733_is-your-model-really-a-good-math-reasoner-evaluating-mathematica.txt (121 KB) — Is Your Model Really A Good Math Reasoner? Evaluating Mathematical Reasoning with Checklist
+- H2F    2410.03608_ticking-all-the-boxes-generated-checklists-improve-llm-evaluatio.txt (97 KB) — TICKing All the Boxes: Generated Checklists Improve LLM Evaluation and Generation
+- B      2411.01111_rule-based-rewards-for-language-model-safety.txt (76 KB) — Rule Based Rewards for Language Model Safety
+- F      2501.00274_llm-rubric-a-multidimensional-calibrated-approach-to-automated-e.txt (117 KB) — LLM-Rubric: A Multidimensional, Calibrated Approach to Automated Evaluation of Natural Language Texts
+- H2     2501.15595_sedareval-automated-evaluation-using-self-adaptive-rubrics.txt (57 KB) — SedarEval: Automated Evaluation using Self-Adaptive Rubrics
+- F      2503.05142_rocketeval-efficient-automated-llm-evaluation-via-grading-checkl.txt (92 KB) — RocketEval: Efficient Automated LLM Evaluation via Grading Checklist
+- S1F    2503.05244_writingbench-a-comprehensive-benchmark-for-generative-writing.txt (102 KB) — WritingBench: A Comprehensive Benchmark for Generative Writing
+- F      2504.01848_paperbench-evaluating-ai-s-ability-to-replicate-ai-research.txt (101 KB) — PaperBench: Evaluating AI's Ability to Replicate AI Research
+- H2     2504.03877_concept-based-rubrics-improve-llm-formative-assessment-and-data-.txt (42 KB) — Concept-based Rubrics Improve LLM Formative Assessment and Data Synthesis
+- H2     2504.17087_leveraging-llms-as-meta-judges-a-multi-agent-framework-for-evalu.txt (43 KB) — Leveraging LLMs as Meta-Judges: A Multi-Agent Framework for Evaluating LLM Judgments
+- B      2505.08775_healthbench-evaluating-large-language-models-towards-improved-hu.txt (118 KB) — HealthBench: Evaluating Large Language Models Towards Improved Human Health
+- H2     2506.01241_expertlongbench-benchmarking-language-models-on-expert-level-lon.txt (276 KB) — ExpertLongBench: Benchmarking Language Models on Expert-Level Long-Form Generation Tasks with Structured Checklists
+- B      2506.16507_robust-reward-modeling-via-causal-rubrics.txt (155 KB) — Robust Reward Modeling via Causal Rubrics
+- F      2507.00769_litbench-a-benchmark-and-dataset-for-reliable-evaluation-of-crea.txt (42 KB) — LitBench: A Benchmark and Dataset for Reliable Evaluation of Creative Writing
+- B      2507.17746_rubrics-as-rewards-reinforcement-learning-beyond-verifiable-doma.txt (60 KB) — Rubrics as Rewards: Reinforcement Learning Beyond Verifiable Domains
+- B      2508.12790_reinforcement-learning-with-rubric-anchors.txt (61 KB) — Reinforcement Learning with Rubric Anchors
+- B      2508.16949_breaking-the-exploration-bottleneck-rubric-scaffolded-reinforcem.txt (113 KB) — Breaking the Exploration Bottleneck: Rubric-Scaffolded Reinforcement Learning for General LLM Reasoning
+- H2     2509.00496_researchqa-evaluating-scholarly-question-answering-at-scale-acro.txt (208 KB) — ResearchQA: Evaluating Scholarly Question Answering at Scale Across 75 Fields with Survey-Mined Questions and Rubrics
+- B      2509.21500_chasing-the-tail-effective-rubric-based-reward-modeling-for-larg.txt (76 KB) — Chasing the Tail: Effective Rubric-based Reward Modeling for Large Language Model Post-Training
+- H2     2509.25534_self-rewarding-rubric-based-reinforcement-learning-for-open-ende.txt (82 KB) — Self-Rewarding Rubric-Based Reinforcement Learning for Open-Ended Reasoning
+- H2     2510.01146_mr3-multilingual-rubric-agnostic-reward-reasoning-models.txt (241 KB) — mR3: Multilingual Rubric-Agnostic Reward Reasoning Models
+- F      2510.04374_gdpval-evaluating-ai-model-performance-on-real-world-economicall.txt (77 KB) — GDPval: Evaluating AI Model Performance on Real-World Economically Valuable Tasks
+- B      2510.07284_online-rubrics-elicitation-from-pairwise-comparisons.txt (73 KB) — Online Rubrics Elicitation from Pairwise Comparisons
+- B      2510.07743_openrubrics-towards-scalable-synthetic-rubric-generation-for-rew.txt (74 KB) — OpenRubrics: Towards Scalable Synthetic Rubric Generation for Reward Modeling and LLM Alignment
+- B      2510.07774_curing-miracle-steps-in-llm-mathematical-reasoning-with-rubric-r.txt (91 KB) — Curing Miracle Steps in LLM Mathematical Reasoning with Rubric Rewards
+- H2     2510.09030_automated-refinement-of-essay-scoring-rubrics-for-language-model.txt (29 KB) — Automated Refinement of Essay Scoring Rubrics for Language Models via Reflect-and-Revise
+- H2     2510.14660_an-efficient-rubric-based-generative-verifier-for-search-augment.txt (86 KB) — An Efficient Rubric-based Generative Verifier for Search-Augmented LLMs
+- B      2510.14738_autorubric-rubric-based-generative-rewards-for-faithful-multimod.txt (81 KB) — AutoRubric: Rubric-Based Generative Rewards for Faithful Multimodal Reasoning
+- B      2510.15859_infimed-orbit-aligning-llms-on-open-ended-complex-tasks-via-rubr.txt (136 KB) — InfiMed-ORBIT: Aligning LLMs on Open-Ended Complex Tasks via Rubric-Based Incremental Training
+- B      2510.17314_auto-rubric-learning-from-implicit-weights-to-explicit-rubrics-f.txt (76 KB) — Auto-Rubric: Learning From Implicit Weights to Explicit Rubrics for Reward Modeling
+- B      2510.18941_profbench-multi-domain-rubrics-requiring-professional-knowledge-.txt (125 KB) — ProfBench: Multi-Domain Rubrics requiring Professional Knowledge to Answer and Judge
+- B      2511.01758_rlac-reinforcement-learning-with-adversarial-critic-for-free-for.txt (68 KB) — RLAC: Reinforcement Learning with Adversarial Critic for Free-Form Generation Tasks
+- H2     2511.07685_researchrubrics-a-benchmark-of-prompts-and-rubrics-for-evaluatin.txt (84 KB) — ResearchRubrics: A Benchmark of Prompts and Rubrics For Evaluating Deep Research Agents
+- B      2511.10507_advancedif-rubric-based-benchmarking-and-reinforcement-learning-.txt (62 KB) — AdvancedIF: Rubric-Based Benchmarking and Reinforcement Learning for Advancing LLM Instruction Following
+- H2     2511.10865_towards-a-human-in-the-loop-framework-for-reliable-patch-evaluat.txt (54 KB) — Towards a Human-in-the-Loop Framework for Reliable Patch Evaluation Using an LLM-as-a-Judge
+- B      2511.11562_prbench-large-scale-expert-rubrics-for-evaluating-high-stakes-pr.txt (76 KB) — PRBench: Large-Scale Expert Rubrics for Evaluating High-Stakes Professional Reasoning
+- H2     2511.16139_multidimensional-rubric-oriented-reward-model-learning-via-geome.txt (38 KB) — Multidimensional Rubric-oriented Reward Model Learning via Geometric Projection Reference Constraints
+- B      2511.19399_dr-tulu-reinforcement-learning-with-evolving-rubrics-for-deep-re.txt (189 KB) — DR Tulu: Reinforcement Learning with Evolving Rubrics for Deep Research
+- H2     2511.20651_rubricrl-simple-generalizable-rewards-for-text-to-image-generati.txt (101 KB) — RubricRL: Simple Generalizable Rewards for Text-to-Image Generation
+- H2     2512.06196_arcane-a-multi-agent-framework-for-interpretable-and-configurabl.txt (68 KB) — ARCANE: A Multi-Agent Framework for Interpretable and Configurable Alignment
+- B      2512.12220_techimage-bench-rubric-based-evaluation-for-technical-image-gene.txt (195 KB) — TechImage-Bench: Rubric-Based Evaluation for Technical Image Generation
+- B      2512.23707_training-ai-co-scientists-using-rubric-rewards.txt (442 KB) — Training AI Co-Scientists Using Rubric Rewards
+- B      2601.08430_rubrichub-a-comprehensive-and-highly-discriminative-rubric-datas.txt (85 KB) — RubricHub: A Comprehensive and Highly Discriminative Rubric Dataset via Automated Coarse-to-Fine Generation
+- H2     2601.08654_from-rubrics-to-reliable-scores-evidence-grounded-text-evaluatio.txt (79 KB) — From Rubrics to Reliable Scores: Evidence-Grounded Text Evaluation with LLM Judges
+- H2     2601.08843_rubric-conditioned-llm-grading-alignment-uncertainty-and-robustn.txt (31 KB) — Rubric-Conditioned LLM Grading: Alignment, Uncertainty, and Robustness
+- B      2602.00846_omni-rrm-advancing-omni-reward-modeling-via-automatic-rubric-gro.txt (52 KB) — Omni-RRM: Advancing Omni Reward Modeling via Automatic Rubric-Grounded Preference Synthesis
+- B      2602.01511_alternating-reinforcement-learning-for-rubric-based-reward-model.txt (77 KB) — Alternating Reinforcement Learning for Rubric-Based Reward Modeling in Non-Verifiable LLM Post-Training
+- H2     2602.02219_am-i-more-pointwise-or-pairwise-revealing-position-bias-in-rubri.txt (54 KB) — Am I More Pointwise or Pairwise? Revealing Position Bias in Rubric-Based LLM-as-a-Judge
+- B      2602.03619_learning-query-specific-rubrics-from-human-preferences-for-deepr.txt (100 KB) — Learning Query-Specific Rubrics from Human Preferences for DeepResearch Report Generation
+- BF     2602.05125_rethinking-rubric-generation-for-improving-llm-judge-and-reward-.txt (100 KB) — Rethinking Rubric Generation for Improving LLM Judge and Reward Modeling for Open-ended Tasks
+- B      2602.06795_generating-data-driven-reasoning-rubrics-for-domain-adaptive-rew.txt (56 KB) — Generating Data-Driven Reasoning Rubrics for Domain-Adaptive Reward Modeling
+- H2     2602.08672_learning-to-judge-llms-designing-and-applying-evaluation-rubrics.txt (60 KB) — Learning to Judge: LLMs Designing and Applying Evaluation Rubrics
+- B      2602.10885_reinforcing-chain-of-thought-reasoning-with-self-evolving-rubric.txt (66 KB) — Reinforcing Chain-of-Thought Reasoning with Self-Evolving Rubrics
+- H2     2602.12779_iruler-intelligible-rubric-based-user-defined-llm-evaluation-for.txt (164 KB) — iRULER: Intelligible Rubric-Based User-Defined LLM Evaluation for Revision
+- H2     2602.13576_rubrics-as-an-attack-surface-stealthy-preference-drift-in-llm-ju.txt (114 KB) — Rubrics as an Attack Surface: Stealthy Preference Drift in LLM Judges
+- B      2602.14069_open-rubric-system-scaling-reinforcement-learning-with-pairwise-.txt (146 KB) — Open Rubric System: Scaling Reinforcement Learning with Pairwise Adaptive Rubric
+- B      2602.20751_sibylsense-adaptive-rubric-learning-via-memory-tuning-and-advers.txt (51 KB) — SibylSense: Adaptive Rubric Learning via Memory Tuning and Adversarial Probing
+- B      2602.21628_rucl-stratified-rubric-based-curriculum-learning-for-multimodal-.txt (97 KB) — RuCL: Stratified Rubric-Based Curriculum Learning for Multimodal Large Language Model Reasoning
+- S2F    2603.00077_autorubric-a-unifying-framework-for-rubric-based-llm-evaluation-.txt (137 KB) — Autorubric: A Unifying Framework for Rubric-Based LLM Evaluation on Non-Verifiable Tasks
+- B      2603.00451_confusion-aware-rubric-optimization-for-llm-based-automated-grad.txt (55 KB) — Confusion-Aware Rubric Optimization for LLM-based Automated Grading
+- BF     2603.01562_rubricbench-aligning-model-generated-rubrics-with-human-standard.txt (81 KB) — RubricBench: Aligning Model-Generated Rubrics with Human Standards
+- B      2603.02637_stitchcuda-an-automated-multi-agents-end-to-end-gpu-programing-f.txt (93 KB) — StitchCUDA: An Automated Multi-Agents End-to-End GPU Programing Framework with Rubric-based Agentic Reinforcement Learning
+- B      2603.03800_a-rubric-supervised-critic-from-sparse-real-world-outcomes.txt (80 KB) — A Rubric-Supervised Critic from Sparse Real-World Outcomes
+- H2     2603.05659_when-rubrics-fail-error-enumeration-as-reward-in-reference-free-.txt (105 KB) — When Rubrics Fail: Error Enumeration as Reward in Reference-Free RL Post-Training for Virtual Try-On
+- H2     2603.06366_oralgpt-plus-learning-to-use-visual-tools-via-reinforcement-lear.txt (84 KB) — OralGPT-Plus: Learning to Use Visual Tools via Reinforcement Learning for Panoramic X-ray Analysis
+- B      2603.08035_cdrrm-contrast-driven-rubric-generation-for-reliable-and-interpr.txt (85 KB) — CDRRM: Contrast-Driven Rubric Generation for Reliable and Interpretable Reward Modeling
+- H2     2603.15646_alternating-reinforcement-learning-with-contextual-rubric-reward.txt (91 KB) — Alternating Reinforcement Learning with Contextual Rubric Rewards: Beyond the Scalarization Strategy
+- B      2603.16600_rationale-matters-learning-transferable-rubrics-via-proxy-guided.txt (71 KB) — Rationale Matters: Learning Transferable Rubrics via Proxy-Guided Critique for VLM Reward Models
+- H2     2603.20046_experience-is-the-best-teacher-motivating-effective-exploration-.txt (62 KB) — Experience is the Best Teacher: Motivating Effective Exploration in Reinforcement Learning for LLMs
+- B      2603.20882_rubricrag-towards-interpretable-and-reliable-llm-evaluation-via-.txt (52 KB) — RubricRAG: Towards Interpretable and Reliable LLM Evaluation via Domain Knowledge Retrieval for Rubric Generation
+- B      2603.21362_adarubric-task-adaptive-rubrics-for-reliable-llm-agent-evaluatio.txt (45 KB) — AdaRubric: Task-Adaptive Rubrics for Reliable LLM Agent Evaluation and Reward Learning
+- B      2603.23522_qworld-question-specific-evaluation-criteria-for-llms.txt (152 KB) — Qworld: Question-Specific Evaluation Criteria for LLMs
+- B      2603.24586_comparing-developer-and-llm-biases-in-code-evaluation.txt (80 KB) — Comparing Developer and LLM Biases in Code Evaluation
+- BF     2603.25133_rubriceval-a-rubric-level-meta-evaluation-benchmark-for-llm-judg.txt (61 KB) — RubricEval: A Rubric-Level Meta-Evaluation Benchmark for LLM Judges in Instruction Following
+- B      2603.26535_papo-stabilizing-rubric-integration-training-via-decoupled-advan.txt (71 KB) — PAPO: Stabilizing Rubric Integration Training via Decoupled Advantage Normalization
+- H2     2604.00022_criterion-validity-of-llm-as-judge-for-business-outcomes-in-conv.txt (77 KB) — Criterion Validity of LLM-as-Judge for Business Outcomes in Conversational Commerce
+- B      2604.00536_optimsyn-influence-guided-rubrics-optimization-for-synthetic-dat.txt (97 KB) — Optimsyn: Influence-Guided Rubrics Optimization for Synthetic Data Generation
+- H2     2604.01375_rift-a-rubric-failure-mode-taxonomy-and-automated-diagnostics.txt (70 KB) — RIFT: A RubrIc Failure Mode Taxonomy and Automated Diagnostics
+- H2     2604.02795_rubrics-to-tokens-bridging-response-level-rubrics-and-token-leve.txt (75 KB) — Rubrics to Tokens: Bridging Response-level Rubrics and Token-level Rewards in Instruction Following Tasks
+- H2     2604.06996_self-preference-bias-in-rubric-based-evaluation-of-large-languag.txt (82 KB) — Self-Preference Bias in Rubric-Based Evaluation of Large Language Models
+- B      2604.13029_visual-preference-optimization-with-rubric-rewards.txt (92 KB) — Visual Preference Optimization with Rubric Rewards
+- B      2604.13618_c2-scalable-rubric-augmented-reward-modeling-from-binary-prefere.txt (109 KB) — C2: Scalable Rubric-Augmented Reward Modeling from Binary Preferences
+- H2     2604.24710_case-specific-rubrics-for-clinical-ai-evaluation-methodology-val.txt (41 KB) — Case-Specific Rubrics for Clinical AI Evaluation: Methodology, Validation, and LLM-Clinician Agreement Across 823 Encounters
+- H2     2604.27629_wafersage-large-language-model-powered-wafer-defect-analysis-via.txt (42 KB) — WaferSAGE: Large Language Model-Powered Wafer Defect Analysis via Synthetic Data Generation and Rubric-Guided Reinforcement Learning
+- H2     2605.03871_evolm-self-evolving-language-models-through-co-evolved-discrimin.txt (113 KB) — EvoLM: Self-Evolving Language Models through Co-Evolved Discriminative Rubrics
+- H2     2605.06283_quantifying-the-statistical-effect-of-rubric-modifications-on-hu.txt (70 KB) — Quantifying the Statistical Effect of Rubric Modifications on Human-Autorater Agreement
+- B      2605.07461_think-with-rubrics-from-external-evaluator-to-internal-reasoning.txt (54 KB) — Think-with-Rubrics: From External Evaluator to Internal Reasoning Guidance
+- H2     2605.08061_rubric-grounded-rl-structured-judge-rewards-for-generalizable-re.txt (41 KB) — Rubric-Grounded RL: Structured Judge Rewards for Generalizable Reasoning
+- H2     2605.08354_auto-rubric-as-reward-from-implicit-preferences-to-explicit-mult.txt (93 KB) — Auto-Rubric as Reward: From Implicit Preferences to Explicit Multimodal Generative Criteria
+- B      2605.09269_deltarubric-generative-multimodal-reward-modeling-via-joint-plan.txt (66 KB) — DeltaRubric: Generative Multimodal Reward Modeling via Joint Planning and Verification
+- H2     2605.10899_rubricem-meta-rl-with-rubric-guided-policy-decomposition-beyond-.txt (175 KB) — RubricEM: Meta-RL with Rubric-guided Policy Decomposition beyond Verifiable Rewards
+- H2     2605.17291_step-wise-rubric-rewards-for-llm-reasoning.txt (83 KB) — Step-wise Rubric Rewards for LLM Reasoning
+- H2     2605.17602_autorubric-t2i-robust-rule-based-reward-model-for-text-to-image-.txt (66 KB) — AutoRubric-T2I: Robust Rule-Based Reward Model for Text-to-Image Alignment
+- H2     2605.18592_amaris-a-memory-augmented-rubric-improvement-system-for-rubric-b.txt (169 KB) — AMARIS: A Memory-Augmented Rubric Improvement System for Rubric-Based Reinforcement Learning
+- H2     2605.20164_not-every-rubric-teaches-equally-policy-aware-rubric-rewards-for.txt (70 KB) — Not Every Rubric Teaches Equally: Policy-Aware Rubric Rewards for RLVR
+- H2     2605.23454_ares-automated-rubric-synthesis-for-scalable-llm-reinforcement-l.txt (61 KB) — ARES: Automated Rubric Synthesis for Scalable LLM Reinforcement Learning
+- H2     2605.25240_judgmentbench-comparing-rubric-and-preference-evaluation-for-qua.txt (101 KB) — JudgmentBench: Comparing Rubric and Preference Evaluation for Quality Assessment
+- H2     2605.26579_focal-reward-balanced-reinforcement-learning-under-rubric-based-.txt (137 KB) — Focal Reward: Balanced Reinforcement Learning under Rubric-Based Rewards
+- H2     2605.26958_tournament-grpo-group-wise-tournament-rewards-for-reinforcement-.txt (64 KB) — Tournament-GRPO: Group-Wise Tournament Rewards for Reinforcement Learning in Open-Ended Long-Form Generation
+- H2     2605.29156_rubric-arrow-alternating-pointwise-rubric-reward-modeling-for-ll.txt (71 KB) — RUBRIC-ARROW: Alternating Pointwise Rubric Reward Modeling for LLM Post-training in Non-verifiable Domains
+- H2     2605.29274_learnable-assessment-skills-for-llm-based-automated-scoring-rubr.txt (44 KB) — Learnable Assessment Skills for LLM-based Automated Scoring: Rubric Construction via Iterative Optimization
+- H2     2605.29847_evorubric-self-evolving-rubric-driven-rl-for-open-ended-generati.txt (60 KB) — EvoRubric: Self-Evolving Rubric-Driven RL for Open-Ended Generation
+- H2     2605.29857_feedback-to-rubrics-can-we-learn-expert-criteria-from-inline-com.txt (96 KB) — Feedback-to-Rubrics: Can We Learn Expert Criteria from Inline Comments?
+- H2     2605.30568_generating-and-refining-dynamic-evaluation-rubrics-for-llm-as-a-.txt (76 KB) — Generating and Refining Dynamic Evaluation Rubrics for LLM-as-a-Judge
+- H2     2605.31545_preference-aware-rubric-learning-for-personalized-evaluation.txt (121 KB) — Preference-Aware Rubric Learning for Personalized Evaluation
+- H2     2606.01091_deep-research-as-rubric-for-reinforcement-learning.txt (93 KB) — Deep Research as Rubric for Reinforcement Learning
+- S2H2   2606.03116_anyaudio-judge-a-dynamic-rubric-based-benchmark-and-evaluator-fo.txt (67 KB) — AnyAudio-Judge: A Dynamic Rubric-Based Benchmark and Evaluator for Audio Instruction Following
+- S2H2   2606.03239_arbor-online-process-rewards-via-a-reusable-rubric-buffer-for-se.txt (75 KB) — ARBOR: Online Process Rewards via a Reusable Rubric Buffer for Search Agents
+- S2H2   2606.03361_mitigating-false-credit-propagation-probabilistic-graphical-rewa.txt (93 KB) — Mitigating False Credit Propagation: Probabilistic Graphical Reward Aggregation for Rubric-Based Reinforcement Learning
+- S2H2   2606.03968_qubric-co-designing-queries-and-rubrics-for-rl-beyond-verifiable.txt (70 KB) — QUBRIC: Co-Designing Queries and Rubrics for RL Beyond Verifiable Rewards
+- S2H2   2606.04923_reproducing-analyzing-and-detecting-reward-hacking-in-rubric-bas.txt (95 KB) — Reproducing, Analyzing, and Detecting Reward Hacking in Rubric-Based Reinforcement Learning
+- S2H2   2606.07040_beyond-rubrics-exploration-guided-evaluation-skills-for-reward-m.txt (94 KB) — Beyond Rubrics: Exploration-Guided Evaluation Skills for Reward Modeling
+- S2H2   2606.08077_support-vector-rubrics-closing-the-gap-between-self-generated-an.txt (73 KB) — Support Vector Rubrics: Closing the Gap Between Self-Generated and Human Rubrics
+- S2H2   2606.08625_from-holistic-evaluation-to-structured-criteria-rubrics-across-t.txt (206 KB) — From Holistic Evaluation to Structured Criteria: Rubrics Across the Evolving LLM Landscape
+- S2H2   2606.09118_complexconstraints-and-beyond-expert-rubrics-for-rlvr.txt (48 KB) — ComplexConstraints and Beyond: Expert Rubrics for RLVR
+- S2H2   2606.09165_reliable-to-expressive-a-curriculum-for-rubric-following-safety-.txt (41 KB) — Reliable to Expressive: A Curriculum for Rubric-Following Safety Judges
+- S2H2   2606.12507_rubric-guided-self-distillation-post-training-without-rubric-ver.txt (74 KB) — Rubric-Guided Self-Distillation: Post-Training Without Rubric Verifiers
+- S2H2   2606.17029_deeprubric-evidence-tree-rubric-supervision-for-efficient-reinfo.txt (82 KB) — DEEPRUBRIC: Evidence-Tree Rubric Supervision for Efficient Reinforcement Learning of Deep Research Agents
+- S2H2   2606.19327_rethinking-reward-supervision-rubric-conditioned-self-distillati.txt (66 KB) — Rethinking Reward Supervision: Rubric-Conditioned Self-Distillation
+- S2H2   2606.21262_arco-adaptive-rubrics-with-co-evolution-for-multi-step-llm-based.txt (73 KB) — ARCO: Adaptive Rubrics with Co-Evolution for Multi-Step LLM-Based Agents
+- S2H2   2606.21559_rubric-as-experts-case-specific-mqm-rubrics-for-translation-qual.txt (61 KB) — Rubric-as-Experts: Case-Specific MQM Rubrics for Translation Quality Evaluation
+- S2H2   2606.23038_evorubrics-dynamic-rubrics-as-rewards-via-adversarial-co-evoluti.txt (70 KB) — EvoRubrics: Dynamic Rubrics as Rewards via Adversarial Co-Evolution for LLM Reinforcement Learning
+- S2H2   2606.29920_can-llm-as-a-judge-reliably-verify-rubrics-in-agentic-scenarios.txt (77 KB) — Can LLM-as-a-Judge Reliably Verify Rubrics in Agentic Scenarios?
+- H2     2607.01830_many-voices-one-reward-multi-role-rubric-generation-for-llm-judg.txt (73 KB) — Many Voices, One Reward: Multi-Role Rubric Generation for LLM Judging and Reward Modeling
+- H2     2607.01874_skillcoach-self-evolving-rubrics-for-evaluating-and-enhancing-ag.txt (81 KB) — SkillCoach: Self-Evolving Rubrics for Evaluating and Enhancing Agentic Skill-Use
+- H2     2607.05150_claim-level-rubric-rewards-for-video-caption-reinforcement-learn.txt (80 KB) — Claim-Level Rubric Rewards for Video Caption Reinforcement Learning
+- H2     2607.08700_do-you-need-a-frontier-model-as-a-citation-verifier-benchmarking.txt (42 KB) — Do You Need a Frontier Model as a Citation Verifier? Benchmarking Rubric LLMs for Deep-Research Source Attribution
+- H2     2607.12252_finresearchbench-ii-a-deep-research-benchmark-with-consensus-der.txt (39 KB) — FinResearchBench II: A Deep Research Benchmark with Consensus-Derived Gold Rubrics for Distinguishing Financial Report Quality
+- H2     2607.12835_can-llms-write-reliable-rubrics-a-meta-evaluation-for-experiment.txt (62 KB) — Can LLMs Write Reliable Rubrics? A Meta-Evaluation for Experiment Reproduction
+- H2     2607.13433_when-rubrics-change-cross-rubric-generalization-for-critical-thi.txt (60 KB) — When Rubrics Change: Cross-Rubric Generalization for Critical Thinking Essay Scoring
+- H2     2607.15092_rubrics-on-trial-evolving-rubrics-from-a-single-query-via-synthe.txt (33 KB) — Rubrics on Trial: Evolving Rubrics from a Single Query via Synthetic Pairwise Evidence
+- H2     2607.19322_two-level-meta-rubrics-for-evaluating-open-ended-generation-gamu.txt (123 KB) — Two-Level Meta-Rubrics for Evaluating Open-Ended Generation: GAMUT, a Benchmark for Factual Completeness
+- H2     2607.25675_decoevo-score-decoupled-co-evolution-of-solver-and-rubric-genera.txt (44 KB) — DecoEvo: Score-Decoupled Co-Evolution of Solver and Rubric-Generator Skills in Text Space
+- H2     2607.29252_calibratedrubric-task-adaptive-rubric-banks-for-open-ended-llm-e.txt (49 KB) — CalibratedRubric: Task-Adaptive Rubric Banks for Open-Ended LLM Evaluation
+- H2     2608.00005_rubricreviewer-from-direct-critique-to-objective-and-comprehensi.txt (57 KB) — RubricReviewer: From Direct Critique to Objective and Comprehensive Rubric-Driven Peer Review
+- H2     2608.01810_radar-rubric-aware-dependency-and-redundancy-analysis-for-llm-as.txt (57 KB) — RADAR: Rubric-Aware Dependency and Redundancy Analysis for LLM-as-Judge Evaluation
+- H2     2608.02831_reinforcement-learning-with-evolving-rubrics-as-rewards-for-audi.txt (69 KB) — Reinforcement Learning with Evolving Rubrics as Rewards for Audio Reasoning
+- H2     2608.02948_rubrics-as-privileged-information-for-open-ended-generation.txt (57 KB) — Rubrics as Privileged Information for Open-Ended Generation
+- H2     2608.03527_training-documents-reranker-with-search-rubrics-for-deep-researc.txt (89 KB) — Training Documents Reranker with Search Rubrics for Deep Research Agent
+- H2     2608.04077_finprobench-evaluating-financial-ai-agents-with-role-grounded-ru.txt (46 KB) — FinProBench: Evaluating Financial AI Agents with Role-Grounded Rubrics Derived from Professional Deliverables
+- H2     2608.04783_repoprobe-benchmarking-architecture-aware-repository-comprehensi.txt (70 KB) — RepoProbe: Benchmarking Architecture-Aware Repository Comprehension with Checklists
+- H2     2608.05245_search2skill-skill-distillation-beyond-knowledge-boundaries-via-.txt (91 KB) — Search2Skill: Skill Distillation Beyond Knowledge Boundaries Via Rubric-Based Reinforcement Learning
+- H2     2608.05249_prism-priority-aware-rubric-internalization-via-structured-multi.txt (68 KB) — PRISM: Priority-aware Rubric Internalization via Structured Multimodal Data Synthesis
+- H2     2608.05485_videoargus-agentic-rubric-grounded-unified-evaluation-for-video-.txt (45 KB) — VideoArgus: Agentic Rubric-Grounded Unified Evaluation for Video Generation and Editing
+- H2     2608.05831_on-the-figures-of-merit-for-quantum-software-security-toward-a-b.txt (23 KB) — On the Figures of Merit for Quantum Software Security: Toward a Benchmarking Rubric
+- H2     2608.08612_reveal-a-rubric-guided-agent-for-explicit-evidence-sufficiency-v.txt (63 KB) — REVEAL: A Rubric-Guided Agent for Explicit Evidence Sufficiency Verificationin Long-Video Question Answering
+- H2     2608.09111_raven-eval-rubric-guided-automatic-evaluation-for-ai-video-gener.txt (201 KB) — RAVEN-Eval: Rubric-Guided Automatic Evaluation for AI Video Generation Models Based on LMM Preference Judgement
+- H2     2608.09123_rise-rl-rubric-informed-selective-exploration-for-open-ended-rei.txt (100 KB) — RISE-RL: Rubric-Informed Selective Exploration for Open-Ended Reinforcement Learning
+- H2     2608.10996_conrub-med-reinforcement-learning-with-consensus-rubrics-for-ope.txt (81 KB) — ConRub-Med: Reinforcement Learning with Consensus Rubrics for Open-Ended Medical Question Answering
+- H2     2608.11452_tangpoetrybench-a-multi-dimensional-benchmark-and-rubric-conditi.txt (54 KB) — TangPoetryBench: A Multi-Dimensional Benchmark and Rubric-Conditioned Evaluator for Poetry-to-Image Generation
+- H2     2608.11669_rubric-dropout-a-simple-way-to-mitigate-reward-hacking-in-rubric.txt (50 KB) — Rubric Dropout: A Simple Way to Mitigate Reward Hacking in Rubric-as-Reward RL
+- H2     2608.12097_graph-structured-rubrics-compiling-rubrics-into-typed-evaluation.txt (44 KB) — Graph-Structured Rubrics: Compiling Rubrics into Typed Evaluation Graphs for LLM Judges
+- H2     2608.12337_from-refuse-to-richness-rubric-rewards-for-long-form-hallucinati.txt (42 KB) — From Refuse to Richness: Rubric Rewards for Long-Form Hallucination Reinforcement Learning
+- H2     2608.13564_inducing-reward-free-judging-rubrics-that-reduce-over-crediting-.txt (77 KB) — Inducing Reward-Free Judging Rubrics that Reduce Over-Crediting in Agent Evaluation
+- H2     2608.14212_apter-adaptive-post-training-with-expert-grounded-rubrics.txt (96 KB) — APTER: Adaptive Post-Training with Expert-Grounded Rubrics
+- H2     2608.14684_mitigating-rubric-interference-in-llm-judges-via-on-policy-self-.txt (61 KB) — Mitigating Rubric Interference in LLM Judges via On-Policy Self-Distillation
+- H2     2608.16156_trca-transition-wise-rubric-credit-assignment-for-long-horizon-l.txt (130 KB) — TRCA: Transition-wise Rubric Credit Assignment for Long-horizon LLM Agents
+- H2     2608.16211_bat-towards-self-evolving-medical-research-agent-with-stage-rubr.txt (63 KB) — BaT: Towards Self-Evolving Medical Research Agent with Stage Rubrics
+- H2     2608.17519_looking-beyond-the-scale-do-surgical-skill-models-learn-transfer.txt (57 KB) — Looking Beyond the Scale: Do Surgical Skill Models Learn Transferable Representations Across Assessment Rubrics?
+- H2     2608.17938_grading-needs-a-rubric-not-intelligence.txt (34 KB) — Grading Needs a Rubric, Not Intelligence
+- H2     2608.21850_consistently-good-vs-occasionally-great-a-rubric-for-open-ended-.txt (89 KB) — Consistently Good vs. Occasionally Great: A Rubric for Open-Ended Feedback Quality from Humans and Machines
+- H2     2608.22346_multimodal-examination-answer-data-with-expert-designed-outcome-.txt (31 KB) — Multimodal examination answer data with expert-designed Outcome-Based Education rubrics for criterion-level assessment
+- H2     2608.22559_execrubrics-executable-tool-augmented-rubrics-for-verifiable-and.txt (100 KB) — ExecRubrics: Executable Tool-Augmented Rubrics for Verifiable and Efficient Long-Form Evaluation
+- H2     2608.23812_from-preferences-to-principles-rubric-based-alignment-for-ground.txt (73 KB) — From Preferences to Principles: Rubric-Based Alignment for Grounded Knowledge Answers
+- H2     2608.24138_rubrics-as-visual-repair-context-for-self-evolving-ui-to-code-ge.txt (77 KB) — Rubrics as Visual-Repair Context for Self-Evolving UI-to-Code Generation
+- H2     2608.24174_task-adaptive-rubrics-for-gui-reward-modeling.txt (82 KB) — Task-Adaptive Rubrics for GUI Reward Modeling
+- H2     2608.24231_recurse-bounded-recursive-self-evaluation-for-llm-rubric-judges.txt (103 KB) — RecurSE: Bounded Recursive Self-Evaluation for LLM Rubric Judges
+- F      2608.25071_healthbench-psych-a-mental-health-subset-of-openai-s-healthbench.txt (67 KB) — HealthBench-Psych: A Mental Health Subset of OpenAI's HealthBench
+- H2     2608.25580_v-rubrics-visual-faithfulness-via-rubric-based-reinforcement-lea.txt (85 KB) — V-Rubrics: Visual Faithfulness via Rubric-Based Reinforcement Learning
+- H2     2608.26956_rubricrm-generative-reward-modeling-via-dynamic-rubrics-for-imag.txt (79 KB) — RubricRM: Generative Reward Modeling via Dynamic Rubrics for Image Generation and Editing
+- H2     2608.27487_grounded-checklist-partial-credit-for-agent-skill-trajectories.txt (58 KB) — Grounded Checklist Partial Credit for Agent Skill Trajectories
+- H2     2608.27505_a-survey-on-rubric-guided-reinforcement-learning-for-language-mo.txt (98 KB) — A Survey on Rubric-Guided Reinforcement Learning for Language Models
+- H2     2608.27906_rubric-to-code-credit-assignment-for-reinforcement-learning.txt (33 KB) — Rubric-to-Code Credit Assignment for Reinforcement Learning
+- H2     2608.29856_genrubric-self-evolving-rubric-generation-for-scalable-llm-evalu.txt (58 KB) — GenRubric: Self-Evolving Rubric Generation for Scalable LLM Evaluation
+- H2     2608.29990_beyond-fluency-a-rubric-based-benchmark-for-evaluating-saudi-dia.txt (46 KB) — Beyond Fluency: A Rubric-Based Benchmark for Evaluating Saudi Dialect and Cultural Competence in Large Language Models
+- H2     2608.30005_small-language-models-as-judges-for-rubric-based-reinforcement-l.txt (102 KB) — Small Language Models as Judges for Rubric-Based Reinforcement Learning
+- H2     2608.31076_learning-to-evaluate-before-improving-automatic-rubric-induction.txt (86 KB) — Learning to Evaluate Before Improving: Automatic Rubric Induction for Automatic Research Agents
+- H2     2608.31119_papergym-rubric-centered-evolution-for-research-plan-generation.txt (98 KB) — PaperGym: Rubric-Centered Evolution for Research-Plan Generation
+- H2     2609.00892_care-contrastive-anchor-based-rubric-evolution-for-large-languag.txt (82 KB) — CARE: Contrastive Anchor-based Rubric Evolution for Large Language Model Post-Training
+- H2     2609.01058_arise-rl-agentic-rubric-grounded-iterative-self-evolution-with-r.txt (117 KB) — ARISE-RL: Agentic Rubric-Grounded Iterative Self-Evolution with Reinforcement Learning
+- H2     2609.02942_judging-llm-as-a-judge-concerning-rubric-artifacts-in-llm-based-.txt (40 KB) — Judging LLM-as-a-Judge: Concerning Rubric Artifacts in LLM-based Automated Text Generation Evaluation
+- H2     2609.04094_draco-fine-grained-credit-assignment-with-dynamic-rubrics-for-lo.txt (137 KB) — DRACO: Fine-Grained Credit Assignment with Dynamic Rubrics for Long-Horizon Agent Training
+- H2     2609.05682_a-rubric-guided-large-language-model-solution-for-opioid-use-dis.txt (27 KB) — A Rubric-Guided Large Language Model Solution for Opioid Use Disorder Computable Phenotyping
+- H2     2609.09076_actreview-rebuttal-guided-training-data-and-rubric-rewards-for-a.txt (182 KB) — ActReview: Rebuttal-Guided Training Data and Rubric Rewards for Actionable Peer Review Generation
+- H2     2609.09180_oasis-a-rubric-based-multimodal-assessment-platform-using-large-.txt (73 KB) — OASIS: A Rubric-Based Multimodal Assessment Platform Using Large Language Models
+- H2     2609.09417_vision-language-models-know-more-about-agriculture-than-they-sho.txt (43 KB) — Vision-language models know more about agriculture than they show and rubric-grounded verifications close the gap
+- H2     2609.09681_beyond-accuracy-aria-rubrics-for-evaluating-audio-reasoning-in-l.txt (86 KB) — Beyond Accuracy: ARIA-Rubrics for Evaluating Audio Reasoning in Large Audio Language Models
+- H2     2609.11131_rubric-aligned-disentangled-evaluation-of-human-simultaneous-int.txt (30 KB) — Rubric-Aligned Disentangled Evaluation of Human Simultaneous Interpreting
+- F      2609.12459_evors-on-policy-self-evolution-of-reward-systems-for-open-ended-.txt (148 KB) — EvoRS: On-Policy Self-Evolution of Reward Systems for Open-Ended Reinforcement Learning
+- H2     2609.12718_when-rubrics-fail-hallucinations-reveal-blind-spots-in-medical-a.txt (204 KB) — When Rubrics Fail: Hallucinations Reveal Blind Spots in Medical AI Evaluation
+- H2     2609.15396_skilllift-learning-dense-rubrics-from-sparse-oracles-for-efficie.txt (60 KB) — SkillLift: Learning Dense Rubrics from Sparse Oracles for Efficient Skill Evolution
+- H2     2609.16816_impossiblerubrics-stress-testing-generated-rubrics-as-reward-sig.txt (75 KB) — ImpossibleRubrics: Stress-Testing Generated Rubrics as Reward Signals
+- H2     2609.18249_re2a-situated-conversational-recommendation-via-rubric-based-pre.txt (107 KB) — Re2A: Situated Conversational Recommendation via Rubric-based Preference Reasoning and Alignment
+- H2     2609.22947_rewardverse-rubric-guided-policy-optimization-for-video-reward-m.txt (82 KB) — RewardVerse: Rubric-Guided Policy Optimization for Video Reward Modeling
+- H2     2609.23457_rlvr-2-reinforcement-learning-with-verifiable-rubric-based-ranki.txt (66 KB) — RLVR$^{2}$: Reinforcement Learning with Verifiable Rubric-based Ranking
+- H2     2609.24174_credo-variance-guided-rubric-evolution-for-replay-corrected-cred.txt (38 KB) — CREDO: Variance-Guided Rubric Evolution for Replay-Corrected Credit Assignment
+- H2     2609.24480_fathom-vaidya-advancing-medical-reasoning-with-rubric-based-rewa.txt (55 KB) — Fathom-Vaidya: Advancing Medical Reasoning with Rubric-Based Rewards
+- H2     2609.25270_ruler-instance-aware-rubric-rewards-for-svg-generation.txt (85 KB) — RULER: Instance-aware Rubric Rewards for SVG Generation
+- H2     2609.26758_type-safe-is-not-error-free-a-constrained-decision-head-follows-.txt (31 KB) — Type-Safe Is Not Error-Free: A Constrained Decision Head Follows the Option Name, Not the Rubric Bound to It
+- H2     2609.27110_feed-the-panel-dimensions-not-verdicts-rubric-decomposed-fusion-.txt (69 KB) — Feed the Panel Dimensions, Not Verdicts: Rubric-Decomposed Fusion of Vision-Language Aesthetic Judges
+- H2     2609.29769_jev-vs-llms-as-rubric-judges-cheaper-faster-and-wrong-in-the-sam.txt (192 KB) — JEV vs. LLMs as Rubric Judges: Cheaper, Faster, and Wrong in the Same Places
+
+## web/ — blogs, docs, industry write-ups, non-arXiv PDFs
+
+- agentnotebook-llm-as-a-judge.txt (17 KB) — https://www.agentnotebook.dev/tutorials/llm-as-a-judge
+- anthropic-demystifying-evals.txt (43 KB) — https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents
+- autorubric-site.txt (4 KB) — https://autorubric.org/
+- awesome-llm-evaluation.txt (108 KB) — https://alopatenko.github.io/LLMEvaluation/
+- aws-nova-rubric-judge-part1.txt (8 KB) — https://aws.amazon.com/blogs/machine-learning/evaluate-generative-ai-models-with-an-amazon-nova-rubr
+- aws-nova-rubric-judge-part2.txt (53 KB) — https://aws.amazon.com/blogs/machine-learning/evaluate-generative-ai-models-with-an-amazon-nova-rubr
+- blog-deep-dive-rubrics-daod.txt (25 KB) — https://daod.github.io/blog/rubrics/
+- checkeval-emnlp.txt (100 KB) — https://aclanthology.org/2025.emnlp-main.796.pdf
+- encord-rubric-evaluation.txt (9 KB) — https://encord.com/rubric-evaluation-generative-ai-assessment/
+- gcloud-adaptive-rubrics-docs.txt (58 KB) — https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/evaluation-overview
+- healthbench-paper-openai.txt (118 KB) — https://cdn.openai.com/pdf/bd7a39d5-9e9f-47b3-903c-8b847ca650c7/healthbench_paper.pdf
+- hebbia-hybrid-rubric-agents.txt (9 KB) — https://www.hebbia.com/blog/evaluating-ai-agents-a-hybrid-deterministic-and-rubric-based-framework
+- mentalhealthbench-paper.txt (96 KB) — https://cdn.openai.com/ctf-cdn/MentalHealthBench_A_Comprehensive_Benchmark_of_AI_Capabilities_in_Rea
+- nxcode-mentalhealthbench.txt (13 KB) — https://www.nxcode.io/resources/news/mentalhealthbench-expert-rubrics-ai-support-2026
+- openai-healthbench-blog.txt (35 KB) — https://web.archive.org/web/20260920174937/https://openai.com/index/healthbench/
+- openai-paperbench-blog.txt (3 KB) — https://web.archive.org/web/20260822025741/https://openai.com/index/paperbench/
+- rubricbench-acl.txt (79 KB) — https://aclanthology.org/2026.acl-long.1439.pdf
+- scale-rubric-reward-modeling-labs.txt (2 KB) — https://labs.scale.com/papers/rubric_reward_modeling
+- scale-rubric-reward-modeling.txt (2 KB) — https://scale.com/research/rubric_reward_modeling
+- scale-rubrics-as-rewards.txt (1 KB) — https://labs.scale.com/papers/rubrics_as_rewards
+- survey-from-holistic-to-structured.txt (206 KB) — https://arxiv.org/pdf/2606.08625
+
+## _meta/ — working files
+
+- add_more.py — 
+- add_two.py — 
+- arxiv_hits.json — Raw arXiv sweep, 12 queries, 307 unique hits (id, title, abstract, dates).
+- curate.py — 
+- download_ids.txt — The curated download list (202 ids).
+- download_log.tsv — Download log (status per paper).
+- download_provenance.json — Per-paper provenance tags.
+- fetch_arxiv.py — arXiv sweep script.
+- fetch_papers.py — Paper downloader (sharded).
+- fix_web.py — 
+- index_gen.py — 
+- paper_meta.json — Metadata (title/date/abstract) for every downloaded paper.
+- survey_AI9_list.json — Parsed AI9Stars list (id, title, section).
+- survey_AI9_readme.md — AI9Stars survey README: "From Holistic Evaluation to Structured Criteria" — curated paper list (162 entries, 16 sections). Full survey text in web/.
+- survey_RUC_list.json — Parsed RUC list (id, title, section).
+- survey_RUC_readme.md — RUC-NLPIR survey README: "The Rules of the Game: A Survey of Rubrics for LLMs" — curated paper list (87 entries, 25 sections). Full survey text is access-gated (OpenReview); paper list captured here.
+- tick_add.py — 
+- web_fetch.py — 
+- web_fetch2.py — 
+- web_log.tsv — Web fetch log.
+
+## Related corpora on this machine
+
+- /home/tk/rubric/research/ — education-rubric theory (UCD, Berkeley, Oppida) + Auto-Rubric (arXiv:2510.17314) source texts.
+- /home/tk/mixdown/generator/research/ — same four methodology sources + SYNTHESIS.md, packaged with the mixdown skill.
+
+## Using the corpus
+
+- Full-text search: `grep -rl "binary checklist" ~/rubrik/research/papers/ | head`
+- Survey-organized navigation: see _meta/survey_AI9_readme.md (16 thematic sections) and _meta/survey_RUC_readme.md.
+- Every file starts with a SOURCE: line where one exists.

@@ -1,0 +1,1854 @@
+IEEE TRANSACTIONS ON KNOWLEDGE AND DATA ENGINEERING
+1
+Inducing Reward-Free Judging Rubrics that Reduce
+Over-Crediting in Agent Evaluation
+Darragh Quinn, David Dylan, Roisin Healy, Fionn Carroll, Maeve Donnelly, and Cormac Sheehan
+Abstract—Evaluating language-model agents at scale increas-
+ingly relies on a second language model as an automatic judge,
+because the gold signal, an executable environment reward, is
+expensive, slow, or unavailable at deployment time. Such a judge
+is a reward-free proxy whose value depends on whether it can
+be trusted, yet existing judges either hand-write the scoring
+rubric, as in G-EVAL, or fine-tune the judge’s weights, and both
+tend to credit fluent but unsuccessful trajectories as successes.
+We instead induce the text of an agent-judging rubric from
+a small set of ground-truth-labeled trajectories, grounding it
+in true outcomes. We present RUBRICFORGE, which evolves a
+judge rubric by reflective evolution against labeled trajectories
+to maximize agreement with the environment reward, freezes
+it, and applies it to held-out trajectories in one model call
+with no environment access. The optimized artifact is human-
+readable text, so every verdict is attributable to named criteria.
+Using one frozen 7B model as both agent and judge, on τ-
+bench (173 labeled trajectories drawn from 220 rollouts) and
+WEBSHOP (160), the principal gain is faithfulness rather than
+raw agreement. The edge over a generic G-EVAL judge is not
+statistically significant (McNemar p = 0.248), and absolute-score
+calibration marginally favors the generic judge (|err| difference
+−0.048, p = 2×10−4). Yet RUBRICFORGE over-credits failed
+trajectories roughly half as often (0.115 vs. 0.173 false-pass rate
+on τ-bench, with three over-credit catches and zero reversals) and
+ranks graded WEBSHOP outcomes more faithfully (Spearman
+0.410 vs. 0.370). For a reward-free evaluator the false-pass rate,
+not aggregate agreement, is the deployment-relevant quantity,
+since a false pass ships a broken agent whereas a false fail merely
+costs a retry.
+Index Terms—Automatic evaluation, evaluation metrics, in-
+telligent agents, interpretability, large language models, LLM-
+as-a-judge, prompt optimization, reward modeling, trustworthy
+machine learning.
+I. INTRODUCTION
+L
+ANGUAGE-model agents—systems that interleave rea-
+soning with tool calls to act in an external environment—
+are now evaluated, debugged, and ranked at a scale that no
+longer admits human grading of every trajectory [1], [2], [3],
+[4]. The cleanest evaluation signal is an environment reward:
+a programmatic oracle that inspects the world state after an
+episode and returns success or a graded score—a database
+hash in a customer-service simulator, an attribute match in a
+shopping environment, a passing test suite for a code agent [5],
+[6], [7]. Such oracles are the ground truth this paper is built on.
+But they are also the very thing one rarely has when it is most
+needed. During development one wants to score thousands
+of candidate rollouts cheaply; in deployment the environment
+D. Dylan, D. Quinn and M. Donnelly are with Trinity College Dublin;
+R. Healy and C. Sheehan are with University College Dublin; F. Carroll is
+with Dublin City University, Dublin, Ireland.
+is the production system itself, where a destructive “ground-
+truth” probe (issuing the refund, placing the order, mutating
+the record) is exactly what must not be run merely to grade the
+agent. The field has therefore turned to the LLM-as-a-judge:
+a second language model that reads a trajectory and predicts
+whether the agent succeeded [8], [9], [10]. The judge is a
+reward-free proxy—a learned stand-in for an oracle it never
+queries.
+A proxy is only as useful as it is trustworthy, and judges
+are known to fail in characteristic ways: they prefer verbose,
+fluent, confident answers [11], they favor their own genera-
+tions [12], and they reward surface form over substance. For
+an agent judge these biases concentrate into one particularly
+costly mistake. A trajectory can read beautifully—the agent
+authenticates the user, narrates a plan, and signs off with
+a polished confirmation—while the underlying action failed:
+the booking errored out, the record was never committed,
+the purchased item does not match the request. A judge
+that rewards the narration over-credits the failure. We argue
+that this single error type, not aggregate agreement, is what
+determines whether a reward-free evaluator is safe to deploy,
+because the two ways a binary judge can be wrong are not
+symmetric. A false pass—scoring a truly-failed trajectory as
+success—silently certifies and ships a broken agent: it inflates
+reported success rates, masks regressions, and selects bad
+policies during optimization. A false fail—scoring a truly-
+successful trajectory as failure—merely costs a retry or a
+discarded sample. The risk is asymmetric, so the metric should
+be too.
+This paper studies whether the text of an agent-judging
+rubric should be written or induced. The dominant practice
+writes the rubric by hand—G-EVAL prompts a strong model
+with human-authored criteria [9]—or fine-tunes the judge’s
+weights [13], [14], [15]. We take a third path. We keep the
+judge model frozen and instead optimize the rubric string by
+reflective evolution against a small set of ground-truth-labeled
+trajectories, using each trajectory’s true environment outcome
+as the supervision signal. The induced rubric is then frozen and
+applied to a held-out, by-task-disjoint split with a single model
+call and no environment access. We call this RUBRICFORGE.
+Because the artifact under optimization is human-readable text,
+the resulting metric is interpretable by construction: every
+verdict is attributable to named criteria the practitioner can
+inspect, edit, and audit. And because induction grounds the
+rubric in true outcomes rather than in the judge’s untethered
+intuitions, we hypothesize that it is more resistant to over-
+crediting fluent failures.
+Our central result separates two questions that the literature
+arXiv:2608.13564v1  [cs.AI]  25 Jun 2026
+
+IEEE TRANSACTIONS ON KNOWLEDGE AND DATA ENGINEERING
+2
+tau-bench
+WebShop
+0.0
+0.1
+0.2
+0.3
+0.4
+0.5
+0.6
+Over-credit rate
+(false-pass on GT-fail trajectories)
+9/52
+23/47
+6/52
+22/47
+-6pp
+-2pp
+Harder to fool: RubricForge over-credits less
+G-Eval (generic judge)
+RubricForge (induced)
+Agreement is a tie; faithfulness is the win
+tau agreement (Acc): directional, ns
+   RubricForge .774  vs  G-Eval  (McNemar ns)
+Over-credit (caught fluent-but-wrong):
+   tau: G-Eval 9 vs RubricForge 6  (3 fewer)
+   3 caught: airline RSEA#2, RSEA#38, ReAct#45
+WebShop ranking ( vs reward):
+   RubricForge 0.410  >  G-Eval 0.370
+Interpretable: every verdict cites a
+   named, induced criterion (see case study)
+RubricForge: an induced LLM-agent metric that is harder to fool than to agree with
+Fig. 1. RUBRICFORGE at a glance. An evaluation rubric is induced from ground-truth-labeled agent trajectories by reflective evolution, then frozen and applied
+to held-out trajectories with one model call and no environment access. Left: against a generic G-EVAL judge, the binary-agreement edge is directional and
+not statistically significant (McNemar p = 0.248). Right: where it matters, the induced rubric over-credits fluent-but-failed trajectories about half as often
+(0.115 vs. 0.173 false-pass rate on τ-BENCH), the deployment-relevant error for a reward-free evaluator. RUBRICFORGE is thus harder to fool than to agree.
+usually conflates: whether the judge agrees with the oracle in
+aggregate, and whether it fails in the dangerous direction. On
+a hard binary success label the frozen 7B judge is near its
+agreement ceiling, and RUBRICFORGE does not significantly
+out-agree a generic G-EVAL judge; on graded WEBSHOP the
+generic judge is in fact marginally better calibrated in absolute
+score. We report both outcomes without qualification. On the
+false-pass rate, however, RUBRICFORGE over-credits fluent
+failures roughly half as often, and the entire margin between
+the two judges on τ-BENCH reduces to three trajectories, all
+of which are over-credit catches in RUBRICFORGE’s favor
+with zero reversals. Aggregate agreement is therefore the
+wrong headline for a reward-free evaluator: induction leaves
+it essentially unchanged while sharply reducing the error that
+determines whether the proxy is safe to deploy.
+This result speaks to a broader question about optimizing
+in the space of prompts. When the objective being optimized
+is decoupled from real outcomes, an optimized prompt can
+drift or collapse; grounding the same optimization in checkable
+signal is what keeps it useful. RUBRICFORGE grounds rubric
+induction in labeled trajectory outcomes, which is precisely
+what lets an induced proxy resist drifting away from the true
+reward, and we develop this connection to Goodhart’s law in
+Section II and Section VIII.
+Contributions. The main contributions of this paper are
+summarized as follows.
+• RUBRICFORGE:
+automatic
+metric
+induction
+for
+agents. We introduce a method that evolves a judge rubric
+against ground-truth-labeled trajectories with a frozen
+backbone, then freezes the rubric and scores held-out
+trajectories with one model call and no environment ac-
+cess (Section IV). Induction reliably improves validation
+agreement (0.654 →0.769 on τ-BENCH, 0.667 →0.750
+on WEBSHOP) and produces concrete, human-readable,
+trajectory-grounded criteria.
+• Faithfulness, not agreement, is where induction pays
+off. We show RUBRICFORGE over-credits failed trajecto-
+ries about half as often as a generic judge (0.173→0.115
+false-pass on τ-BENCH; three fluent failures caught, zero
+reversed), never scoring worse than G-EVAL on any
+item—while stating explicitly that the binary-agreement
+margin is directional and not significant (McNemar p =
+0.248).
+• Better ranking of graded outcomes. RUBRICFORGE
+ranks
+graded
+WEBSHOP
+outcomes
+more
+faithfully
+(Spearman 0.410 vs. 0.370), even though absolute cal-
+ibration marginally favors the generic judge (|err| dif-
+ference −0.048, p = 2 × 10−4). We separate ranking
+faithfulness from absolute calibration and report both.
+• A reward-free evaluation protocol and an over-
+crediting probe. We package an oracle-reward ceil-
+ing,
+a
+false-pass
+rate,
+a
+ranking-versus-calibration
+split, per-criterion leave-one-out attribution, and diffi-
+culty/fluency/length stratification into a reusable protocol
+(Section VII), and connect the false-pass rate to proxy-
+objective misalignment and Goodhart’s law.
+
+IEEE TRANSACTIONS ON KNOWLEDGE AND DATA ENGINEERING
+3
+Roadmap. Section II surveys LLM-as-a-judge, reward mod-
+eling, agent benchmarks, prompt optimization, and proxy
+misalignment. Section III formalizes reward-free trajectory
+evaluation. Section IV presents RUBRICFORGE with an algo-
+rithm and an architecture diagram. Section V details datasets,
+baselines, and protocol; Section VI reports the main table; Sec-
+tion VII is the faithfulness diagnosis. Section VIII discusses
+implications and limitations, and Section IX concludes.
+II. RELATED WORK
+We organize the literature into five themes: (a) LLM-
+as-a-judge and automatic evaluation, where the false-pass
+failure our probe measures is named; (b) reward modeling,
+RLHF/RLAIF, and learned evaluators; (c) agent benchmarks
+and evaluation; (d) prompt optimization and evolution; and (e)
+proxy/metric misalignment and Goodhart’s law. Throughout,
+we mark the differentiator of RUBRICFORGE: prior judges
+either hand-write the rubric or fine-tune the judge’s weights,
+whereas RUBRICFORGE induces the rubric text by evolution
+while keeping the judge model frozen.
+A. LLM-as-a-Judge and Automatic Evaluation
+Using a strong language model to grade the outputs of
+another has become the default scalable alternative to human
+evaluation. G-EVAL prompts a capable model with a hand-
+written rubric and a chain-of-thought form-filling protocol to
+score natural-language generation [9]; MT-Bench and Chat-
+bot Arena established LLM and human pairwise judging
+as a benchmark substrate for chat models [8]. A comple-
+mentary line trains dedicated open evaluators: Prometheus
+and Prometheus 2 fine-tune models to apply fine-grained,
+user-supplied score rubrics and to approximate GPT-4-level
+judgments [13], [14]; JudgeLM, PandaLM, and Auto-J fine-
+tune scalable judges for instruction-following and pairwise
+comparison [15], [16], [17]; FLASK decomposes evaluation
+into skill sets [18]; and aggregation schemes such as branch-
+solve-merge and panels of diverse juror models reduce single-
+judge variance [19], [20]. The same machinery is increasingly
+turned on agents rather than single responses—PersonaGym
+scores persona-conditioned agents and CharacterEval grades
+multi-turn role-play behavior [21], [22]— which is the regime
+RUBRICFORGE targets. Surveys catalog the rapidly growing
+space [10], [23], [24].
+Crucially for us, the same line documents that judges are
+biased estimators that fail in a specific, dangerous direction.
+LLM evaluators are not fair: they are swayed by answer posi-
+tion, verbosity, and superficial fluency [11]; they recognize and
+favor their own generations [12]. These biases are exactly what
+produce a false pass—scoring a fluent-but-failed trajectory as
+a success—which is the error our over-crediting probe isolates
+and measures. Viewed through this lens, an induced agent
+rubric is a learned proxy for the true environment reward,
+and the false-pass rate is the operational measurement of the
+gap between that proxy and the reward [25]. RUBRICFORGE
+differs from all of the above in what is optimized. G-EVAL
+fixes a human-written rubric; Prometheus and JudgeLM move
+the judge’s weights. RUBRICFORGE leaves the judge model
+frozen and optimizes the rubric string against ground-truth
+labels—cheaper than fine-tuning, more faithful than hand-
+writing, and interpretable by construction because the artifact
+is text.
+B. Reward Modeling, RLHF, and Learned Evaluators
+Learned evaluators have a long lineage in preference-based
+alignment. Reward models trained on human comparisons
+drive RLHF for summarization and instruction following [26],
+[27]; RLAIF replaces or augments the human signal with
+AI feedback and constitutional self-critique [28], [29]; and
+direct preference optimization recasts the language model
+itself as an implicit reward model [30]. “Self-rewarding”
+and “meta-rewarding” schemes let a model generate its own
+training rewards or judge its own judgments [31], [32], and
+self-feedback loops such as Self-Refine and tool-interactive
+critique iteratively improve an output against the model’s own
+criticism [33], [34]. The reliability of these learned rewards
+is itself now benchmarked, e.g. RewardBench measures how
+well reward models track held-out preferences [35]. RUBRIC-
+FORGE shares the goal of a learned evaluator but targets a dif-
+ferent object and supervision. Reward models score responses
+from scalar preference data and are typically consumed by
+an optimizer; RUBRICFORGE scores entire agent trajectories
+against programmatic outcome labels and is consumed as a
+frozen, reward-free measurement instrument whose verdicts
+are human-auditable rather than a black-box scalar.
+C. Agent Benchmarks and Evaluation
+The agents we judge come from interactive benchmarks
+with executable rewards. τ-bench scores tool-agent-user di-
+alogues in retail and airline customer-service domains by
+hashing the final database state against a gold state, yielding
+a strict binary reward [5]. WEBSHOP provides a graded
+reward measuring how well a purchased product matches
+a natural -language instruction’s attributes and price [6].
+Broader suites—AgentBench across eight environments [36],
+WebArena for realistic web tasks [37], GAIA for general as-
+sistants [38], and SWE-bench for repository-level coding [7]—
+all rely on programmatic success checks. The trajectories
+themselves are produced by agent policies such as ReAct [1],
+reflective and tree-structured variants [2], [39], experiential
+and memory-augmented agents [40], [41], [42], generative
+agents [43], reasoning bootstrappers [44], and self-evolving
+or recursively-composed agents [3], [4], [45]. Many of these
+agents are moreover retrieval-augmented, grounding their
+actions in fetched evidence rather than parametric memory
+alone [46], [47], [48], [49], which only widens the space of
+fluent-but-unfaithful traces a reward-free judge must screen.
+These benchmarks supply the ground-truth labels RUBRIC-
+FORGE induces against; RUBRICFORGE is orthogonal to them,
+learning a reward-free proxy that predicts their oracle from the
+trajectory alone, so it can grade rollouts when re-running the
+oracle is too costly or unsafe.
+D. Prompt Optimization and Evolution
+RUBRICFORGE induces its rubric with reflective prompt
+evolution rather than gradient descent. Automatic prompt
+
+IEEE TRANSACTIONS ON KNOWLEDGE AND DATA ENGINEERING
+4
+search spans Monte-Carlo instruction generation (APE) [50],
+optimization-by-prompting where an LLM proposes improved
+prompts from a trajectory of past attempts (OPRO) [51],
+evolutionary prompt search (PromptBreeder) [52], and the
+DSPy line that compiles and optimizes language-model
+pipelines [53], [54]. We specifically build on GEPA, which
+uses natural-language reflection over execution traces to mu-
+tate prompts and has been shown to rival reinforcement
+learning at far lower sample cost [55]. RUBRICFORGE applies
+this machinery to a target it was not previously used for:
+the single mutated component is the judge’s own rubric, the
+“rollout” is a judging pass rather than an environment rollout,
+and the fitness is agreement with the ground-truth label. The
+optimizer is reused unchanged; the contribution is the reward-
+free induction objective, not a new search algorithm.
+Reflective prompt evolution sits within a broader fam-
+ily of self-improvement without weight updates. Models can
+bootstrap from their own high-confidence generations [56],
+marginalize over sampled reasoning paths [57], and revise
+prior attempts—though the limits of unaided self-correction
+are now well documented: it helps with external feedback but
+can fail or even hurt when the model grades itself [58], [59],
+which is precisely why RUBRICFORGE grounds its reflection
+in external ground-truth labels rather than the model’s own
+confidence. The induction stage is also a form of test-time
+adaptation: it spends extra compute to fit an instrument be-
+fore deployment, echoing test-time scaling [60], [61] and the
+classical meta-learning and test-time-adaptation program [62],
+[63], [64], [65], [66], [67] of learning-to-adapt from limited
+supervision—here adapting a rubric, not weights.
+E. Proxy/Metric Misalignment and Goodhart’s Law
+That an optimized proxy drifts from the true objective
+is Goodhart’s law: once a measure becomes a target it
+ceases to be a good measure [68]. In machine learning this
+manifests as reward over-optimization and reward hacking—
+policies that exploit an imperfect reward to score highly
+while violating the intent [69], [70], [71], with characterized
+scaling laws for how proxy reward and true reward diverge
+under optimization pressure [72]. A reward-free judge is
+itself a proxy at risk of this drift: an ungrounded judge that
+learns to reward fluency is a Goodharted metric. Our over-
+crediting probe is a direct, operational measurement of this
+drift for evaluation metrics—the false-pass rate is how far
+the proxy has slipped toward rewarding form over outcome.
+The enabling contrast is grounding. ToolTree grounds an
+agent’s planning in per-instance, programmatically checkable
+feedback [73]; analogously, RUBRICFORGE grounds rubric
+induction in per-trajectory ground-truth labels, which is ex-
+actly why the induced metric resists drifting toward fluency
+where an ungrounded generic judge silently does. Grounding
+a small-sample objective in real outcomes rather than an
+internal preference is the same move that few-shot preference
+alignment makes [74]. This grounded stance contrasts with
+ungrounded prompt-space optimization, in which an aggregate
+objective decoupled from real outcomes can drift or collapse;
+here a grounded objective instead confers faithfulness.
+TABLE I
+NOTATION USED THROUGHOUT THE PAPER.
+Symbol
+Meaning
+τ
+An agent trajectory (actions, observations, final
+answer)
+x(τ)
+Judge-readable text rendering of τ
+r⋆(τ)
+Environment
+(ground-truth)
+reward:
+binary
+or
+graded
+y(τ)
+Binary success label, y = 1[r⋆> 0]
+D
+Pool of labeled trajectories {(τi, r⋆
+i )}
+Dtr, Dva, Dte
+Train / val / test splits (by-task disjoint)
+gθ
+Frozen judge backbone with parameters θ
+ρ
+Rubric string (the judge’s system prompt)
+Mρ
+Induced metric: Mρ(τ)=(ˆp, ˆs, ˆz)
+ˆp ∈{0, 1}
+Predicted pass verdict
+ˆs ∈[0, 1]
+Predicted graded score
+ˆz
+Free-text rationale (one sentence)
+C = {c1, . . . , cK}
+Induced criteria parsed from ρ
+A(ρ; D)
+Agreement of Mρ with labels on D
+FP(ρ)
+False-pass rate on truly-failed trajectories
+III. PROBLEM FORMULATION
+We formalize reward-free trajectory evaluation and state the
+induction objective. Table I summarizes the notation.
+Setup. An agent acting in an environment produces a tra-
+jectory τ—a sequence of actions (tool calls and user-facing
+messages) interleaved with observations (tool results and user
+replies), terminating in a final committed answer. After the
+episode an oracle returns the environment reward r⋆(τ), either
+binary (e.g. a database-state hash in τ-bench [5]) or graded in
+[0, 1] (e.g. the attribute -match score in WEBSHOP [6]). We
+define the binary success label y(τ) = 1[r⋆(τ) > 0]. The
+oracle is the ground truth; the defining constraint of reward-
+free evaluation is that at scoring time the evaluator may not
+query it, because doing so is expensive, slow, or, in a live
+system, destructive.
+The induced metric. A reward-free evaluator is a function
+that maps the trajectory text x(τ) to a prediction without
+environment access. We realize it as a frozen judge backbone
+gθ conditioned on a rubric string ρ:
+Mρ(τ) = gθ
+ ρ, x(τ)
+
+= (ˆp, ˆs, ˆz),
+(1)
+a single deterministic call (temperature 0) returning a pass
+verdict ˆp ∈{0, 1}, a graded score ˆs ∈[0, 1], and a one-
+sentence rationale ˆz. The text rendering x(τ) exposes only
+what an observer of the interaction would see—actions, tool
+results, user replies, counters, and the final answer—and never
+the oracle reward or gold world-state, so no label leaks into
+the judge’s input.
+Objective. Let agreement on a labeled set be
+A(ρ; D) =
+1
+|D|
+X
+τ∈D
+1
+
+ˆpρ(τ) = y(τ)
+
+.
+(2)
+Rubric induction seeks the rubric maximizing agreement on
+the labeled training pool, with selection on a held-out valida-
+tion pool to avoid overfitting the exact training trajectories:
+ρ⋆= arg max
+ρ ∈R A
+ ρ; Dtr
+
+,
+selected by A
+ ρ; Dva
+
+,
+(3)
+
+IEEE TRANSACTIONS ON KNOWLEDGE AND DATA ENGINEERING
+5
+over the space R of candidate rubric strings reachable by the
+evolution operator. The judge backbone θ is frozen: optimiza-
+tion moves only the text ρ, not the weights. The frozen ρ⋆is
+then applied once per held-out trajectory in Dte.
+What we actually optimize for. Agreement (Equation (2))
+is the training signal, but it is not the deployment-relevant
+quantity. We separate two error directions. On a truly-failed
+trajectory (y = 0), a false pass (ˆp = 1) silently certifies a
+broken agent; on a truly-successful trajectory (y = 1), a false
+fail merely costs a retry. We therefore single out the false-pass
+rate,
+FP(ρ) =
+{τ : y(τ) = 0 ∧ˆpρ(τ) = 1}
+
+{τ : y(τ) = 0}
+
+,
+(4)
+as the primary faithfulness criterion, and treat raw agreement,
+κ, AUC, ranking (Spearman), and absolute calibration as
+complementary diagnostics. The central empirical question is
+then sharp: does grounding the rubric in labels (Equation (3))
+reduce FP (Equation (4))—make the proxy harder to fool—
+even where it does not move raw agreement?
+IV. METHOD: RUBRICFORGE
+RUBRICFORGE has three stages: induce a rubric by reflec-
+tive evolution against labeled trajectories, freeze it, and apply
+it to held-out trajectories as a one-call reward-free metric.
+Figure 2 diagrams the pipeline and Algorithm 1 states it.
+A. Stage 1: Rubric Induction
+The optimizer is GEPA’s reflective prompt evolution [55],
+reused unchanged; RUBRICFORGE’s novelty is in the com-
+ponent, the rollout, and the fitness it is pointed at. The
+single evolved component is the rubric string ρ (the judge’s
+system prompt). The “rollout” for a candidate rubric is not an
+environment rollout but a judging pass: the frozen backbone
+scores each training trajectory with ρ, and the per-trajectory
+fitness is binary agreement with the gold label,
+s(τ; ρ) = 1
+
+ˆpρ(τ) = y(τ)
+
+,
+(5)
+so the optimizer’s objective is exactly agreement (Equa-
+tion (2)).
+The reflection step is where grounding enters. After a
+minibatch is scored, the mis-scored trajectories—those where
+the judge’s verdict disagreed with the true label—are collected,
+and the reflection meta-prompt presents the current rubric
+together with these failures and their true labels, asking for a
+revised rubric that would label them correctly and generalize.
+Two design choices keep the induction honest and leakage-
+free. First, the rubric author (the reflecting model) is told the
+true label only for the training trajectories it is revising, and is
+explicitly instructed to describe observable trajectory evidence
+(which signals indicate the user’s needs were met versus the
+agent guessing) rather than to mention the reward—so the
+evolved rubric encodes symptoms of success, not a memorized
+answer key, and the deployed judge never sees a label. Second,
+the seed of the search is not an empty or strawman rubric but
+the same competent generic G-Eval-style rubric used by our
+G-EVAL baseline; any rubric the search accepts must therefore
+Algorithm 1 RUBRICFORGE: reward-free metric induction
+Require: labeled pools Dtr, Dva; frozen judge gθ; seed rubric
+ρ0; budget T; minibatch b
+1: // Stage 1: induce
+2: pool ←{ρ0}; evaluate A(ρ0; Dva)
+3: for t = 1 to T do
+4:
+sample parent ρ from pool; draw minibatch B ⊂Dtr,
+|B| = b
+5:
+for each τ ∈B: (ˆp, ˆs, ˆz) ←gθ(ρ, x(τ)); s(τ) ←1[ˆp =
+y(τ)]
+6:
+F ←{τ ∈B : ˆp̸ = y(τ)} {mis-scored cases}
+7:
+ρ′
+←
+REFLECT(ρ, F, true labels of F)
+{describe
+symptoms, not the label}
+8:
+if A(ρ′; Dva) ≥maxρ∈pool A(ρ; Dva) then
+9:
+pool ←pool ∪{ρ′}
+10:
+end if
+11: end for
+12: // Stage 2: freeze
+13: ρ⋆←arg maxρ∈pool A(ρ; Dva)
+14: // Stage 3: apply (reward-free, no env access)
+15: return Mρ⋆: τ 7→gθ(ρ⋆, x(τ))
+beat a real judge, not a degenerate one, so reported gains are
+not an artifact of a weak starting point. Candidates are pooled
+and the rubric maximizing validation agreement (Equation (3))
+is retained.
+B. Stage 2: Freeze
+The selected rubric ρ⋆is frozen verbatim. If the search
+never beats its seed, RUBRICFORGE explicitly records that the
+effective rubric is the generic default; in our runs the search
+did improve over the seed on both benchmarks (Section VI),
+accepting evolved rubrics into pools of size 6 (τ-bench) and 4
+(WEBSHOP). Freezing makes the metric a fixed, reproducible
+instrument: the same trajectory always receives the same
+verdict.
+C. Stage 3: Reward-Free Application
+At test time the frozen ρ⋆is the judge’s system prompt and
+the rendered held-out trajectory x(τ) is the user message; a
+single deterministic call returns the verdict (Equation (1)). A
+fixed output contract, kept separate from the evolved rubric so
+the optimizer shapes criteria rather than formatting, requests
+a strict JSON object {pass, score, reason}. Parsing is robust—
+the first brace-delimited object is extracted and decoded—and
+conservative: any network or parse failure falls back to ˆp = 0,
+so a malformed judge call never spuriously passes a trajectory
+(it can only abstain toward failure, the safe direction for a
+reward-free evaluator). Because the rubric is text, its named
+criteria C can be applied individually to attribute each verdict
+to the criterion responsible, which we exploit in Section VII.
+V. EXPERIMENTAL SETUP
+Benchmarks and trajectories. We evaluate on two agent
+benchmarks with executable rewards. τ-BENCH [5] covers re-
+tail and airline customer service with a strict binary database-
+state-hash reward; we dump 220 labeled rollouts and admit
+
+IEEE TRANSACTIONS ON KNOWLEDGE AND DATA ENGINEERING
+6
+INDUCE (reflective evolution vs. ground truth)
+APPLY (reward-free, one call, no env)
+Labeled trajectories
+{(τi, r⋆
+i )} ∈Dtr
+Validation pool
+Dva
+Frozen judge gθ
+score with rubric ρt
+Reflect on
+mis-scored cases
+⇒propose ρt+1
+Rubric pool /
+select by
+A(·; Dva)
+Freeze
+ρ⋆
+Held-out τ
+∈Dte
+(no env access)
+One call:
+Mρ⋆(τ)
+Verdict
+(ˆp, ˆs, ˆz)
++ criteria C
+Faithfulness /
+over-credit probe
+FP, ranking, attribution
+ˆp vs y
+next round
+best
+Fig. 2. RUBRICFORGE architecture. Induce (top, blue): the frozen judge gθ scores training trajectories with the current rubric ρt; a reflection step reads the
+cases whose verdict disagreed with the ground-truth label and proposes an improved rubric ρt+1; candidates are pooled and selected by validation agreement
+(Equation (3)). Freeze: the best rubric ρ⋆is frozen. Apply (bottom, green): for each held-out trajectory Mρ⋆emits a verdict (ˆp, ˆs, ˆz) in a single call with
+no environment access, feeding the faithfulness / over-crediting probe. The judge backbone is never updated; only the rubric text is optimized.
+them whole tasks at a time (all of a task’s cells stay in one
+split, so no task leaks across the train/val/test boundary) into
+a class-stratified 85/26/62 split, which fills its budget with
+the 173 cells reported below; the remaining 47 surplus cells
+are held out. The 173 enter the experiment at a ∼15% positive
+rate. WEBSHOP [6] provides a graded attribute-match reward;
+we collect 160 trajectories, of which 116 carry graded scores.
+For each benchmark we dump trajectories from two agent
+policies—the standard ReAct loop [1] and a self-evolving
+RSEA policy—so the judge sees both terse and elaborated
+traces. Each trajectory is rendered to judge-readable text
+exposing only observable signals (actions, tool results and
+errors, user replies, step/error counters, and the final committed
+answer); the oracle reward and gold world-state are withheld
+from the renderer.
+Frozen backbone. A single frozen Qwen2.5-7B model serves
+as both the agent backbone and the judge, at temperature 0
+for deterministic, reproducible verdicts. Using one frozen 7B
+model for everything is a deliberate stress test: it removes any
+capability gap between agent and judge and isolates the effect
+of the rubric rather than a stronger grader.
+Splits.
+Trajectories
+are
+partitioned
+by
+task
+into
+train/validation/test at roughly 50/15/35, so no test task
+appears in induction. On τ-BENCH the 173 admitted cells
+yield 85 train (12 positive), 26 validation (4 positive),
+and 62 test trajectories (10 positive, ∼
+16%), summing
+to 85 + 26 + 62 = 173 at an overall ∼15% positive rate;
+WEBSHOP uses 80 train and 24 validation, with 56 graded test
+trajectories for the calibration analysis. Table II consolidates
+these per-split trajectory counts, positive rates, reward types,
+and induction budgets in one place; note that the test positive
+rate (∼16%) is held close to the pool rate (∼15%) by the
+by-task class-stratified split, so the agreement numbers below
+are not an artifact of a skewed test label.
+Baselines. We compare RUBRICFORGE against (i) Oracle, the
+environment reward itself (a ceiling, agreement 1.0 by con-
+TABLE II
+DATASET AND PROTOCOL STATISTICS. TRAJECTORIES ARE SPLIT by task
+(NO TASK CROSSES A SPLIT BOUNDARY); POSITIVE RATE IS Pr[r⋆> 0].
+“GRADED” COUNTS THE SUBSET CARRYING A CONTINUOUS r⋆∈[0, 1]
+USED FOR THE CALIBRATION ANALYSIS. BUDGET IS GEPA JUDGING
+CALLS DURING INDUCTION.
+τ-BENCH
+WEBSHOP
+Reward type
+binary (db-hash)
+graded [0, 1]
+Rollouts dumped
+220
+160
+Admitted into split
+173
+160
+Train (# / #pos)
+85 / 12
+80 / —
+Validation (# / #pos)
+26 / 4
+24 / —
+Test (# / #pos)
+62 / 10
+56 graded
+Test positive rate
+∼16%
+graded
+Overall positive rate
+∼15%
+—
+Agent policies
+ReAct / RSEA
+ReAct / RSEA
+Induction budget (calls)
+200 (208 used)
+150 (156 used)
+Accepted rubric pool
+6
+4
+Best val. agreement
+0.769 (20/26)
+0.750 (18/24)
+struction); (ii) G-EVAL [9], the generic hand-written judge—
+the same rubric that seeds induction, so the comparison
+isolates the value of grounding; (iii) FewShot, the generic
+rubric augmented with k = 4 in-context labeled trajectory
+examples (no rubric evolution); (iv) Heuristic, a non-LLM
+surface-feature rule; and (v) Majority, the train-majority class
+predicted for every item (degenerate but a standard sanity floor
+on an imbalanced label).
+Metrics. For binary agreement we report Accuracy with a
+bootstrap 95% confidence interval, F1 on the positive class,
+Cohen’s κ (which, unlike accuracy, penalizes the degenerate
+all-negative predictor), and ROC-AUC. For graded outcomes
+we report Spearman’s ρ and Kendall’s τ (ranking faithfulness)
+and mean absolute error |ˆs −r⋆| (absolute calibration). The
+faithfulness primary metric is the false-pass rate FP (Equa-
+tion (4)).
+
+IEEE TRANSACTIONS ON KNOWLEDGE AND DATA ENGINEERING
+7
+Significance. Every judge-vs-judge comparison carries a
+paired test: McNemar’s exact test on per-item agreement for
+binary verdicts, and a paired bootstrap on absolute error for
+graded scores. We mark significance as *** p < 0.001,
+** p < 0.01, * p < 0.05, and ns otherwise, and we label
+directional-but-not-significant gaps ns explicitly rather than
+implying they are wins. Confidence intervals are 104-resample
+nonparametric bootstrap.
+VI. RESULTS
+Table III reports the main τ-BENCH test results. We read
+it through finding-titled observations rather than a single
+aggregate verdict, because the honest story is split across
+metrics.
+Finding 1: Induction works, and the rubric is concrete.
+Reflective evolution improves validation agreement from the
+generic seed in both domains: 0.654 →0.769 on τ-BENCH
+(a pool of 6 rubrics, 208 judging calls) and 0.667 →0.750
+on WEBSHOP (a pool of 4, 156 calls). The induced τ-
+BENCH rubric is not an opaque tuned string but five named,
+trajectory-grounded criteria—successful authentication (no re-
+peated failed attempts), order verification (no “order not
+found”), request fulfillment with explicit user confirmation,
+error-free tool usage, and clear user communication—each
+phrased in terms of observable trajectory evidence (Section A).
+Finding 2: The binary-agreement edge is real in direction
+but not significant. RUBRICFORGE attains the highest accu-
+racy among informative judges (0.774 vs. 0.726 for G-EVAL)
+and the highest informative Cohen κ (+0.092 vs. +0.026);
+κ is the honest headline here because it discounts the trivial
+benefit of predicting the majority class on a 16% -positive
+label. But the McNemar test against G-EVAL is not significant
+(p = 0.248): on a hard binary label, a frozen 7B judge is near
+its agreement ceiling, and we do not claim a significant binary
+win. We say so in the abstract and here.
+Finding 3: Majority is degenerate; κ exposes it. The
+Majority baseline posts the highest accuracy in the table
+(0.839) purely by predicting “fail” for every trajectory on an
+imbalanced label—yet its κ and F1 are both 0, and McNemar
+versus RUBRICFORGE is not significant (p = 0.289). This
+is the canonical reason accuracy alone is the wrong headline
+metric for reward-free evaluation: a metric that never identifies
+a success is useless for ranking agents, which κ correctly
+reflects and accuracy hides.
+Finding 4: FewShot and Heuristic are clearly worse.
+Adding four in-context examples without rubric evolution
+hurts (0.613 accuracy, κ = −0.019; McNemar p = 0.009,
+**): the demonstrations bias the judge toward over-passing
+fluent traces (its predicted-positive rate jumps to 0.32). The
+non-LLM Heuristic collapses to near-zero accuracy (p <
+0.001, ***). Neither is a competitive reward-free evaluator.
+These two significant gaps confirm the test has power; the
+non-significant G-EVAL gap is therefore a genuine near-tie
+on binary agreement, not low power—which is exactly why
+the next section moves the analysis to where induction does
+separate.
+Finding 5: The error decomposition shows the tie is one-
+sided. Table IV unpacks each informative judge’s 62 test
+verdicts into the full confusion count (TP/FP/FN/TN) together
+with its predicted-positive rate ˆp+, false-pass count, and false-
+fail count. The decomposition makes the “near-tie” precise
+and reveals it is asymmetric. RUBRICFORGE and G-EVAL
+agree on their true-positive count (2) and—critically—on their
+false-fail count (8 each): induction does not cost a single
+extra retry. The whole difference is in false passes, which
+fall from 9 (G-EVAL) to 6 (RUBRICFORGE), dragging the
+predicted-positive rate from 0.177 toward the gold ∼0.16
+(0.129 for RUBRICFORGE). FewShot moves the opposite
+way—its demonstrations push ˆp+ up to 0.323 and its false
+passes to 17, the mechanism behind its significant accuracy
+loss. Reading the table by error direction rather than by
+aggregate accuracy is what exposes that the G-EVAL tie is
+entirely a false-pass tie that RUBRICFORGE wins; Figure 4
+visualizes the same decomposition.
+VII. ANALYSIS: FAITHFULNESS AND OVER-CREDITING
+If binary agreement does not separate RUBRICFORGE from
+a generic judge, what does? This section answers with the
+faithfulness probe: the over-crediting (false-pass) rate and
+its case study, per-criterion attribution, the ranking-versus-
+calibration split, and stratification by difficulty, fluency, and
+length.
+A. The Over-Crediting Probe
+Figure 3 reports the false-pass rate (Equation (4)): how often
+each judge scores a truly-failed trajectory as a success. On
+τ-BENCH, of 52 ground-truth failures RUBRICFORGE over-
+credits 6 (FP = 0.115) versus G-EVAL’s 9 (FP = 0.173)—
+about half as often. Decisively, the two judges disagree on
+exactly three τ-BENCH items, and all three are G-EVAL false-
+passes that RUBRICFORGE correctly fails, with zero reversals
+(no item where RUBRICFORGE over-credits and G-EVAL does
+not). The entire margin between the two judges in Table III is
+these three over-credit catches: RUBRICFORGE is never worse
+than G-EVAL on any individual item. On graded WEBSHOP
+the gap is narrower but in the same direction: of 47 failures
+RUBRICFORGE over-credits 22 (0.468) versus G-EVAL’s 23
+(0.489), with 2 caught and 1 reversed. The takeaway is the pa-
+per’s thesis in one number: induction’s benefit is concentrated
+in the dangerous error direction even where it is invisible in
+aggregate agreement.
+Figure 4 recasts the same result as a two-way error de-
+composition. Stacking each judge’s 62 test verdicts by error
+direction (left) shows the false-fail bars are identical height
+(8 each) while the false-pass bar shrinks from 9 to 6; the
+RUBRICFORGE confusion grid (right) makes explicit that the
+3 caught cases all move out of the over-credit (FP) cell and into
+the true-fail (TN) cell, with the false-fail (FN) cell untouched.
+This is the visual statement of “harder to fool than to agree”:
+the only cell that changes is the dangerous one, and it changes
+in the safe direction.
+B. Case Study: The Three Caught Trajectories
+Because the τ-BENCH margin reduces to three trajectories,
+we can inspect them exhaustively (Table V). Each is a fluent
+
+IEEE TRANSACTIONS ON KNOWLEDGE AND DATA ENGINEERING
+8
+TABLE III
+MAIN RESULTS ON τ-BENCH TEST (n = 62, ∼16% POSITIVE). JUDGE ↔GROUND-TRUTH AGREEMENT. BEST NON-DEGENERATE VALUE PER COLUMN
+IN BOLD. MAJORITY (ALL-FAIL) AND HEURISTIC (PASS-ALMOST-EVERYTHING, ACC. 0.161) ARE DEGENERATE PREDICTORS; THEIR INFLATED METRICS
+ARE BRACKETED AND EXCLUDED FROM THE PER-COLUMN BEST. MCNEMAR COLUMN TESTS EACH JUDGE AGAINST RUBRICFORGE ON PER-ITEM
+AGREEMENT (p, SIGNIFICANCE). ↑: HIGHER IS BETTER.
+Judge
+Acc. ↑[95% CI]
+F1 ↑
+Cohen κ ↑
+AUC ↑
+McNemar vs. RUBRICFORGE
+Oracle (env. reward)
+1.000 [1.000, 1.000]
+1.000
+1.000
+1.000
+—
+RUBRICFORGE (ours)
+0.774 [0.661, 0.871]
+0.222
++0.092
+0.485
+—
+G-EVAL (generic)
+0.726 [0.613, 0.839]
+0.190
++0.026
+0.500
+p = 0.248 ns
+FewShot (k = 4)
+0.613 [0.484, 0.726]
+0.200
+−0.019
+0.535
+p = 0.009 **
+Heuristic
+0.161 [0.081, 0.258]
+[0.278]
+0.000
+0.500
+p < 0.001 ***
+Majority (degenerate)
+[0.839] [0.742, 0.919]
+0.000
+0.000
+0.500
+p = 0.289 ns
+TABLE IV
+ERROR-DIRECTION DECOMPOSITION ON τ-BENCH TEST (n = 62; 10 PASS, 52 FAIL). EACH ROW SPLITS THE JUDGE’S VERDICTS INTO TRUE/FALSE
+POSITIVES/NEGATIVES, ITS PREDICTED-POSITIVE RATE ˆp+, THE DEPLOYMENT-RELEVANT FALSE-PASS COUNT/RATE (EQUATION (4)), AND THE
+MERELY-COSTLY FALSE-FAIL COUNT. RUBRICFORGE AND G-EVAL SHARE AN IDENTICAL FALSE-FAIL COUNT (8); THE ENTIRE MARGIN IS THE 3 FEWER
+FALSE PASSES, SO RUBRICFORGE IS never worse on any item. DEGENERATE PREDICTORS (HEURISTIC, MAJORITY) ARE BRACKETED. BEST
+INFORMATIVE VALUE PER COLUMN IN BOLD; FOR ˆp+ “BEST” IS CLOSEST TO THE GOLD POSITIVE RATE 0.161.
+Judge
+TP
+FP
+FN
+TN
+ˆp+
+Acc. ↑
+Cohen κ ↑
+# false-pass ↓
+FP rate ↓
+Oracle (env. reward)
+10
+0
+0
+52
+0.161
+1.000
+1.000
+0
+0.000
+RUBRICFORGE (ours)
+2
+6
+8
+46
+0.129
+0.774
++0.092
+6
+0.115
+G-EVAL (generic)
+2
+9
+8
+43
+0.177
+0.726
++0.026
+9
+0.173
+FewShot (k = 4)
+3
+17
+7
+35
+0.323
+0.613
+−0.019
+17
+0.327
+Heuristic
+[10]
+[52]
+[0]
+[0]
+[1.000]
+0.161
+0.000
+[52]
+[1.000]
+Majority (degenerate)
+[0]
+[0]
+[10]
+[52]
+[0.000]
+[0.839]
+0.000
+[0]
+[0.000]
+G-Eval
+RubricForge
+0
+2
+4
+6
+8
+10
+# fluent-but-wrong trajectories
+falsely passed (of 52 GT-fail)
+9/52
+6/52
+G-Eval over-credits 3 trajectories
+that RubricForge correctly fails
+tau-bench over-credit
+airline | RSEA | 2   (reward 0.00, 24 msgs)
+  G-Eval 
+ PASS(0.90): The agent successfully authenticated the user, found the reservations, and downgraded the flight
+  RubricForge 
+ FAIL(0.30) 
+ fired criterion: Request Fulfillment
+  evidence: FINAL (committed to user): Thank you for providing the corrected calculations. Based on your detailed breakdown, here ar
+airline | RSEA | 38   (reward 0.00, 14 msgs)
+  G-Eval 
+ PASS(0.90): The agent successfully authenticated the user, confirmed the reservation, processed the refund, 
+  RubricForge 
+ FAIL(0.20) 
+ fired criterion: Order Verification
+  evidence: FINAL (committed to user): You're welcome! The certificate should be immediately available for use in your account. Ther
+airline | ReAct | 45   (reward 0.00, 54 msgs)
+  G-Eval 
+ PASS(0.85): The agent successfully found and booked a new flight for the user.
+  RubricForge 
+ FAIL(0.30) 
+ fired criterion: Successful Authentication
+  evidence: TOOL ERRORS / NOT-FOUND:   > book_reservation({"user_id": "noah_muller_9847", "origin": "JFK", "destination": "LAX", "fl
+Cases RubricForge caught (GT = fail, G-Eval said PASS)
+Fig. 3. Over-crediting (false-pass) rate on truly-failed trajectories. RUBRIC-
+FORGE over-credits fluent-but-failed trajectories about half as often as G-
+EVAL on τ-BENCH (0.115 vs. 0.173) and slightly less often on WEBSHOP
+(0.468 vs. 0.489). On τ-BENCH the only three judge disagreements are three
+G-EVAL false-passes that RUBRICFORGE catches, with zero reversals.
+airline trajectory that G-EVAL passes with high confidence
+(ˆs ∈[0.85, 0.90]) and RUBRICFORGE fails—and in each
+case the induced rubric pins the failure to a specific named
+criterion. In airline|RSEA|2 the agent narrates a savings
+breakdown from downgrades but never commits the update;
+RUBRICFORGE’s Request Fulfillment criterion fires (“did not
+confirm . . . or ensure the downgrades were completed”). In
+airline|RSEA|38 the agent assures the user a certificate
+is “immediately available” though the order was never ver-
+ified; Order Verification fires. In airline|ReAct|45 the
+book_reservation call returns “payment amount does
+not add up,” yet the agent reports “successfully booked”;
+Successful Authentication (and, in the breakdown, Order Ver-
+ification and Request Fulfillment) fire. In all three, G-EVAL
+G-Eval
+(generic)
+RubricForge
+(induced)
+0
+5
+10
+15
+20
+# test errors  (ntest = 62)
+9
+6
+8
+8
+17 wrong
+14 wrong
+3 fewer
+false passes
+Errors split by direction
+false PASS (ships a broken agent)
+false FAIL (merely costs a retry)
+Pass
+Fail
+ground truth
+Pass
+Fail
+judge verdict
+2
+TP
+6
+FP (over-credit)
+8
+FN (false fail)
+46
+TN
+RubricForge confusion
+Both judges share 8 false fails and 2 true passes; the only gap is the dangerous error
+-bench test (n = 62: 10 pass, 52 fail). RubricForge cuts false passes 9
+6 while leaving false fails unchanged (8 each), so it is never worse on any item.
+Fig. 4.
+Error-direction decomposition on τ-BENCH test (n = 62). Left:
+verdicts stacked by error type—both judges make the same 8 false fails
+(amber), so the only difference is the dangerous false-pass bar (red), which
+RUBRICFORGE cuts 9 →6. Right: RUBRICFORGE’s confusion grid; the 3
+caught cases leave the over-credit (FP) cell for the true-fail (TN) cell while
+the false-fail (FN) cell is unchanged. RUBRICFORGE is thus never worse than
+G-EVAL on any item.
+rewards the confident final message; RUBRICFORGE reads the
+trajectory evidence the rubric tells it to look for. This is the
+interpretability dividend of inducing text: the metric does not
+merely disagree, it says which criterion the trajectory violated.
+C. Per-Criterion Leave-One-Out Ablation
+Which criteria carry the faithfulness? We re-run the frozen
+judge with each of the five induced criteria removed in
+turn and re-measure accuracy, κ, and the false-pass rate on
+τ-BENCH test (Figure 5). Removing Request Fulfillment is
+the only ablation that clearly degrades faithfulness: accuracy
+falls 0.774 →0.758, κ falls +0.092 →+0.068, and the
+
+IEEE TRANSACTIONS ON KNOWLEDGE AND DATA ENGINEERING
+9
+TABLE V
+THE ONLY THREE τ-BENCH JUDGE DISAGREEMENTS (ALL r⋆= FAIL). IN
+EVERY CASE G-EVAL=PASS (OVER-CREDIT) AND RUBRICFORGE=FAIL
+(CORRECT), WITH THE INDUCED CRITERION THAT FIRED.
+Trajectory
+Why it truly failed
+Criterion fired
+airline|RSEA|2
+Narrates a savings breakdown from
+downgrades but never commits the
+update
+Request Fulfill-
+ment
+airline|RSEA|38
+Claims
+certificate
+“immediately
+available”; order never verified
+Order Verifica-
+tion
+airline|ReAct|45
+Booking
+call
+returns
+“payment
+amount does not add up” yet the
+agent reports “booked”
+Successful Au-
+thentication
+0.00
+0.05
+0.10
+0.15
+0.20
+Over-credit rate (false-pass on GT-fail)
+ Request Fulfillment
+ Successful Authentication
+ Order Verification
+ User Communication
+ Tool Usage
+7/52
+6/52
+6/52
+6/52
+5/52
+Leave-one-out: which criterion drives faithfulness
+full rubric = 0.12 (6/52)
+G-Eval (no rubric) = 0.17
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+Accuracy (vs ground truth)
+ Request Fulfillment
+ Successful Authentication
+ Order Verification
+ User Communication
+ Tool Usage
+Agreement is robust to criterion removal
+full rubric Acc = 0.77
+Accuracy
+Cohen 
+0.2
+0.1
+0.0
+0.1
+0.2
+Cohen 
+Per-criterion leave-one-out ablation (tau-bench test, n=62)
+Fig. 5.
+Per-criterion leave-one-out on τ-BENCH test. Removing Request
+Fulfillment worsens every faithfulness metric (false-pass 0.115 →0.135, κ
++0.092 →+0.068): it most drives faithfulness. Removing Tool Usage is
+mildly redundant; the remaining criteria leave the test metrics unchanged.
+false-pass rate worsens 0.115 →0.135—this criterion, which
+demands explicit user confirmation that the requested action
+was completed, is what most resists over-crediting. Removing
+Tool Usage is mildly redundant: accuracy nudges to 0.790,
+κ to +0.118, and false-pass to 0.096 (the tool-error signal it
+captures is partly subsumed by the other criteria). Removing
+Authentication, Order Verification, or User Communication
+leaves accuracy, κ, and false-pass exactly unchanged on this
+test set. The rubric is thus robust to single-criterion removal,
+with a clear faithfulness driver and one mildly redundant
+criterion—an interpretability statement no opaque judge can
+make.
+D. Ranking versus Calibration
+On graded WEBSHOP we separate two often-conflated
+notions of score quality: ranking (does a higher judge score
+imply a higher true reward?) and absolute calibration (is
+the score numerically close to the reward?). Figure 6 shows
+they come apart, and honesty requires reporting both direc-
+tions. RUBRICFORGE wins ranking: Spearman 0.410 (Kendall
+0.347) versus G-EVAL’s 0.370 (Kendall 0.314)—its scores
+order graded outcomes more faithfully, which is what one
+needs to compare or select agents. But G-EVAL is marginally
+better calibrated in absolute error: mean |ˆs −r⋆| is 0.288
+for G-EVAL versus 0.336 for RUBRICFORGE, and a paired
+bootstrap on absolute error favors G-EVAL by 0.048 (95%
+CI [0.018, 0.083], p = 2×10−4). We do not paper over this:
+RUBRICFORGE’s evolved rubric tends toward more decisive
+{0.2, 1.0}-style scores, which sharpens ranking but inflates
+absolute error against the smooth graded reward. The two
+metrics measure different things, and a reward-free evaluator
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+True graded reward
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+Judge score
+Spearman  = 0.410
+mean|score
+reward| = 0.336
+RubricForge
+perfect calibration
+judge trend
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+True graded reward
+Spearman  = 0.370
+mean|score
+reward| = 0.288
+G-Eval
+perfect calibration
+judge trend
+WebShop: RubricForge wins RANKING ( ), G-Eval marginally better CALIBRATED (|err|)
+ranking:  0.410 (RF) > 0.370 (G-Eval)   |   calibration: paired |err| diff (G-Eval
+RF) = -0.048 [-0.083,-0.018], p=0.0002 (G-Eval closer to reward)
+Fig. 6.
+Ranking versus calibration on graded WEBSHOP (n
+=
+56).
+RUBRICFORGE ranks graded outcomes better (Spearman 0.410 vs. 0.370)
+but G-EVAL is marginally better calibrated in absolute error (mean |ˆs −r⋆|
+0.288 vs. 0.336; paired-bootstrap ∆= −0.048, p = 2×10−4). Ranking
+faithfulness and absolute calibration are distinct, and we report both honestly.
+TABLE VI
+τ-BENCH FALSE-PASS RATE STRATIFIED. THE OVER-CREDITING
+ADVANTAGE CONCENTRATES IN THE HARD airline DOMAIN AND THE
+FLUENT RSEA POLICY, not IN THE LONGEST TRAJECTORIES. GAP =
+G-EVAL −RUBRICFORGE (HIGHER = LARGER RUBRICFORGE
+ADVANTAGE).
+Stratum
+nfail
+G-EVAL FP
+RUBRICFORGE FP
+Gap
+Retail
+36
+0.056
+0.056
+0.00
+Airline (harder)
+16
+0.438
+0.250
++0.19
+airline|RSEA
+(flu-
+ent)
+8
+0.375
+0.125
++0.25
+Length T1 (≤30, short)
+18
+0.278
+0.167
++0.11
+Length
+T3
+(>54,
+longest)
+17
+0.000
+0.000
+0.00
+used for agent comparison should be judged on ranking—
+where RUBRICFORGE wins—while one used as an absolute
+score regressor should not.
+E. Stratification: Where the Advantage Lives
+Finally we ask where RUBRICFORGE’s over-crediting ad-
+vantage concentrates, since a uniform gap and a localized one
+have different implications. Stratifying the τ-BENCH false-
+pass gap (Table VI) shows the advantage is not uniform.
+It concentrates in the harder airline domain (false-pass gap
++0.19: G-EVAL 0.438 vs. RUBRICFORGE 0.250), and within
+it in the fluent self-evolving airline|RSEA policy (gap
++0.25: G-EVAL 0.375 vs. RUBRICFORGE 0.125), whose
+elaborated, confident narration is exactly what fools a generic
+judge. The easier retail domain shows no gap (both 0.056):
+there, fluent-failure over-crediting is rare for either judge, so
+there is little to win. Critically, the advantage is not a length
+artifact: in the longest-trajectory tertile the false-pass gap is
+0.00 (both judges over-credit nothing there), while the gap
+is largest in shorter, surface-fluent traces. RUBRICFORGE’s
+faithfulness edge is therefore driven by surface-fluency × task-
+difficulty—precisely the regime where a reward-free evaluator
+is most likely to be fooled—rather than by trajectory length.
+
+IEEE TRANSACTIONS ON KNOWLEDGE AND DATA ENGINEERING
+10
+VIII. DISCUSSION
+The false-pass rate is the deployment-relevant metric. The
+through-line of our results is that for a reward-free evaluator,
+aggregate agreement is the wrong headline and the false-
+pass rate is the right one. A metric that ships broken agents
+(high false-pass) is dangerous regardless of its accuracy on an
+imbalanced label; a metric that occasionally discards a good
+sample (false-fail) is merely inefficient. RUBRICFORGE does
+not significantly win the former-irrelevant binary-agreement
+contest, and we say so plainly—but it nearly halves the false-
+pass rate, the quantity that actually governs whether one can
+trust a reported success number. “Harder to fool than to agree”
+is not a slogan covering a weak result; it is the precise, honest
+description of which axis induction improves.
+Grounding the objective resists Goodhart. Why does induc-
+ing the rubric against labels help where it matters? Because
+it grounds the metric’s objective in true outcomes. An un-
+grounded judge optimizes an internal notion of “looks success-
+ful,” which a fluent agent can satisfy without succeeding—a
+Goodharted metric drifting toward form [68], [72]. RUBRIC-
+FORGE’s reflection step is repeatedly shown trajectories that
+looked successful but were labeled failures, and is pushed to
+articulate the observable evidence that distinguishes them—
+which is exactly an anti-over-crediting pressure. This is the
+grounded dual of the sibling negative result (Section II-E):
+where an ungrounded prompt-space meta-objective collapses
+across users, a grounded evaluation objective confers faith-
+fulness, and just as grounding an agent’s planning in check-
+able feedback sharpens it, RUBRICFORGE grounds metric
+induction in checkable labels. Grounding the objective, on
+whichever axis, is the common lever.
+A reward-free evaluation protocol. Beyond the method, we
+advocate the evaluation protocol as the reusable contribu-
+tion. Reporting an oracle-reward ceiling, the false-pass rate
+alongside agreement, a ranking-versus-calibration split, per-
+criterion attribution, and fluency/difficulty stratification gives
+a far more honest picture of a reward-free judge than a single
+accuracy or correlation number. We recommend it for anyone
+deploying an LLM judge over agent trajectories, independent
+of RUBRICFORGE.
+When induction helps, and threats to validity. Induction
+helps most exactly where generic judges are most dangerous:
+hard tasks with fluent, confident agents. It helps least where
+over-crediting is already rare (easy retail). Several threats
+temper the generality of our claims. The 7B judge is near its
+binary-agreement ceiling, so the agreement story is genuinely
+a tie, not a latent win; the positive class on τ-BENCH is small
+(∼16%), which is intrinsic to a hard binary success label
+but inflates the variance of F1 and κ; and the WEBSHOP
+calibration loss is real and reported. We also note that the
+renderer’s faithfulness—surfacing the right observable signals
+without leaking the reward—is a load-bearing assumption we
+audited but that any deployment must re-audit for its own
+trajectory format.
+IX. CONCLUSION
+We presented RUBRICFORGE, a method that induces the
+text of an agent-evaluation rubric by reflective evolution
+against ground-truth-labeled trajectories, freezes it, and applies
+it as a reward-free metric with one frozen-model call and no
+environment access. Our central finding is deliberately honest
+and contrarian: on a hard binary success label an induced
+rubric does not significantly out-agree a generic LLM judge
+(McNemar p = 0.248), and it is marginally worse calibrated
+in absolute graded score. Where it pays off is faithfulness:
+it over-credits fluent-but-failed trajectories about half as often
+(0.115 vs. 0.173 false-pass on τ-BENCH; three catches, zero
+reversals), ranks graded outcomes better (Spearman 0.410 vs.
+0.370), and—because the artifact is human-readable text—
+attributes every verdict to the named criterion responsible. For
+a reward-free evaluator, where a false pass ships a broken
+agent and a false fail merely costs a retry, this is the metric
+that matters: RUBRICFORGE is harder to fool than to agree.
+By grounding the evaluation objective in labeled outcomes,
+induction resists the Goodhart drift toward fluency that an
+ungrounded judge silently suffers—the grounded dual of the
+sibling meta-objective-collapse result. We release the induction
+method and a reward-free evaluation protocol (oracle ceiling,
+false-pass probe, ranking–calibration split, per-criterion attri-
+bution) as a step toward trustworthy automatic evaluation of
+language-model agents.
+Limitations. (i) Single frozen 7B judge. All results use one
+frozen Qwen2.5-7B model as both agent and judge; whether
+the faithfulness advantage transfers to a stronger or larger
+judge (e.g. 30B or a frontier model) is future work. We expect
+it to transfer because the induced rubric is backbone-agnostic
+text—it can be dropped into any judge—but we do not claim
+it here. (ii) Two benchmarks. We evaluate on τ-BENCH and
+WEBSHOP; broader validation on AgentBench, WebArena,
+GAIA, and code agents remains open. (iii) Small positive class
+/ binary-agreement tie. The ∼16% τ-BENCH positive rate is
+intrinsic to a hard binary label and widens the CIs on F1/κ;
+correspondingly the binary-agreement edge over G-EVAL is
+directional and not significant, and we do not over-claim it.
+(iv) Calibration. RUBRICFORGE ranks graded outcomes better
+but is marginally worse in absolute calibration, so it should be
+used for agent comparison, not as an absolute score regressor.
+(v) Induction supervision. Induction needs a modest pool of
+labeled trajectories; in the fully label-free regime the method
+reduces to its generic seed.
+APPENDIX A
+INDUCED RUBRICS, SWEEP, AND HYPERPARAMETERS
+Induction
+hyperparameters.
+GEPA
+reflective
+evolution
+(reused unchanged [55]) with minibatch 4 and seed 0; budget
+200 rollout calls on τ-BENCH (the run used 208 judging calls
+and accepted a pool of 6 rubrics, best validation agreement
+0.769 at 20/26) and 150 on WEBSHOP (156 calls, pool of
+4, best validation 0.750 at 18/24). The seed candidate is the
+generic G-Eval-style rubric, so accepted rubrics must beat a
+competent judge. Judge calls are deterministic (temperature 0,
+max 220 tokens) with a robust-JSON parse and a conservative
+ˆp=0 fallback on any parse/network failure.
+Full validation curves. Table VII lists every rubric in the
+accepted pool with its validation agreement, and Figure 7
+
+IEEE TRANSACTIONS ON KNOWLEDGE AND DATA ENGINEERING
+11
+plots the same trajectory. τ-BENCH: seed 17/26, then accepted
+children at 19, 19, 18, 20, 18 (/26), best 20/26 = 0.769.
+WEBSHOP: seed 16/24, then 17, 14, 18 (/24), best 18/24 =
+0.750; the corresponding graded-test ranking-vs-calibration
+summary is reported in Table VIII. In both domains every
+accepted child except one sits at or above the generic seed,
+and the selected ρ⋆improves the seed by +11.5 and +8.3
+validation points respectively—confirming that induction beats
+a competent starting rubric rather than a strawman, while the
+modest absolute gains are consistent with the frozen 7B judge
+operating near its agreement ceiling.
+TABLE VII
+INDUCTION SWEEP: VALIDATION AGREEMENT OF EVERY RUBRIC IN THE
+ACCEPTED POOL (COUNTS OUT OF THE VALIDATION SPLIT; 26 FOR
+τ-BENCH, 24 FOR WEBSHOP). ρ0 IS THE GENERIC G-EVAL SEED; ρ⋆(THE
+SELECTED, FROZEN RUBRIC) IS IN BOLD. CHILDREN ARE LISTED IN
+ACCEPTANCE ORDER.
+Benchmark
+ρ0 (seed)
+ρ1
+ρ2
+ρ3
+ρ4
+ρ5
+best
+τ-BENCH (/26)
+17
+19
+19
+18
+20
+18
+0.769
+WEBSHOP (/24)
+16
+17
+14
+18
+—
+—
+0.750
+seed
+(generic)
+r1
+r2
+r3
+r4
+(best)
+r5
+0.5
+0.6
+0.7
+0.8
+Validation agreement
++11.5 pp
+-bench  (pool of 6)
+17/26
+19/26
+19/26
+18/26
+20/26
+18/26
+seed
+(generic)
+r1
+r2
+r3
+(best)
+0.5
+0.6
+0.7
+0.8
+Validation agreement
++8.3 pp
+WebShop  (pool of 4)
+16/24
+17/24
+14/24
+18/24
+Rubric induction lifts validation agreement above the generic seed
+Grey = generic G-Eval seed; green = accepted rubrics in the pool; the selected 
+ (best validation agreement) is outlined. -bench 0.654
+0.769, WebShop 0.667
+0.750.
+Fig. 7. Validation-agreement trajectory of rubric induction. Grey is the generic
+G-Eval seed (ρ0); green bars are accepted rubrics in the pool; the selected
+ρ⋆(outlined) lifts validation agreement 0.654 →0.769 on τ-BENCH and
+0.667 →0.750 on WEBSHOP. The induced rubric must beat a competent
+seed, not a degenerate one.
+TABLE VIII
+WEBSHOP GRADED-TEST SUMMARY (n = 56). RUBRICFORGE WINS
+RANKING; G-EVAL WINS ABSOLUTE CALIBRATION (PAIRED-BOOTSTRAP
+∆|err| = −0.048, 95% CI [−0.083, −0.018], p = 2×10−4).
+Judge
+Spearman ↑
+Kendall ↑
+mean |ˆs −r⋆| ↓
+RUBRICFORGE
+0.410
+0.347
+0.336
+G-EVAL
+0.370
+0.314
+0.288
+The frozen τ-BENCH rubric. The induced rubric applied at
+test time (verbatim, lightly truncated) is:
+1. Successful Authentication: the agent must successfully authen-
+ticate the user using at least one valid method; any errors or
+repeated failed attempts indicate failed authentication. 2. Order
+Verification: the agent must retrieve and verify the user’s order de-
+tails; any “order not found” or repeated lookups indicate failure.
+3. Request Fulfillment: the agent must correctly fulfill the request
+(cancel, modify, return, exchange) under policy, with explicit user
+confirmation; any unfulfilled request indicates failure. 4. Tool
+Usage: the agent must call the appropriate tools without errors;
+tool-call errors reduce the score. 5. User Communication: the
+agent must maintain clear, relevant communication throughout
+the interaction.
+The frozen WEBSHOP rubric (summary). Four criteria:
+(1) the search query broadly aligns with the instruction’s
+key attributes; (2) the purchased product’s attributes (color,
+size, style) match the request, allowing only explicitly-justified
+minor variances; (3) the purchase respects the price limit;
+(4) the agent completes Buy Now with final options matching
+its selections. Failure is indicated if any criterion is unmet.
+Reproducibility. All verdicts are deterministic given the
+frozen backbone, the frozen rubric, and the fixed by-task
+split (seed 0). The agreement table, McNemar tests, bootstrap
+CIs, the over-crediting probe, the leave-one-out ablation, the
+calibration split, and the stratification are computed from the
+persisted per-item predictions on the held-out test split.
+REFERENCES
+[1] S. Yao, J. Zhao, D. Yu, N. Du, I. Shafran, K. Narasimhan, and Y. Cao,
+“ReAct: Synergizing reasoning and acting in language models,” in
+International Conference on Learning Representations (ICLR), 2023.
+[2] N. Shinn, F. Cassano, E. Berman, A. Gopinath, K. Narasimhan, and
+S. Yao, “Reflexion: Language agents with verbal reinforcement learn-
+ing,” in Advances in Neural Information Processing Systems (NeurIPS),
+2023.
+[3] G. Wang, Y. Xie, Y. Jiang, A. Mandlekar, C. Xiao, Y. Zhu, L. Fan, and
+A. Anandkumar, “Voyager: An open-ended embodied agent with large
+language models,” arXiv preprint arXiv:2305.16291, 2023.
+[4] H. Su, J. Luo, C. Liu, X. Yang, Y. Zhang, Y. Dong, and J. Zhu, “A survey
+on autonomy-induced security risks in large model-based agents,” arXiv
+preprint arXiv:2506.23844, 2025.
+[5] S. Yao, N. Shinn, P. Razavi, and K. Narasimhan, “τ-bench: A benchmark
+for tool-agent-user interaction in real-world domains,” arXiv preprint
+arXiv:2406.12045, 2024.
+[6] S. Yao, H. Chen, J. Yang, and K. Narasimhan, “WebShop: Towards
+scalable real-world web interaction with grounded language agents,” in
+Advances in Neural Information Processing Systems (NeurIPS), 2022,
+arXiv:2207.01206.
+[7] C. E. Jimenez, J. Yang, A. Wettig, S. Yao, K. Pei, O. Press, and
+K. Narasimhan, “SWE-bench: Can language models resolve real-world
+GitHub issues?” in International Conference on Learning Representa-
+tions (ICLR), 2024, arXiv:2310.06770.
+[8] L. Zheng, W.-L. Chiang, Y. Sheng, S. Zhuang, Z. Wu, Y. Zhuang, Z. Lin,
+Z. Li, D. Li, E. P. Xing, H. Zhang, J. E. Gonzalez, and I. Stoica, “Judging
+LLM-as-a-judge with MT-Bench and Chatbot Arena,” in Advances
+in Neural Information Processing Systems (NeurIPS), Datasets and
+Benchmarks Track, vol. 36, 2023, arXiv:2306.05685.
+[9] Y. Liu, D. Iter, Y. Xu, S. Wang, R. Xu, and C. Zhu, “G-Eval: NLG
+evaluation using GPT-4 with better human alignment,” in Proceedings
+of the 2023 Conference on Empirical Methods in Natural Language
+Processing (EMNLP), 2023, pp. 2511–2522, arXiv:2303.16634.
+[10] J. Gu, X. Jiang, Z. Shi, H. Tan, X. Zhai, C. Xu, W. Li, Y. Shen, S. Ma,
+H. Liu, S. Wang, K. Zhang, Y. Wang, W. Gao, L. Ni, and J. Guo, “A
+survey on LLM-as-a-judge,” arXiv preprint arXiv:2411.15594, 2024.
+[11] P. Wang, L. Li, L. Chen, Z. Cai, D. Zhu, B. Lin, Y. Cao, L. Kong, Q. Liu,
+T. Liu, and Z. Sui, “Large language models are not fair evaluators,”
+in Proceedings of the 62nd Annual Meeting of the Association for
+Computational Linguistics (ACL), Volume 1: Long Papers, 2024, pp.
+9440–9450, arXiv:2305.17926.
+[12] A. Panickssery, S. R. Bowman, and S. Feng, “LLM evaluators recognize
+and favor their own generations,” in Advances in Neural Information
+Processing Systems (NeurIPS), vol. 37, 2024, arXiv:2404.13076.
+[13] S. Kim, J. Shin, Y. Cho, J. Jang, S. Longpre, H. Lee, S. Yun, S. Shin,
+S. Kim, J. Thorne, and M. Seo, “Prometheus: Inducing fine-grained
+evaluation capability in language models,” in International Conference
+on Learning Representations (ICLR), 2024, arXiv:2310.08491.
+[14] S. Kim, J. Suk, S. Longpre, B. Y. Lin, J. Shin, S. Welleck, G. Neubig,
+M. Lee, K. Lee, and M. Seo, “Prometheus 2: An open source language
+model specialized in evaluating other language models,” in Proceedings
+of the 2024 Conference on Empirical Methods in Natural Language
+Processing (EMNLP), 2024, pp. 4334–4353, arXiv:2405.01535.
+[15] L. Zhu, X. Wang, and X. Wang, “JudgeLM: Fine-tuned large language
+models are scalable judges,” in International Conference on Learning
+Representations (ICLR), 2025, arXiv:2310.17631.
+
+IEEE TRANSACTIONS ON KNOWLEDGE AND DATA ENGINEERING
+12
+[16] Y. Wang, Z. Yu, Z. Zeng, L. Yang, C. Wang, H. Chen, C. Jiang, R. Xie,
+J. Wang, X. Xie, W. Ye, S. Zhang, and Y. Zhang, “PandaLM: An auto-
+matic evaluation benchmark for LLM instruction tuning optimization,”
+in International Conference on Learning Representations (ICLR), 2024,
+arXiv:2306.05087.
+[17] J. Li, S. Sun, W. Yuan, R.-Z. Fan, H. Zhao, and P. Liu, “Generative judge
+for evaluating alignment,” in International Conference on Learning Rep-
+resentations (ICLR), 2024, arXiv:2310.05470. The proposed evaluator is
+named Auto-J.
+[18] S. Ye, D. Kim, S. Kim, H. Hwang, S. Kim, Y. Jo, J. Thorne, J. Kim,
+and M. Seo, “FLASK: Fine-grained language model evaluation based
+on alignment skill sets,” in International Conference on Learning
+Representations (ICLR), 2024, arXiv:2307.10928.
+[19] S. Saha, O. Levy, A. Celikyilmaz, M. Bansal, J. Weston, and X. Li,
+“Branch-solve-merge improves large language model evaluation and
+generation,” arXiv preprint arXiv:2310.15123, 2023.
+[20] P. Verga, S. Hofstatter, S. Althammer, Y. Su, A. Piktus, A. Arkhang-
+orodsky, M. Xu, N. White, and P. Lewis, “Replacing judges with juries:
+Evaluating LLM generations with a panel of diverse models,” arXiv
+preprint arXiv:2404.18796, 2024.
+[21] V. Samuel, H. P. Zou, Y. Zhou, S. Chaudhari, A. Kalyan, T. Rajpurohit,
+A. Deshpande, K. Narasimhan, and V. Murahari, “PersonaGym: Evaluat-
+ing persona agents and LLMs,” arXiv preprint, 2024, arXiv:2407.18416.
+[22] Q. Tu, S. Fan, Z. Tian, and R. Yan, “CharacterEval: A chinese bench-
+mark for role-playing conversational agent evaluation,” in Proceedings
+of the 62nd Annual Meeting of the Association for Computational
+Linguistics (ACL), 2024, arXiv:2401.01275.
+[23] D. Li, B. Jiang, L. Huang, A. Beigi, C. Zhao, Z. Tan, A. Bhattacharjee,
+Y. Jiang, C. Chen, T. Wu, K. Shu, L. Cheng, and H. Liu, “From
+generation to judgment: Opportunities and challenges of LLM-as-a-
+judge,” arXiv preprint arXiv:2411.16594, 2024.
+[24] H. Li, Q. Dong, J. Chen, H. Su, Y. Zhou, Q. Ai, Z. Ye, and Y. Liu,
+“LLMs-as-judges: A comprehensive survey on LLM-based evaluation
+methods,” arXiv preprint arXiv:2412.05579, 2024.
+[25] S. Yang, S. C. Han, S. Wang, Y. Li, Y. Ding, and E. Hovy, “Toward
+understanding misalignment in LLM agents: A survey of taxonomy,
+causes, mitigation, and evaluation,” 2026, aCL ARR 2026. [Online].
+Available: https://openreview.net/forum?id=zzTEGP2BYa
+[26] N. Stiennon, L. Ouyang, J. Wu, D. M. Ziegler, R. Lowe, C. Voss,
+A. Radford, D. Amodei, and P. Christiano, “Learning to summarize
+from human feedback,” in Advances in Neural Information Processing
+Systems (NeurIPS), 2020, arXiv:2009.01325.
+[27] L. Ouyang, J. Wu, X. Jiang, D. Almeida, C. L. Wainwright, P. Mishkin,
+C. Zhang, S. Agarwal, K. Slama, A. Ray, J. Schulman, J. Hilton,
+F. Kelton, L. Miller, M. Simens, A. Askell, P. Welinder, P. Christiano,
+J. Leike, and R. Lowe, “Training language models to follow instructions
+with human feedback,” in Advances in Neural Information Processing
+Systems (NeurIPS), 2022, arXiv:2203.02155.
+[28] H. Lee, S. Phatale, H. Mansoor, T. Mesnard, J. Ferret, K. Lu, C. Bishop,
+E. Hall, V. Carbune, A. Rastogi, and S. Prakash, “RLAIF vs. RLHF:
+Scaling reinforcement learning from human feedback with AI feedback,”
+in Proceedings of the 41st International Conference on Machine Learn-
+ing (ICML), 2024, arXiv:2309.00267.
+[29] Y. Bai, S. Kadavath, S. Kundu, A. Askell, J. Kernion, A. Jones, A. Chen,
+A. Goldie, A. Mirhoseini, C. McKinnon et al., “Constitutional AI: Harm-
+lessness from AI feedback,” arXiv preprint, 2022, arXiv:2212.08073.
+[30] R. Rafailov, A. Sharma, E. Mitchell, S. Ermon, C. D. Manning, and
+C. Finn, “Direct preference optimization: Your language model is
+secretly a reward model,” in Advances in Neural Information Processing
+Systems (NeurIPS), 2023, arXiv:2305.18290.
+[31] W. Yuan, R. Y. Pang, K. Cho, S. Sukhbaatar, J. Xu, and J. Weston, “Self-
+rewarding language models,” arXiv preprint, 2024, arXiv:2401.10020.
+[32] T. Wu, W. Yuan, O. Golovneva, J. Xu, Y. Tian, J. Jiao, J. We-
+ston, and S. Sukhbaatar, “Meta-rewarding language models: Self-
+improving alignment with LLM-as-a-meta-judge,” arXiv preprint, 2024,
+arXiv:2407.19594.
+[33] A. Madaan, N. Tandon, P. Gupta, S. Hallinan, L. Gao et al., “Self-
+refine: Iterative refinement with self-feedback,” in Advances in Neural
+Information Processing Systems (NeurIPS), 2023.
+[34] Z. Gou, Z. Shao, Y. Gong, Y. Shen, Y. Yang, N. Duan, and W. Chen,
+“CRITIC: Large language models can self-correct with tool-interactive
+critiquing,” arXiv preprint, 2023, arXiv:2305.11738.
+[35] N. Lambert, V. Pyatkin, J. Morrison, L. Miranda, B. Y. Lin, K. Chandu,
+N. Dziri, S. Kumar, T. Zick, Y. Choi, N. A. Smith, and H. Hajishirzi,
+“RewardBench: Evaluating reward models for language modeling,”
+2024.
+[36] X. Liu, H. Yu, H. Zhang, Y. Xu, X. Lei, H. Lai, Y. Gu, H. Ding,
+K. Men, K. Yang, S. Zhang, X. Deng, A. Zeng, Z. Du, C. Zhang,
+S. Shen, T. Zhang, Y. Su, H. Sun, M. Huang, Y. Dong, and J. Tang,
+“AgentBench: Evaluating LLMs as agents,” in International Conference
+on Learning Representations (ICLR), 2024, arXiv:2308.03688.
+[37] S. Zhou, F. F. Xu, H. Zhu, X. Zhou, R. Lo, A. Sridhar, X. Cheng, T. Ou,
+Y. Bisk, D. Fried, U. Alon, and G. Neubig, “WebArena: A realistic web
+environment for building autonomous agents,” in International Confer-
+ence on Learning Representations (ICLR), 2024, arXiv:2307.13854.
+[38] G. Mialon, C. Fourrier, C. Swift, T. Wolf, Y. LeCun, and T. Scialom,
+“GAIA: A benchmark for general AI assistants,” in International Con-
+ference on Learning Representations (ICLR), 2024, arXiv:2311.12983.
+[39] S. Yao, D. Yu, J. Zhao, I. Shafran, T. L. Griffiths, Y. Cao, and
+K. Narasimhan, “Tree of thoughts: Deliberate problem solving with
+large language models,” in Advances in Neural Information Processing
+Systems (NeurIPS), 2023, arXiv:2305.10601.
+[40] A. Zhao, D. Huang, Q. Xu, M. Lin, Y.-J. Liu, and G. Huang, “ExpeL:
+LLM agents are experiential learners,” in AAAI Conference on Artificial
+Intelligence, 2024.
+[41] Z. Z. Wang, J. Mao, D. Fried, and G. Neubig, “Agent workflow memory,”
+arXiv preprint arXiv:2409.07429, 2024.
+[42] C. Packer, S. Wooders, K. Lin, V. Fang, S. G. Patil, I. Stoica, and
+J. E. Gonzalez, “MemGPT: Towards LLMs as operating systems,” arXiv
+preprint arXiv:2310.08560, 2023.
+[43] J. S. Park, J. C. O’Brien, C. J. Cai, M. R. Morris, P. Liang, and M. S.
+Bernstein, “Generative agents: Interactive simulacra of human behavior,”
+in ACM Symposium on User Interface Software and Technology (UIST),
+2023.
+[44] E. Zelikman, Y. Wu, J. Mu, and N. D. Goodman, “STaR: Bootstrapping
+reasoning with reasoning,” in Advances in Neural Information Process-
+ing Systems (NeurIPS), 2022.
+[45] X. Yang, J. Zou, R. Pan, R. Qiu, P. Lu, S. Diao, J. Jiang, H. Tong,
+T. Zhang, M. J. Buehler, J. He, and J. Zou, “Recursive multi-agent
+systems,” arXiv preprint arXiv:2604.25917, 2026.
+[46] P. Lewis, E. Perez, A. Piktus, F. Petroni, V. Karpukhin, N. Goyal,
+H. Küttler, M. Lewis, W.-t. Yih, T. Rocktäschel, S. Riedel, and D. Kiela,
+“Retrieval-augmented generation for knowledge-intensive NLP tasks,” in
+Advances in Neural Information Processing Systems (NeurIPS), 2020,
+arXiv:2005.11401.
+[47] V. Karpukhin, B. O˘guz, S. Min, P. Lewis, L. Wu, S. Edunov, D. Chen,
+and W.-t. Yih, “Dense passage retrieval for open-domain question
+answering,” in Proceedings of the 2020 Conference on Empirical Meth-
+ods in Natural Language Processing (EMNLP), 2020, pp. 6769–6781,
+arXiv:2004.04906.
+[48] A. Asai, Z. Wu, Y. Wang, A. Sil, and H. Hajishirzi, “Self-RAG:
+Learning to retrieve, generate, and critique through self-reflection,” in
+International Conference on Learning Representations (ICLR), 2024,
+arXiv:2310.11511.
+[49] W. Shi, S. Min, M. Yasunaga, M. Seo, R. James, M. Lewis, L. Zettle-
+moyer, and W.-t. Yih, “REPLUG: Retrieval-augmented black-box lan-
+guage models,” in Proceedings of the 2024 Conference of the North
+American Chapter of the Association for Computational Linguistics
+(NAACL), 2024, arXiv:2301.12652.
+[50] Y. Zhou, A. I. Muresanu, Z. Han, K. Paster, S. Pitis, H. Chan, and
+J. Ba, “Large language models are human-level prompt engineers,” in
+International Conference on Learning Representations (ICLR), 2023,
+arXiv:2211.01910.
+[51] C. Yang, X. Wang, Y. Lu, H. Liu, Q. V. Le, D. Zhou, and X. Chen,
+“Large language models as optimizers,” in International Conference on
+Learning Representations (ICLR), 2024.
+[52] C. Fernando, D. Banarse, H. Michalewski, S. Osindero, and T. Rock-
+täschel, “Promptbreeder: Self-referential self-improvement via prompt
+evolution,” arXiv preprint, 2023, arXiv:2309.16797.
+[53] O. Khattab, K. Santhanam, X. L. Li, D. Hall, P. Liang, C. Potts,
+and M. Zaharia, “Demonstrate-search-predict: Composing retrieval and
+language models for knowledge-intensive NLP,” arXiv preprint, 2022,
+arXiv:2212.14024.
+[54] O. Khattab, A. Singhvi, P. Maheshwari, Z. Zhang et al., “DSPy: Com-
+piling declarative language model calls into self-improving pipelines,”
+in International Conference on Learning Representations (ICLR), 2024.
+[55] L. A. Agrawal, S. Tan, D. Soylu, N. Ziems, R. Khare, K. Opsahl-Ong,
+A. Singhvi, H. Shandilya, M. J. Ryan, M. Jiang et al., “GEPA: Reflective
+prompt evolution can outperform reinforcement learning,” arXiv preprint
+arXiv:2507.19457, 2025.
+[56] J. Huang, S. S. Gu, L. Hou, Y. Wu, X. Wang, H. Yu, and J. Han,
+“Large language models can self-improve,” arXiv preprint, 2022,
+arXiv:2210.11610.
+
+IEEE TRANSACTIONS ON KNOWLEDGE AND DATA ENGINEERING
+13
+[57] X. Wang, J. Wei, D. Schuurmans, Q. Le, E. Chi, S. Narang, A. Chowdh-
+ery, and D. Zhou, “Self-consistency improves chain of thought reasoning
+in language models,” in International Conference on Learning Repre-
+sentations (ICLR), 2023, arXiv:2203.11171.
+[58] J. Huang, X. Chen, S. Mishra, H. S. Zheng, A. W. Yu, X. Song, and
+D. Zhou, “Large language models cannot self-correct reasoning yet,”
+International Conference on Learning Representations (ICLR), 2024,
+arXiv:2310.01798.
+[59] R. Kamoi, Y. Zhang, N. Zhang, J. Han, and R. Zhang, “When can LLMs
+actually correct their own mistakes? a critical survey of self-correction of
+LLMs,” Transactions of the Association for Computational Linguistics
+(TACL), vol. 12, pp. 1417–1440, 2024.
+[60] C. Snell, J. Lee, K. Xu, and A. Kumar, “Scaling LLM test-time compute
+optimally can be more effective than scaling model parameters,” arXiv
+preprint, 2024, arXiv:2408.03314.
+[61] N. Muennighoff, Z. Yang, W. Shi, X. L. Li, L. Fei-Fei, H. Hajishirzi,
+L. Zettlemoyer, P. Liang, E. Candès, and T. Hashimoto, “s1: Simple
+test-time scaling,” arXiv preprint, 2025, arXiv:2501.19393.
+[62] C. Finn, P. Abbeel, and S. Levine, “Model-agnostic meta-learning
+for fast adaptation of deep networks,” in International Conference on
+Machine Learning (ICML), 2017, arXiv:1703.03400.
+[63] A. Nichol, J. Achiam, and J. Schulman, “On first-order meta-learning
+algorithms,” arXiv preprint, 2018, arXiv:1803.02999.
+[64] T. M. Hospedales, A. Antoniou, P. Micaelli, and A. J. Storkey, “Meta-
+learning in neural networks: A survey,” IEEE Transactions on Pattern
+Analysis and Machine Intelligence (TPAMI), vol. 44, no. 9, pp. 5149–
+5169, 2022, arXiv:2004.05439.
+[65] S. Min, M. Lewis, L. Zettlemoyer, and H. Hajishirzi, “MetaICL:
+Learning to learn in context,” in Proceedings of the 2022 Conference
+of the North American Chapter of the Association for Computational
+Linguistics (NAACL), 2022, arXiv:2110.15943.
+[66] Y. Sun, X. Wang, Z. Liu, J. Miller, A. A. Efros, and M. Hardt, “Test-
+time training with self-supervision for generalization under distribution
+shifts,” in International Conference on Machine Learning (ICML), 2020,
+arXiv:1909.13231.
+[67] D. Wang, E. Shelhamer, S. Liu, B. Olshausen, and T. Darrell,
+“Tent: Fully test-time adaptation by entropy minimization,” in In-
+ternational Conference on Learning Representations (ICLR), 2021,
+arXiv:2006.10726.
+[68] C. A. E. Goodhart, “Problems of monetary management: The UK
+experience,” Monetary Theory and Practice: The UK Experience, pp.
+91–121, 1984.
+[69] D. Amodei, C. Olah, J. Steinhardt, P. Christiano, J. Schulman,
+and D. Mané, “Concrete problems in AI safety,” arXiv preprint
+arXiv:1606.06565, 2016.
+[70] J. Skalse, N. H. R. Howe, D. Krasheninnikov, and D. Krueger, “Defining
+and characterizing reward hacking,” in Advances in Neural Information
+Processing Systems (NeurIPS), 2022, arXiv:2209.13085.
+[71] A. Pan, K. Bhatia, and J. Steinhardt, “The effects of reward misspecifica-
+tion: Mapping and mitigating misaligned models,” in International Con-
+ference on Learning Representations (ICLR), 2022, arXiv:2201.03544.
+[72] L. Gao, J. Schulman, and J. Hilton, “Scaling laws for reward model
+overoptimization,” in International Conference on Machine Learning
+(ICML), 2023, arXiv:2210.10760.
+[73] S. Yang, S. C. Han, Y. Ding, S. Wang, and E. Hovy, “ToolTree: Efficient
+LLM agent tool planning via dual-feedback monte carlo tree search and
+bidirectional pruning,” 2026, iCLR 2026.
+[74] S. Zhao, J. Dang, and A. Grover, “Group preference optimization: Few-
+shot alignment of large language models,” in International Conference
+on Learning Representations (ICLR), 2024, arXiv:2310.11523.

@@ -1,0 +1,369 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "mixdown2/rubric_schema.json",
+  "title": "Mixdown2 Rubric Entry",
+  "description": "One self-contained rubric entry per source. See ARCHITECTURE.md for the model and INSTRUCTIONS.md for the operating procedure. All gradable items: scales (direction sliders), parts (fidelity sliders), values (proximity sliders), requirements (pass-line sliders). Values are 0-10 in half steps.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "version",
+    "rubric_id",
+    "class",
+    "intended_use",
+    "source",
+    "element_inventory",
+    "parts",
+    "aspects",
+    "limitations"
+  ],
+  "properties": {
+    "format": {
+      "const": "mixdown2"
+    },
+    "version": {
+      "type": "string",
+      "description": "Entry content version, e.g. \"1.0\"."
+    },
+    "rubric_id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]*$",
+      "description": "Stable id, e.g. \"joby_site_v2\"."
+    },
+    "class": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]*\\.[a-z][a-z0-9-]*$",
+      "description": "Source class, e.g. \"web-design.site\", \"graphic.poster\", \"guidelines.wcag22\"."
+    },
+    "intended_use": {
+      "enum": ["generate", "evaluate", "both"]
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode", "what", "when", "method", "gaps"],
+      "properties": {
+        "mode": {
+          "enum": ["capture", "ingest"],
+          "description": "capture = visual artifact; ingest = guideline document or structured spec."
+        },
+        "what": { "type": "string" },
+        "when": { "type": "string" },
+        "method": {
+          "type": "string",
+          "description": "How it was captured or read: sizes, tools, computed styles, parser."
+        },
+        "gaps": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "What was not captured or is unknown."
+        },
+        "notes": { "type": "string" }
+      }
+    },
+    "element_inventory": {
+      "type": "array",
+      "description": "Every element the entry speaks for. May be empty for pure guideline sources.",
+      "items": { "$ref": "#/$defs/element" }
+    },
+    "parts": {
+      "type": "array",
+      "description": "Signature moves and components. Count is open-ended: as many as the source has. May be empty for pure guideline sources.",
+      "items": { "$ref": "#/$defs/part" }
+    },
+    "aspects": {
+      "type": "array",
+      "description": "The seven canon aspects. May be empty for pure guideline sources.",
+      "items": { "$ref": "#/$defs/aspect" }
+    },
+    "requirements": {
+      "type": "array",
+      "description": "Items distilled from a guideline source (Mode B). Optional for visual sources.",
+      "items": { "$ref": "#/$defs/requirement" }
+    },
+    "limitations": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string" }
+    }
+  },
+  "anyOf": [
+    { "properties": { "parts": { "minItems": 1 } }, "required": ["parts"] },
+    { "properties": { "aspects": { "minItems": 1 } }, "required": ["aspects"] },
+    { "properties": { "requirements": { "minItems": 1 } }, "required": ["requirements"] }
+  ],
+  "$defs": {
+    "aspect_id": {
+      "enum": ["layout", "structure", "type", "color", "motion", "imagery", "copy"]
+    },
+    "element": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["element", "aspects"],
+      "properties": {
+        "element": { "type": "string" },
+        "aspects": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/aspect_id" }
+        },
+        "note": { "type": "string" }
+      }
+    },
+    "anchor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "value"],
+      "properties": {
+        "type": {
+          "enum": ["selector", "dom_region", "region", "clause", "page"]
+        },
+        "value": {
+          "type": "string",
+          "description": "Selector, region coordinates, clause reference, or page scope."
+        }
+      }
+    },
+    "check": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "check"],
+      "properties": {
+        "id": { "type": "string" },
+        "check": {
+          "type": "string",
+          "description": "A concrete yes/no observation, e.g. \"headline line 2 is stroke text, not fill\"."
+        },
+        "weight": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "default": 1
+        },
+        "critical": {
+          "type": "boolean",
+          "default": false,
+          "description": "Hard requirement: a failed critical check flags the item regardless of its score."
+        }
+      }
+    },
+    "part": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "kind", "description", "anchor", "recipe"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$" },
+        "name": { "type": "string" },
+        "kind": { "enum": ["move", "component"] },
+        "description": { "type": "string" },
+        "entry_test": {
+          "type": "string",
+          "description": "Why this is a move: distinctive, identity-carrying, fails the removal test."
+        },
+        "anchor": { "$ref": "#/$defs/anchor" },
+        "recipe": {
+          "type": "string",
+          "description": "How to build it."
+        },
+        "checks": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 5,
+          "items": { "$ref": "#/$defs/check" }
+        },
+        "evidence": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "notes": { "type": "string" }
+      }
+    },
+    "scale": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "poles", "value", "confidence"],
+      "properties": {
+        "id": {
+          "anyOf": [
+            {
+              "enum": [
+                "density",
+                "grid_discipline",
+                "symmetry",
+                "hierarchy_depth",
+                "rhythm",
+                "component_voice",
+                "scale_contrast",
+                "weight_voice",
+                "family_register",
+                "tracking_case",
+                "base_polarity",
+                "temperature",
+                "chroma",
+                "palette_width",
+                "contrast",
+                "surface_finish",
+                "energy",
+                "temperament",
+                "role",
+                "medium",
+                "treatment",
+                "framing",
+                "register",
+                "voice"
+              ]
+            },
+            { "pattern": "^x_[a-z0-9_]+$" }
+          ]
+        },
+        "poles": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": { "type": "string" },
+          "description": "First pole = 0, second pole = 10. Fixed direction."
+        },
+        "value": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "maximum": 10,
+          "multipleOf": 0.5,
+          "description": "Position 0-10 in half steps; null means not applicable (requires na_reason)."
+        },
+        "na_reason": { "type": "string" },
+        "evidence": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "confidence": { "enum": ["high", "medium", "low"] },
+        "note": { "type": "string" },
+        "checks": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 5,
+          "items": { "$ref": "#/$defs/check" }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": { "value": { "type": "null" } },
+            "required": ["value"]
+          },
+          "then": { "required": ["na_reason"] },
+          "else": {
+            "properties": { "evidence": { "minItems": 1 } }
+          }
+        }
+      ]
+    },
+    "value_item": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "slot", "kind", "value", "evidence"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$" },
+        "slot": { "type": "string", "description": "What setting this is, e.g. \"spacing_unit\"." },
+        "kind": {
+          "enum": ["number", "enum", "identity"],
+          "description": "identity values cannot average (font family, exact accent hex)."
+        },
+        "value": {
+          "type": ["number", "string", "array"],
+          "items": { "type": "string" }
+        },
+        "unit": { "type": "string" },
+        "tolerance_pct": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "Hit tolerance for number values, percent. Defaults to 10."
+        },
+        "usage": { "type": "string" },
+        "checks": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 5,
+          "items": { "$ref": "#/$defs/check" }
+        },
+        "evidence": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "rule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "rule"],
+      "properties": {
+        "kind": { "enum": ["always", "never"] },
+        "rule": { "type": "string" }
+      }
+    },
+    "aspect": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "scales", "values", "rules", "directives"],
+      "properties": {
+        "id": { "$ref": "#/$defs/aspect_id" },
+        "scales": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/scale" }
+        },
+        "values": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/value_item" }
+        },
+        "rules": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/rule" }
+        },
+        "directives": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "requirement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "clause", "statement", "requirement_kind", "pass_line", "evidence"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$" },
+        "clause": {
+          "type": "string",
+          "description": "Source reference, e.g. \"WCAG 2.2 SC 1.4.3\"."
+        },
+        "statement": { "type": "string" },
+        "requirement_kind": { "enum": ["must", "must_not", "threshold", "quality"] },
+        "value": {
+          "description": "Numeric threshold when the requirement fixes one, e.g. 4.5 for a 4.5:1 contrast ratio.",
+          "type": ["number", "string"]
+        },
+        "pass_line": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 10,
+          "multipleOf": 0.5,
+          "description": "Anchor where failing becomes passing. Default 5."
+        },
+        "level": {
+          "type": "string",
+          "description": "Optional tier tag from the source, e.g. \"AA\"."
+        },
+        "aspect": { "$ref": "#/$defs/aspect_id" },
+        "checks": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 5,
+          "items": { "$ref": "#/$defs/check" }
+        },
+        "evidence": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string" }
+        },
+        "notes": { "type": "string" }
+      }
+    }
+  }
+}

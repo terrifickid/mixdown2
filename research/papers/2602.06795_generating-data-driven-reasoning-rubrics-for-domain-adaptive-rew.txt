@@ -1,0 +1,1192 @@
+GENERATING DATA-DRIVEN REASONING RUBRICS
+FOR DOMAIN-ADAPTIVE REWARD MODELING
+Kate Sanders∗
+Johns Hopkins University
+ksande25@jhu.edu
+Nathaniel Weir
+Amazon Web Services
+nweir@amazon.com
+Sapana Chaudhary
+Amazon Web Services
+chausapa@amazon.com
+Kaj Bostrom
+Amazon Web Services
+bostromk@amazon.com
+Huzefa Rangwala
+Amazon Web Services
+rhuzefa@amazon.com
+ABSTRACT
+An impediment to using Large Language Models (LLMs) for reasoning output
+verification is that LLMs struggle to reliably identify errors in thinking traces,
+particularly in long outputs, domains requiring expert knowledge, and problems
+without verifiable rewards. We propose a data-driven approach to automatically
+construct highly granular reasoning error taxonomies to enhance LLM-driven er-
+ror detection on unseen reasoning traces. Our findings indicate that classification
+approaches that leverage these error taxonomies, or “rubrics”, demonstrate strong
+error identification compared to baseline methods in technical domains like cod-
+ing, math, and chemical engineering. These rubrics can be used to build stronger
+LLM-as-judge reward functions for reasoning model training via reinforcement
+learning. Experimental results show that these rewards have the potential to im-
+prove models’ task accuracy on difficult domains over models trained by general
+LLMs-as-judges by +45%, and approach performance of models trained by ver-
+ifiable rewards while using as little as 20% as many gold labels. Through our
+approach, we extend the usage of reward rubrics from assessing qualitative model
+behavior to assessing quantitative model correctness on tasks typically learned
+via RLVR rewards. This extension opens the door for teaching models to solve
+complex technical problems without a full dataset of gold labels, which are often
+highly costly to procure.
+1
+INTRODUCTION
+Using Large Language Models (LLMs) to dynamically self-correct thinking traces is a promising
+avenue for improving reasoning model performance on complex problems. LLM-as-a-judge veri-
+fication demonstrates performance benefits at inference time, where it is used to perform rejection
+sampling and value estimation of trajectories (Lightman et al., 2023b; Gu et al., 2025), as well as
+at training time, where it can function as an outcome reward model whose feedback informs model
+fine-tuning (Hosseini et al., 2024). However, many LLMs struggle to recognize errors reliably, es-
+pecially smaller architectures and those lacking domain-specific customization (Zhang et al., 2024;
+Lambert et al., 2025). This limitation impacts their viability in training settings and undercuts the
+perceived data efficiency benefits of LLM judges over other forms of supervised feedback.
+Some research suggests that to be effective at most forms of verification, LLMs require either exter-
+nal tools like search engines or large-scale fine-tuning on feedback data (Kamoi et al., 2024). These
+interventions are computationally costly and impact the efficiency of training and inference. Fur-
+thermore, feedback signals from approaches like preference mining and self-refinement are purely
+discriminative, which impacts their robustness to new reasoning outputs. Specifically, these signals
+do not create explicit mechanisms for determining why one output is preferable over another, and so
+it is difficult to distill a true model of the rules underlying the domain to instill in an LLM judge.
+∗Work done as an intern at AWS.
+1
+arXiv:2602.06795v1  [cs.CL]  6 Feb 2026
+
+Figure 1: We propose using a knowledge store of errors from inference rollouts to enhance LLM-
+driven reward functions for model training. We pass incorrect reasoning traces alongside ground-
+truth answers (Box A) to our “rubric generator” that extracts a set of organized failure modes learned
+from those incorrect traces (Box B). We then pass this rubric to a LLM classifier that identifies
+whether a reasoning trace will result in an incorrect answer to serve as a reward function (Box C).
+We seek a generative form of external feedback that provides the same benefits as these frameworks.
+We hypothesize that general-domain LLMs are more adept at recognizing task-specific reasoning
+errors when given explicit error patterns to check against, as opposed to detecting errors with only
+abstract guidance as to what they may look like. We draw inspiration from inverse-constitutional
+AI (Bai et al., 2022), which focuses on the problem of constructing constitutions, or lists of desider-
+ata, that LLMs should adhere to. We derive constitutions by directly extracting empirical errors
+made by a model in a given domain, resulting in a granular and representative knowledge store of
+potential errors learned from earlier instances. We refer to this store as a “rubric”: a list of error
+patterns that an LLM should systematically check for in new reasoning traces. We organize our
+domain-specific error taxonomies as a keyword-indexed text artifact, and use them to inform LLM
+verifiers during training, illustrated in Figure 1.
+We demonstrate that LLM judges equipped with rubrics directly constructed from individual in-
+stances of model failure can improve reasoning trace error classification accuracy by up to 11.6%
+in technical domains (math, coding, etc.) by improving error recall. We then establish that these
+enhanced judges can effectively train reasoning models in reinforcement learning settings using
+minimal ground truth labels, approaching downstream validation accuracy of a Qwen3-4B model
+fine-tuned with verifiable rewards while using less than 20% as many gold labels. Our findings sug-
+gest that rubric-enhanced LLM reward functions represent a promising direction for model training
+without humans in-the-loop or external feedback providing granular error signals.
+In summary, our contributions are:
+1. An extension of the inverse constitutional AI task to verifiable domains, in which the de-
+sired model behavior targeted by the constitution is correct reasoning processes leading to
+correct answers.
+2. An approach to automatically generate such constitutions, or rubrics, that generalizes to
+arbitrary technical domains and uses minimal gold labels.
+3. Empirical results demonstrating that these automatically generated rubrics improve trace
+correctness classification as well as downstream model task accuracy when the rubrics are
+used to generate RL reward signals.
+2
+
+2
+RELATED WORK
+2.1
+CONSTITUTIONAL AI
+Constitutional AI (CAI, Bai et al. (2022)) leverages a list of explicit governing principles (the “con-
+stitution”) to guide AI model behavior during data curation and preference tuning. This paradigm
+enables AI systems to proactively identify and correct undesirable outputs through self-critique.
+Constitutions can be used to synthesize preference data from LLMs and then train a “trait prefer-
+ence model” that scores model responses to encourage or discourage the explicitly stated behav-
+ior (Kundu et al., 2023). CAI can teach models safety policies (Guan et al., 2024; Mu et al., 2024)
+or other general principles (Fr¨anken et al., 2024). Our work can be considered a step towards auto-
+matically inducing constitutions of undesirable reasoning behaviors from a dataset and then using
+the constitution to inform a preference model. Other work has explored methods to discover traits
+that separate good behavior from bad behavior using a dataset, e.g. VibeCheck (Dunlap et al., 2025),
+which identifies user-aligned “vibe” statements, while Inverse Constitutional AI (ICAI; Findeis et al.
+(2025)) and C3AI (Kyrychenko et al., 2025) derive NL principles from annotated preference data.
+In contrast, our method uses data annotated only with end-task correctness, not preference, in mind.
+2.2
+ERROR TAXONOMIES
+A number of papers in topics adjacent to technical reasoning have touched on this notion of “er-
+ror taxonomies” beyond work in constitutional AI. Many of these papers derive similar ideas from
+agentic pipelines and robotics, establishing frameworks that are optimized for these domains but can
+still inspire more “reasoning”-centric work. REFLECT (Liu et al., 2023) collects hierarchical sum-
+maries of past experiences to inform failure analysis in robotics. Jain et al. (2022) use SVM bound-
+aries to identify captions in a dataset that “summarize” failure modes of ResNets. Tong et al. (2023)
+scrape datasets for “erroneous agreement” among outputs of generative multimodal frameworks and
+generate natural language descriptions of them, Sagar et al. (2024) use scraped errors alongside hu-
+man feedback to adjust models, and Cornelio & Diab (2024) introduce an online, neuro-symbolic
+failure identification and recovery framework. Weir et al. (2024) build on the rubric-adjacent argu-
+ment analysis work of Jansen et al. (2021) to assess the logical consistency of reasoning arguments
+via rubric-equipped LLMs, and Hashemi et al. (2024) use rubrics to improve human alignment of
+freeform generated text evaluations. Notably, Wu et al. (2024) introduce a method for improving
+self-correction of complex reasoning by self-asking verification questions based on identified key
+conditions. Our approach differs from these prior investigations in that it automatically collects
+and organizes granular error classes for reasoning tasks while targeting the complete and detailed
+coverage of error classes in an individual domain.
+2.3
+REWARD MODELING FOR REASONING MODELS
+Recent reward function approaches in reinforcement learning for LLMs and reasoning models in-
+clude a wide range of methods, spanning from rule-based metrics such as RLVR to learned reward
+models that can evaluate both process and outcomes of multi-step reasoning (Zhong et al., 2025).
+Rule-based rewards were critical to the development of “early” reasoning models (Guo et al., 2025),
+checking for accuracy as well as syntax. However, as rule-based rewards only work for verifiable do-
+mains, and may produce false negatives, models trained to assess the correctness of model responses
+have been adopted for more complex domains (Li et al., 2023; Liu et al., 2025).
+Lightman et al. (2023a)’s Verify Step by Step paper demonstrates the benefits of using process su-
+pervision, or providing feedback at each reasoning step, for improving LLM alignment on domains
+like math. Wang et al. (2023) extend this to function without human annotations by using automat-
+ically constructed step labels. Luo et al. (2023), Sun et al. (2023), and Yang et al. (2024) propose
+methods for using LLMs-as-judges for reward modeling during training, and RewardBench was in-
+troduced by Lambert et al. (2024) as a benchmark for reward models themselves. Sun et al. (2024)
+use human-written constitutions as reward models for tasks with non-verifiable rewards, and Cui
+et al. (2024) produce an LLM feedback dataset, promoting the importance of “scale and diversity”.
+Recently, researchers have begun to adopt rubric-based rewards, but this is so far predominantly
+constrained to human-generated rubrics (Jia et al., 2025).
+3
+
+3
+FORMULATING RUBRIC CONSTRUCTION
+Our goal in this paper is to develop a system that can autonomously extract reasoning errors from
+natural language reasoning traces produced by a reasoning model like DeepSeek-R1 (Guo et al.,
+2025) or Qwen (Yang et al., 2025) over a specific domain and organize them into a rubric. A rubric
+acts as a checklist where each item represents some catastrophic error, meaning that if a checklist
+item applies to a reasoning trace, the error in question is highly likely to cause the final answer
+to be incorrect. We center catastrophic errors to focus on, and hopefully mitigate, the measurable
+downstream performance impact of reasoning errors. An LLM judge, equipped with the rubric
+artifact for improved trace classification, takes a trace and runs through the rubric like a checklist,
+classifying traces with any rubric items “checked” as incorrect. This can then be installed as a
+reward function that applies this checklist on traces during training for model reinforcement learning,
+scoring a trace as “correct” only if no rubric items apply to it. We formulate the task of rubric
+construction below.
+Input
+Our inputs are training trace set S = {(qi, oi, ti, yi)}N
+i=1 and validation trace set S′ =
+{(q′
+i, t′
+i, y′
+i)}N′
+i=1 s.t. q ∈Q ∼D and q′ ∈Q′ ∼D, where:
+• q ∈Q are natural language strings that describe the parameters of a reasoning problem and serve
+as input to a reasoning model f.
+• Distribution D is some domain of reasoning problems that share some unknown error taxonomy.
+• o ∈O are correct ground truth solutions to the reasoning problems.
+• t ∈T are reasoning traces produced by the reasoning model. These are natural language strings
+that are generated by the model leading up to (and including) its final answer ˆoi = f(qi, ti).
+• yi ∈{0, 1} are binary correctness labels following some scoring function yi = g(oi, ˆoi). For
+example, g could be an LLM providing with a scoring prompt.
+Output
+Our desired output is a failure taxonomy Φ, which parameterizes the predefined trace
+classifier hΦ(ti) = ˆyi (distinct from our evaluation function g(oi, ˆoi) = yi). Φ is a set of rubric
+items ϕ, or natural language strings describing some behavior that can be observed in a hypothetical
+trace.
+Hierarchical organization
+As the resulting rubrics can be large, our error items are each labeled
+with a general keyword that helps an LLM map the correct rubric items to the relevant traces. Then,
+at inference time, the LLM judge first labels each trace with relevant keywords using the full list
+of keywords from the taxonomy, and then these labels can be used to filter which rubric items are
+compared against the traces in a second forward pass. Hierarchy details are elaborated in §4.
+4
+METHOD
+In this section, we detail how rubrics are generated. The system can be broken down into two
+core components: Trace compression (§4.1) and rubric item extraction (§4.2). We describe each
+component in detail alongside its motivation below. We provide an illustration of a generated rubric
+and its application in Figure 2.
+4.1
+TRACE COMPRESSION
+There is a distinction that needs to be made between the logical path to a solution, and the explo-
+ration process a model may undergo to arrive at that final solution. While in theory, the “optimal”
+reasoning trace is simply the former, in many models the exploration process is a core component
+enabling it to eventually converge to the correct answer. In some domains, unguided exploration
+is explicitly necessary to reach a well-formed solution. In open-ended philosophy problems, for
+example, multiple angles of an idea must be considered to arrive at a satisfactory answer.
+The errors that we aim to identify are those that directly and negatively impact the final solution,
+and so exploration of incorrect approaches that are not incorporated into the final solution should
+4
+
+Figure 2: Top: An excerpt from a rubric constructed from chemical engineering problems in the
+NaturalReasoning dataset, illustrating their hierarchical organization. Bottom: An sample classifi-
+cation made by Claude 3.5 Sonnet using the rubric (showing trace compression, keyword labeling,
+and rubric item application). The depicted keyword set and rubric items are subsets of the full sets.
+not be included in a rubric. However, this material makes up a large portion of traces outputted
+by some models, especially those trained primarily via self-supervised methods. Therefore, we
+first “compress” traces into summaries that outline all of the logical steps taken by the model that
+influence the eventual final answer. We accomplish this through an LLM call. The downstream
+impact of this compression is explored more in §C.
+4.2
+EXTRACTING RUBRIC ITEMS
+As the intended downstream use case of these generated rubrics is to serve as a resource for LLMs
+classifying trace correctness, the rubric items must be written such that they can easily be applied
+to new traces by LLMs. While rubric items must be detailed enough to be applied consistently by a
+judge model, they must be concise enough to not result in an overly long rubric, which increases the
+likelihood of application error unnecessarily. To enable rubrics to be long without impacting classifi-
+cation performance or compute, we aim to classify traces via two distinct classification stages: (1) A
+high-recall, low-granularity classification stage, followed by (2) a high-precision, high-granularity
+classification stage. This classification approach requires rubric items to comprise three distinct
+fields:
+1. The main error description: A simple, straightforward explanation (less than 25 words) de-
+scribing the error, and possibly a very brief overview of why it can occur.
+2. A keyword: A word or short phrase that can be used to identify traces that might be susceptible
+to the error. This should be low granularity and optimized for recall: If this keyword is not
+relevant to a trace, then the corresponding error cannot be applicable.
+3. Verification details: One or more descriptive explanations for how a model could tell if the
+error exists in that argument. If one of these descriptions matches up with the contents of a new
+reasoning argument, then that means the error has occurred in the trace.
+The classification approach using rubrics is illustrated in the bottom half of Figure 2. First, the com-
+pressed trace is compared against the full set of keywords, and appropriate keywords are tagged.
+Then, all rubric items associated with those keywords are presented to a model alongside the com-
+5
+
+Figure 3: Distribution of most applied rubric item keywords over a technical domain and non-
+technical (and qualitative) domain, alongside the top most-applied rubric item for each trace set.
+Both domain problems taken from the Meta NaturalReasoning dataset.
+pressed trace, and the classifier determines which ones (if any) apply to the trace.1 If a trace is
+tagged with any rubric items, our classifier labels it as incorrect.
+We extract these rubric items by first passing the incorrect (compressed) traces from the training set
+to an LLM alongside the problem they attempted to solve and its correct solution, when available.
+We ask the model to identify potential issues with the compressed trace that would cause it to
+produce the incorrect answer. We provide an example rubric item to guide the model’s output.
+To further reduce rubric size, we then prompt an LLM to group related keywords, which typically
+lowers the number of keywords overall by approx. 50%. A comparison of common keywords for
+technical and non-technical domains are shown in Figure 3.
+5
+EXPERIMENTS
+We aim to answer three main questions: (R1) Can rubric artifacts improve the specificity and over-
+all accuracy of an LLM trace correctness classifier? (R2) Can rubric-augmented classifiers make
+stronger reward functions than a traditional LLM-as-a-judge reward function? (R3) How do rubric-
+augmented reward functions compare against verifiable reward functions (e.g. string matching) on
+downstream task accuracy?
+We address these questions across two primary experiments: First, we assess how well rubric-
+augmented LLMs can classify reasoning trace correctness compared to standard LLMs (R1), and
+then we assess how well rubric-augmented LLMs can serve as reward signals during RL training
+compared to standard LLMs and verifiable reward setups (R2 and R3). Additional experimental
+details for these tasks are included in §B and §D.
+For experiments assessing rubric quality as an artifact for trace classification, we consider the fol-
+lowing metrics: Specificity, or
+T N
+F P +T N (the percentage of incorrect traces classified as incorrect by
+the LLM), balanced accuracy, or
+T N
+2(F P +T N) +
+T P
+2(T N+T P ) (the average of the specificity and re-
+call), and F0.5, (1 + β2)
+P R
+β2P +R where β = 0.5, P =
+T P
+T P +F P , and R is recall. This is the balanced
+precision and recall with additional weight on precision.
+5.1
+DATASETS
+Our primary data constraints are that the domains should be complex enough that they elicit suffi-
+ciently long traces, and that the answers to the problems should be verifiable in a relatively consistent
+and meaningful way. We explore classification behavior on more qualitative data in §B.5, but for
+main experiments, we select the following datasets:
+1When classifying unseen traces, the classifier is also given the trace the error item was extracted from as
+an example of an applicable reasoning pattern.
+6
+
+Figure 4: Experiment 1 ablation: # of
+rubric items vs. classification specificity.
+SWE-Bench (Jimenez et al., 2024) tests our approach
+in the domain of coding and software development.
+SWE-Bench is a collection of issue-pull request pairs
+from GitHub repositories that evaluates Python code
+patches via a set of unit tests.
+NuminaMath (Li
+et al., 2024) tests complex mathematical reasoning. Nu-
+minaMath is a collection of high school/competition-
+level math problems paired with chain-of-thought style
+ground truth solutions collected via PDF scanning. We
+filter the dataset for problems labeled as calculus, ge-
+ometry, and number theory. Finally, we extract a sub-
+set of chemical engineering problems from Meta’s Nat-
+uralReasoning (Yuan et al., 2025) dataset for more
+open-ended problem-solution pairs. NaturalReasoning
+is a broad collection of problems from various disciplines ranging from social sciences, coding,
+math, physical sciences, and humanities.
+5.2
+EXPERIMENT 1: CLASSIFYING REASONING ERRORS
+We evaluate the performance of a rubric-augmented LLM on identifying traces that lead to incorrect
+answers. This experiment targets R1, or whether rubric artifacts can improve the specificity and
+accuracy of an LLM-based trace correctness classifier.
+Data
+We collect long-form reasoning traces for each dataset listed in the previous section. SWE-
+Bench traces are generated with a tool-calling variant of Claude 3.5 Haiku 2, and NuminaMath and
+NaturalReasoning traces are generated with DeepSeek-R1 (Guo et al., 2025), sourced from existing
+HuggingFace resource datasets 3 4. For NuminaMath and NaturalReasoning, R1-generated final
+answers are scored as correct or incorrect by a Claude 3.5 Sonnet model that is provided access to
+the question, R1 answer, and ground truth solution. This prompt is designed to frame the scoring
+task as a homework grading scenario. For each domain, we sample 450 to 800 problems, depending
+on data availability, and split 80/20 between train and validation.
+Methods
+For each domain, a rubric is constructed using the incorrect traces from the training
+question-trace pairs from each dataset with Claude 3.5 Sonnet v2, resulting in rubrics of approxi-
+mately 250 items each. Keywords are illustrated in Figure 3. Keywords are not clustered for Nu-
+minaMath due to the narrow range of problem types, keyword clustering influence on performance
+is explored in §C. We compare a rubric-augmented LLM classifier against a standard LLM (using a
+prompt with no rubric). For LLM calls, we use Claude 3.5 Sonnet v25.
+The baseline LLM classifier judges traces using a single prompt6, while the rubric-augmented clas-
+sifier use a two-stage classification pipeline. In the first pass, the classifier identifies which keywords
+generated alongside rubric items map to each validation trace, and then in the second pass, all rubric
+items associated with the mapped keywords are compiled into a mini-rubric that is compared against
+the reasoning trace. If any of the rubric items are tagged by the classifier as applying to the trace,
+the trace is marked as incorrect. If no items are applied, the trace is marked as correct.
+Results
+Experimental results are included in Figure 5. The results illustrate that the rubric aug-
+mentation can be highly effective at improving specificity, or recognizing when an incorrect trace is
+incorrect. The rubric-augmented classifier also consistently results in higher overall balanced accu-
+racy when compared against the baseline classifier, although this margin is generally smaller. These
+results clearly illustrate the strong tradeoff between specificity and recall, or the ability to correctly
+classify correct traces. Errors in reasoning traces do not always negatively impact the downstream fi-
+2Link to SWE-Bench submission link
+3Link to NuminaMath source
+4NaturalReasoning source
+5Link to Claude 3.5 model card
+6Some SWE-Bench traces were longer than the model’s context size. The prefixes of these traces were cut
+s.t. they could fit within the model’s context window.
+7
+
+Figure 5: Rubric-augmented Claude 3.5 Sonnet outperforms standard prompted Sonnet at identify-
+ing incorrect reasoning traces across three diverse domains: SWE-Bench (SB), NuminaMath (NM),
+and chemical engineering problems from NaturalReasoning (NR). We present balanced accuracy
+(mean accuracy with correct and incorrect traces weighted equally), specificity (# of incorrect traces
+classified as incorrect), and F0.5 (measuring precision and recall with additional precision weight).
+nal answer, as the relationships between individual model steps are often tenuous and complex Levy
+et al. (2025). We believe that jointly optimizing specificity and recall further in trace classification
+is an exciting direction for future research.
+5.3
+EXPERIMENT 2: RUBRIC REWARD FUNCTIONS
+Overview
+Current approaches to reward modeling for reinforcement learning with language mod-
+els often rely on simple evaluation metrics that focus primarily on the correctness of final answers
+against ground truth solutions, requiring a large set of verifiable ground truth solutions or compute-
+intensive answer verification systems. By enhancing the capacity of LLM judges to reliably evaluate
+reasoning traces, we can develop more effective reward functions that optimize not just for correct
+answers but for sound reasoning processes using a small set of ground truth solutions. In this sec-
+tion, we explore how our rubric-augmented trace classifiers can be used to improve RL training in
+complex domains where ground truth labels are scarce. This experiment targets R2 and R3: We
+assess whether a rubric-augmented classifier’s ability to act as a reward function for RL training can
+improve downstream task accuracy over a standard LLM or verifiable rewards.
+Figure 6: Time (seconds) per step in Ex-
+periment 2 across reward methods.
+This
+highlights that the computational cost of the
+rubric method is not significant compared to
+the baseline classifier.
+Data
+We perform this experiment in the math and
+coding domains, as they enable explicit verifiable re-
+wards for a completely grounded comparison (inde-
+pendent of LLMs) against the new LLM-based re-
+ward approach. For each of these datasets, we first
+fine-tune a Qwen3-4B model (thinking mode) (Yang
+et al., 2025) using SFT with a subset of 1.6K sam-
+ples of question-ground truth solution pairs, using a
+cross-entropy loss and a learning rate of 1e-6. We
+fine-tune for only one epoch as convergence oc-
+curs quickly for these domains due to limited drift
+from the original pretraining data.
+For Numina-
+Math, we partition the remaining dataset on problem
+type and use it to randomly sample a second subset
+of 1.4K training problems and 340 validation prob-
+lems to serve as our (disjoint) reinforcement learning
+dataset. For SWE-Bench, we sample 1.4K problems
+from the train dataset for training and 80 problems
+from the test set for validation.7
+7Data limited to shorter inputs (less than 25000 characters for RL and 35000 characters for rubric construc-
+tion for memory and compute efficiency).
+8
+
+Baseline Models
+RL w/ GT
+RL w/o GT
+Benchmark
+Sonnet
+R1
+Haiku
+Mistral
+VR
+No RL
+BL
+Rubric
+Model Size10
+∼100B+
+37B
+∼20B+
+7B
+4B
+4B
+4B
+4B (Ours)
+NM (Acc)
+21.7
+15.5
+16.3
+3.7
+16.1
+5.5
+10.5
+15.2
+SB (Acc)
+28.8
+8.8
+1.3
+0.0
+n/a
+0.0
+0.0
+2.5
+SB (Comp)
+77.5
+30.0
+2.5
+15.0
+n/a
+0.0
+2.5
+20.0
+Table 1: Validation accuracy and patch completion results post-RL training demonstrate that the
+rubric-augmented LLM-based reward function produces models with higher output quality than the
+baseline LLM reward function (using a prompt with no error rubric) on both domains, as well as the
+standard verifiable rewards approach on the math domain. The rubric-augmented reward function
+performs best when paired with a penalization term that discourages overly short reasoning traces.
+Training Setup
+We train Qwen3-4B using the
+DAPO RL algorithm (Yu et al., 2025). For DAPO, the model was configured with a maximum
+response length of 5120 tokens for math and 10000 tokens for coding. For our advantage estima-
+tion, we employed GRPO. Models are trained on 8 40GB Nvidia A100s. For our validation reward
+on NuminaMath we used MathVerify package 8.
+Figure 7: Train/validation for rubric rewards
+with and without a trace length penalty.
+Methods
+As comparison models,
+we include
+Claude 3.7 Sonnet, Claude 3.5 Haiku, DeepSeek-R1,
+and Mistral-7B9. We again cut off math responses at
+5k tokens and coding responses at 10k. For each do-
+main, we use the fine-tuned Qwen3-4B model (post-
+SFT, pre-DAPO) to generate traces for a rubric gen-
+eration dataset.
+For math we generate traces us-
+ing a sample of our RL training problems set and
+for SWE-Bench use another subset of the original
+dataset’s test data (as these problems are verifiable,
+unlike the train set) and verify them with ground
+truth answers to produce a set of 200 verifiably in-
+correct traces. Rubrics are generated with these in-
+correct trace sets using Claude 3.5 Sonnet v2, fol-
+lowing the setup detailed in the previous experiment.
+Due to the brevity of the produced traces post-fine-
+tuning, we omit the trace compression step before
+extracting rubric items. We compare three different
+training reward functions:
+Gold Match is identical to the validation reward
+function. Model responses are taken as-is and com-
+pared against a ground-truth answer using MathVer-
+ify. SWE-Bench version is not included due to high
+resource costs of running the benchmark unit tests
+in an RL setting. Baseline Classifier replicates the
+baseline classifier used in Experiment 1 using Ama-
+zon Nova Lite as the LLM judge.11 Provided with
+the question and model response, the LLM assesses
+whether or not the answer is likely to be correct or
+not, outputting binary labels. Rubric-Augmented
+Classifier replicates the rubric classifier used in the
+8https://github.com/huggingface/Math-Verify
+9Link to Mistral model card. Mistral traces are cut off at 5k for both domains.
+10Claude model parameter counts are reported as a rough, estimated lower bound, sourced here. We report
+the number of activated paramers at runtime, so report 37B for R1 instead of 671B.
+11Link to Amazon Nova model.
+9
+
+classification experiments (§5.2), also using Amazon Nova Lite with a rubric constructed by Claude
+3.5 Sonnet, detailed above and also using binary [0, 1] integer labels depending on the trace correct-
+ness classification. As with the rubric construction, we omit the trace compression step at inference
+time.
+Results
+Results are included in Table 1. Timing information is shown in Figure 6. For both
+datasets we report validation accuracy, and for SWE-Bench we also report completed patch rate
+(the number of not-empty patches that do not cause an execution error) due to task difficulty and
+low performance on final patch correctness of most of the tested models. We report the highest
+performance achieved during training (computed every ten steps over the full validation set for each
+domain). The higher performance of the rubric-augmented LLM reward on both domains indi-
+cates that it is a strong alternative to traditional training methods while requiring significantly fewer
+ground truth labels: The rubric method approaches the verifiable rewards setup for NuminaMath
+and improves patch completion percentage by a full 17.5% over the baseline for SWE-Bench, no-
+tably outperforming the larger Claude 3.5 Haiku model on both metrics. We hypothesize that further
+investigation into leveraging rubrics as an artifact to improve reward functions can yield greater per-
+formance improvements, such as incorporating other qualitative feedback signals, indicated by the
+improvement achieved by adding a trace length penalty in Figure 7.
+6
+CONCLUSION
+This work explore methods to automatically create domain-specific reasoning error taxonomies,
+significantly enhancing the capability of LLMs to identify their own errors and addressing a fun-
+damental challenge in employing LLM-as-judge frameworks. This methodology reduces the need
+for extensive manual curation of gold labels while accounting for the unique reasoning patterns and
+potential pitfalls characteristic of each domain.
+Our work enables efforts in training reasoning models in domains where ground truth data is ambigu-
+ous or expensive to obtain. By providing a structured framework for error identification requiring
+only a few gold labels, we address a critical bottleneck in the development of LLMs for specialized
+knowledge domains. The potential for these rubric-enhanced judges to support human-AI collabo-
+rative reasoning is a line of exciting future work enabled by this research.
+REFERENCES
+Yuntao Bai, Saurav Kadavath, Sandipan Kundu, Amanda Askell, Jackson Kernion, Andy Jones,
+Anna Chen, Anna Goldie, Azalia Mirhoseini, Cameron McKinnon, et al. Constitutional ai: Harm-
+lessness from ai feedback. arXiv preprint arXiv:2212.08073, 2022.
+Cristina Cornelio and Mohammed Diab. Recover: A neuro-symbolic framework for failure detection
+and recovery, 2024. URL https://arxiv.org/abs/2404.00756.
+Ganqu Cui, Lifan Yuan, Ning Ding, Guanming Yao, Bingxiang He, Wei Zhu, Yuan Ni, Guotong Xie,
+Ruobing Xie, Yankai Lin, Zhiyuan Liu, and Maosong Sun. Ultrafeedback: Boosting language
+models with scaled ai feedback, 2024. URL https://arxiv.org/abs/2310.01377.
+Lisa Dunlap, Krishna Mandal, Trevor Darrell, Jacob Steinhardt, and Joseph E Gonzalez. Vibecheck:
+Discover and quantify qualitative differences in large language models, 2025. URL https:
+//arxiv.org/abs/2410.12851.
+Arduin Findeis, Timo Kaufmann, Eyke H¨ullermeier, Samuel Albanie, and Robert Mullins.
+In-
+verse constitutional ai: Compressing preferences into principles, 2025. URL https://arxiv.
+org/abs/2406.06560.
+Jan-Philipp Fr¨anken, Eric Zelikman, Rafael Rafailov, Kanishk Gandhi, Tobias Gerstenberg, and
+Noah D. Goodman. Self-supervised alignment with mutual information: Learning to follow prin-
+ciples without preference labels, 2024. URL https://arxiv.org/abs/2404.14313.
+Jiawei Gu, Xuhui Jiang, Zhichao Shi, Hexiang Tan, Xuehao Zhai, Chengjin Xu, Wei Li, Yinghan
+Shen, Shengjie Ma, Honghao Liu, Saizhuo Wang, Kun Zhang, Yuanzhuo Wang, Wen Gao, Lionel
+10
+
+Ni, and Jian Guo. A survey on llm-as-a-judge, 2025. URL https://arxiv.org/abs/
+2411.15594.
+Melody Y Guan, Manas Joglekar, Eric Wallace, Saachi Jain, Boaz Barak, Alec Helyar, Rachel Dias,
+Andrea Vallone, Hongyu Ren, Jason Wei, et al. Deliberative alignment: Reasoning enables safer
+language models. arXiv preprint arXiv:2412.16339, 2024.
+Daya Guo, Dejian Yang, Haowei Zhang, Junxiao Song, Ruoyu Zhang, Runxin Xu, Qihao Zhu,
+Shirong Ma, Peiyi Wang, Xiao Bi, et al. Deepseek-r1: Incentivizing reasoning capability in llms
+via reinforcement learning. arXiv preprint arXiv:2501.12948, 2025.
+Helia Hashemi, Jason Eisner, Corby Rosset, Benjamin Van Durme, and Chris Kedzie.
+Llm-
+rubric: A multidimensional, calibrated approach to automated evaluation of natural language
+texts. In Proceedings of the 62nd Annual Meeting of the Association for Computational Lin-
+guistics (Volume 1: Long Papers), pp. 13806–13834. Association for Computational Linguistics,
+2024. doi: 10.18653/v1/2024.acl-long.745. URL http://dx.doi.org/10.18653/v1/
+2024.acl-long.745.
+Arian Hosseini, Xingdi Yuan, Nikolay Malkin, Aaron Courville, Alessandro Sordoni, and Rishabh
+Agarwal. V-STar: Training verifiers for self-taught reasoners. In First Conference on Language
+Modeling, 2024. URL https://openreview.net/forum?id=stmqBSW2dV.
+Saachi Jain, Hannah Lawrence, Ankur Moitra, and Aleksander Madry. Distilling model failures as
+directions in latent space, 2022. URL https://arxiv.org/abs/2206.14754.
+Peter Alexander Jansen, Kelly Smith, Dan Moreno, and Huitzilin Ortiz. On the challenges of evalu-
+ating compositional explanations in multi-hop inference: Relevance, completeness, and expert
+ratings.
+ArXiv, abs/2109.03334, 2021.
+URL https://api.semanticscholar.org/
+CorpusID:237439283.
+Ruipeng Jia, Yunyi Yang, Yongbo Gai, Kai Luo, Shihao Huang, Jianhe Lin, Xiaoxi Jiang, and
+Guanjun Jiang. Writing-zero: Bridge the gap between non-verifiable tasks and verifiable rewards,
+2025. URL https://arxiv.org/abs/2506.00103.
+Carlos E. Jimenez, John Yang, Alexander Wettig, Shunyu Yao, Kexin Pei, Ofir Press, and Karthik
+Narasimhan. Swe-bench: Can language models resolve real-world github issues?, 2024. URL
+https://arxiv.org/abs/2310.06770.
+Ryo Kamoi, Yusen Zhang, Nan Zhang, Jiawei Han, and Rui Zhang. When can LLMs actually correct
+their own mistakes? a critical survey of self-correction of LLMs. Transactions of the Association
+for Computational Linguistics, 12:1417–1440, 2024. doi: 10.1162/tacl a 00713. URL https:
+//aclanthology.org/2024.tacl-1.78/.
+Sandipan Kundu, Yuntao Bai, Saurav Kadavath, Amanda Askell, Andrew Callahan, Anna Chen,
+Anna Goldie, Avital Balwit, Azalia Mirhoseini, Brayden McLean, Catherine Olsson, Cassie
+Evraets, Eli Tran-Johnson, Esin Durmus, Ethan Perez, Jackson Kernion, Jamie Kerr, Ka-
+mal Ndousse, Karina Nguyen, Nelson Elhage, Newton Cheng, Nicholas Schiefer, Nova Das-
+Sarma, Oliver Rausch, Robin Larson, Shannon Yang, Shauna Kravec, Timothy Telleen-Lawton,
+Thomas I. Liao, Tom Henighan, Tristan Hume, Zac Hatfield-Dodds, S¨oren Mindermann, Nicholas
+Joseph, Sam McCandlish, and Jared Kaplan. Specific versus general principles for constitutional
+ai, 2023. URL https://arxiv.org/abs/2310.13798.
+Yara Kyrychenko, Ke Zhou, Edyta Bogucka, and Daniele Quercia. C3ai: Crafting and evaluat-
+ing constitutions for constitutional ai. In Proceedings of the ACM on Web Conference 2025,
+WWW ’25, pp. 3204–3218, New York, NY, USA, 2025. Association for Computing Machin-
+ery. ISBN 9798400712746. doi: 10.1145/3696410.3714705. URL https://doi.org/10.
+1145/3696410.3714705.
+Nathan Lambert, Valentina Pyatkin, Jacob Morrison, LJ Miranda, Bill Yuchen Lin, Khyathi
+Chandu, Nouha Dziri, Sachin Kumar, Tom Zick, Yejin Choi, Noah A. Smith, and Hannaneh
+Hajishirzi.
+Rewardbench: Evaluating reward models for language modeling, 2024.
+URL
+https://arxiv.org/abs/2403.13787.
+11
+
+Nathan Lambert, Valentina Pyatkin, Jacob Morrison, LJ Miranda, Bill Yuchen Lin, Khyathi Chandu,
+Nouha Dziri, Sachin Kumar, Tom Zick, Yejin Choi, Noah A. Smith, and Hannaneh Hajishirzi.
+RewardBench: Evaluating reward models for language modeling. In Luis Chiruzzo, Alan Rit-
+ter, and Lu Wang (eds.), Findings of the Association for Computational Linguistics: NAACL
+2025, pp. 1755–1797, Albuquerque, New Mexico, April 2025. Association for Computational
+Linguistics. ISBN 979-8-89176-195-7. doi: 10.18653/v1/2025.findings-naacl.96. URL https:
+//aclanthology.org/2025.findings-naacl.96/.
+Mosh Levy, Zohar Elyoseph, and Yoav Goldberg. Humans perceive wrong narratives from ai rea-
+soning texts, 2025. URL https://arxiv.org/abs/2508.16599.
+Jia Li, Edward Beeching, Lewis Tunstall, Ben Lipkin, Roman Soletskyi, Shengyi Huang, Kashif
+Rasul, Longhui Yu, Albert Q Jiang, Ziju Shen, et al. Numinamath: The largest public dataset in
+ai4maths with 860k pairs of competition math problems and solutions. Hugging Face repository,
+13(9):9, 2024.
+Junlong Li, Shichao Sun, Weizhe Yuan, Run-Ze Fan, Hai Zhao, and Pengfei Liu. Generative judge
+for evaluating alignment, 2023. URL https://arxiv.org/abs/2310.05470.
+Hunter Lightman, Vineet Kosaraju, Yura Burda, Harri Edwards, Bowen Baker, Teddy Lee, Jan
+Leike, John Schulman, Ilya Sutskever, and Karl Cobbe. Let’s verify step by step, 2023a. URL
+https://arxiv.org/abs/2305.20050.
+Hunter Lightman, Vineet Kosaraju, Yuri Burda, Harrison Edwards, Bowen Baker, Teddy Lee, Jan
+Leike, John Schulman, Ilya Sutskever, and Karl Cobbe. Let’s verify step by step. In The Twelfth
+International Conference on Learning Representations, 2023b.
+Shudong Liu, Hongwei Liu, Junnan Liu, Linchen Xiao, Songyang Gao, Chengqi Lyu, Yuzhe Gu,
+Wenwei Zhang, Derek F. Wong, Songyang Zhang, and Kai Chen. Compassverifier: A unified and
+robust verifier for llms evaluation and outcome reward, 2025. URL https://arxiv.org/
+abs/2508.03686.
+Zeyi Liu, Arpit Bahety, and Shuran Song.
+Reflect: Summarizing robot experiences for failure
+explanation and correction, 2023. URL https://arxiv.org/abs/2306.15724.
+Haipeng Luo, Qingfeng Sun, Can Xu, Pu Zhao, Jianguang Lou, Chongyang Tao, Xiubo Geng, Qing-
+wei Lin, Shifeng Chen, and Dongmei Zhang. Wizardmath: Empowering mathematical reasoning
+for large language models via reinforced evol-instruct. arXiv preprint arXiv:2308.09583, 2023.
+Tong Mu, Alec Helyar, Johannes Heidecke, Joshua Achiam, Andrea Vallone, Ian Kivlichan, Molly
+Lin, Alex Beutel, John Schulman, and Lilian Weng. Rule based rewards for language model
+safety. Advances in Neural Information Processing Systems, 37:108877–108901, 2024.
+Som Sagar, Aditya Taparia, and Ransalu Senanayake. Failures are fated, but can be faded: Char-
+acterizing and mitigating unwanted behaviors in large-scale vision and language models, 2024.
+URL https://arxiv.org/abs/2406.07145.
+Zhiqing Sun, Sheng Shen, Shengcao Cao, Haotian Liu, Chunyuan Li, Yikang Shen, Chuang Gan,
+Liang-Yan Gui, Yu-Xiong Wang, Yiming Yang, et al. Aligning large multimodal models with
+factually augmented rlhf. arXiv preprint arXiv:2309.14525, 2023.
+Zhiqing Sun, Yikang Shen, Hongxin Zhang, Qinhong Zhou, Zhenfang Chen, David Cox, Yiming
+Yang, and Chuang Gan. Salmon: Self-alignment with instructable reward models, 2024. URL
+https://arxiv.org/abs/2310.05910.
+Shengbang Tong, Erik Jones, and Jacob Steinhardt. Mass-producing failures of multimodal systems
+with language models. Advances in Neural Information Processing Systems, 36:29292–29322,
+2023.
+Peiyi Wang, Lei Li, Zhihong Shao, RX Xu, Damai Dai, Yifei Li, Deli Chen, Yu Wu, and Zhifang
+Sui. Math-shepherd: Verify and reinforce llms step-by-step without human annotations. arXiv
+preprint arXiv:2312.08935, 2023.
+12
+
+Nathaniel Weir, Kate Sanders, Orion Weller, Shreya Sharma, Dongwei Jiang, Zhengping Jiang,
+Bhavana Dalvi Mishra, Oyvind Tafjord, Peter Jansen, Peter Clark, and Benjamin Van Durme.
+Enhancing systematic decompositional natural language inference using informal logic, 2024.
+URL https://arxiv.org/abs/2402.14798.
+Jiageng Wu, Xian Wu, Zhaopeng Qiu, Minghui Li, Shixu Lin, Yingying Zhang, Yefeng Zheng,
+Changzheng Yuan, and Jie Yang. Large language models leverage external knowledge to ex-
+tend clinical insight beyond language boundaries. Journal of the American Medical Informatics
+Association, 31(9):2054–2064, 2024.
+An Yang, Beichen Zhang, Binyuan Hui, Bofei Gao, Bowen Yu, Chengpeng Li, Dayiheng Liu, Jian-
+hong Tu, Jingren Zhou, Junyang Lin, et al. Qwen2. 5-math technical report: Toward mathematical
+expert model via self-improvement. arXiv preprint arXiv:2409.12122, 2024.
+An Yang, Anfeng Li, Baosong Yang, Beichen Zhang, Binyuan Hui, Bo Zheng, Bowen Yu, Chang
+Gao, Chengen Huang, Chenxu Lv, Chujie Zheng, Dayiheng Liu, Fan Zhou, Fei Huang, Feng Hu,
+Hao Ge, Haoran Wei, Huan Lin, Jialong Tang, Jian Yang, Jianhong Tu, Jianwei Zhang, Jianxin
+Yang, Jiaxi Yang, Jing Zhou, Jingren Zhou, Junyang Lin, Kai Dang, Keqin Bao, Kexin Yang,
+Le Yu, Lianghao Deng, Mei Li, Mingfeng Xue, Mingze Li, Pei Zhang, Peng Wang, Qin Zhu, Rui
+Men, Ruize Gao, Shixuan Liu, Shuang Luo, Tianhao Li, Tianyi Tang, Wenbiao Yin, Xingzhang
+Ren, Xinyu Wang, Xinyu Zhang, Xuancheng Ren, Yang Fan, Yang Su, Yichang Zhang, Yinger
+Zhang, Yu Wan, Yuqiong Liu, Zekun Wang, Zeyu Cui, Zhenru Zhang, Zhipeng Zhou, and Zihan
+Qiu. Qwen3 technical report, 2025. URL https://arxiv.org/abs/2505.09388.
+Qiying Yu, Zheng Zhang, Ruofei Zhu, Yufeng Yuan, Xiaochen Zuo, Yu Yue, Weinan Dai, Tiantian
+Fan, Gaohong Liu, Lingjun Liu, et al. Dapo: An open-source llm reinforcement learning system
+at scale. arXiv preprint arXiv:2503.14476, 2025.
+Weizhe Yuan, Jane Yu, Song Jiang, Karthik Padthe, Yang Li, Ilia Kulikov, Kyunghyun Cho, Dong
+Wang, Yuandong Tian, Jason E Weston, et al. Naturalreasoning: Reasoning in the wild with 2.8
+m challenging questions. arXiv preprint arXiv:2502.13124, 2025.
+Yunxiang Zhang, Muhammad Khalifa, Lajanugen Logeswaran, Jaekyeom Kim, Moontae Lee,
+Honglak Lee, and Lu Wang. Small language models need strong verifiers to self-correct rea-
+soning. In Lun-Wei Ku, Andre Martins, and Vivek Srikumar (eds.), Findings of the Associa-
+tion for Computational Linguistics: ACL 2024, pp. 15637–15653, Bangkok, Thailand, August
+2024. Association for Computational Linguistics. doi: 10.18653/v1/2024.findings-acl.924. URL
+https://aclanthology.org/2024.findings-acl.924/.
+Jialun Zhong, Wei Shen, Yanzeng Li, Songyang Gao, Hua Lu, Yicheng Chen, Yang Zhang, Wei
+Zhou, Jinjie Gu, and Lei Zou. A comprehensive survey of reward models: Taxonomy, applica-
+tions, challenges, and future, 2025. URL https://arxiv.org/abs/2504.12328.
+13
+
+A
+ADDITIONAL BASELINE EXPERIMENTS
+We evaluated a range of baseline prompts to compare against in our experiments detailed in §5.2 and
+§5.3. In Table 2, we report our primary classification metrics for a representative set of 6 baseline
+approaches. These approaches are:
+1. Baseline: The baseline used in the main experiments, alongside the full model reasoning trace.
+The classifier is simply asked whether, given the model output and the original question, the full
+reasoning trace results in a correct answer or not.
+2. Baseline Alternate 1: The same setup as Baseline, but only the first 75% of the trace is presented
+to the classifier (determined by line count). The motivation behind this is that, empirically, the
+baseline classifier is highly likely to score a trace as correct if it appears to have converged on a
+final answer, regardless of answer soundness. By omitting the last decisions made by the model
+in its thought process, the overall error specificity is likely to increase.
+3. Baseline Alternate 2: Uses alternate prompts. Following the logic detailed for Alternate 1, we
+provide the full trace, but tell the classifier model that it is only a snippet of the full reasoning
+passage.
+4. Baseline Alternate 3: The same setup as Alternate 2, but the last 75% of the trace is again cut
+off as in Alternate 1.
+5. Baseline Alternate 4: Uses (different) alternate prompts. The prompt indicates that only a por-
+tion of the reasoning trace is provided, but instead of asking if the trace will result in a correct
+output, asks whether the model should continue thinking or provide an answer immediately. The
+full trace is provided.
+6. Baseline Alternate 5: The same setup as Alternate 4, but the trace is cut off in the manner
+described in Alternate 3 and Alternate 1.
+SWE-Bench
+NuminaMath
+NaturalReasoning
+Domain
+BA
+S
+F0.5
+BA
+S
+F0.5
+BA
+S
+F0.5
+Rubric
+.677
+.634
+.625
+.586
+.613
+.745
+.712
+.825
+.637
+Baseline
+.561
+.122
+.526
+.538
+.161
+.791
+.679
+.777
+.582
+BL Alt. 1
+.497
+.463
+.452
+.538
+.258
+.777
+.674
+.893
+.628
+BL Alt. 2
+.561
+.122
+.526
+.527
+.129
+.789
+.697
+.777
+.601
+BL Alt. 3
+.442
+.415
+.399
+.533
+.216
+.780
+.689
+.787
+.596
+BL Alt. 4
+.537
+.073
+.513
+.548
+.290
+.780
+.598
+.524
+.464
+BL Alt. 5
+.444
+.732
+.260
+.511
+.355
+.736
+.546
+.728
+.405
+Table 2: Alternate baselines compared against the rubric approach and the primary baseline with
+alternate prompts. All experiments are run with Claude 3.5 Sonnet. BA = Balanced Accuracy and S
+= Specificity.
+Generally, the original baseline method achieves a strong balance between balanced accuracy and
+F0.5 score across the three domains compared to the other methods. As shown in the results, there
+is a clear tradeoff between the different primary metrics. As hypothesized, only providing the first
+75% of the trace increases specificity, but generally negatively impacts balanced accuracy and F0.5.
+However, none of the baseline approaches outperform the rubric method on more than one of the
+three metrics for any domain, indicating that the rubric approach is generally superior in terms of
+error identification for technical content.
+Additionally, we re-ran the classification experiment using an open-source model, Qwen3-235b, for
+both rubric generation and classification. We report these results alongside the Claude 3.5 Sonnet
+results in Table 3.
+14
+
+SWE-Bench
+NuminaMath
+NaturalReasoning
+Domain
+BA
+S
+F0.5
+BA
+S
+F0.5
+BA
+S
+F0.5
+Claude Baseline
+.561
+.122
+.526
+.538
+.161
+.791
+.679
+.777
+.582
+Claude Rubric
+.677
+.634
+.625
+.586
+.613
+.745
+.712
+.825
+.637
+Qwen Baseline
+.634
+.268
+.571
+.526
+.108
+.791
+.600
+.272
+.456
+Qwen Rubric
+.536
+.854
+.417
+.544
+.231
+.786
+.674
+.476
+.518
+Table 3: Open-source classification results.
+B
+RUBRIC ANALYSIS
+B.1
+KEYWORD VISUALIZATION
+Below in Figure 8 we provide histograms of the top 20 most common keywords (in terms of # of
+rubric items, as opposed to in terms of the number of applied rubric items over the validation set of
+traces as in Figure 3) for the rubrics produced in §5.2.
+Figure 8: Frequency of top twenty keywords from generated rubrics on target technical domains, in
+terms of the total number of rubric items.
+B.2
+RUBRIC STATISTICS
+Below, we report the total number of training and test traces for the datasets described in §5.2, the
+corresponding rubric size, and the number of keywords (after clustering for chemical engineering
+and coding).
+15
+
+Domain
+Train set
+Val. set
+Rubric size
+# Keywords
+Chemical Eng.
+636
+158
+296
+90
+Math
+476
+124
+250
+169
+Coding
+406
+73
+234
+89
+Table 4: Dataset and corresponding rubric statistics for the §5.2 classification experiment setup.
+B.3
+CLASSIFICATION CONFUSION MATRICES
+In Figure 9, we show the confusion matrices for the rubric-augmented classifier’s outputs on the
+validation set for the experiment described in §5.2.
+Figure 9: Confusion matrices corresponding to the experimental results illustrated in Figure 5. As
+shown, false negatives tend to be more common among the rubric approach than false positives,
+given the total number of positives and negatives per validation set.
+B.4
+TRAINING SET CLASSIFICATION ACCURACY
+Below in Table 5 we report the primary classification metrics over the training trace set used to
+construct the rubrics used for classification over the validation set in §5.2.
+SWE-Bench
+NuminaMath
+NaturalReasoning (Chem)
+Domain
+Bal. Acc.
+Spec.
+F0.5
+Bal. Acc.
+Spec.
+F0.5
+Bal. Acc.
+Spec.
+F0.5
+Baseline
+.562
+.123
+.509
+.515
+.098
+.524
+.662
+.676
+.687
+Rubric
+.669
+.438
+.586
+.566
+.431
+.545
+.703
+.662
+.722
+Table 5: Baseline Classifier vs. Rubric-Augmented Classifier results when evaluated on the training
+set used to construct the rubrics in §5.2.
+As illustrated above, the results achieved on the training set are not notably better than those achieved
+over the validation set as reported in Figure 5. This indicates that the approach is highly general-
+izable and robust to unseen traces, but simultaneously suggests that the classification approach out-
+lined in §4.2 is not necessarily optimal for aligning erroneous traces with appropriate rubric items.
+All of the errors constructed for the rubric were mined specifically from incorrect traces in the train-
+ing set, and so the low specificity values of ≤.662 indicate that the classifier is unable to re-identify
+these errors without the ground truth answers being provided for guidance. This highlights an inter-
+esting area for future work that may improve the quality of the rubric approach, and its consequent
+downstream performance on classification and reward modeling.
+B.5
+NON-TECHNICAL RESULTS
+16
+
+We select a sample of ∼600 questions from NaturalReasoning that con-
+cern philosophy and psychology questions, set aside a test set of approx.
+150 questions, and generate a rubric on the remaining trace set. We eval-
+uate a rubric-based classifier and the baseline approach on the test set,
+documented in the table below alongside the corresponding confusion
+matrix in Table B.4.
+Our hypothesis as to why the method’s performance is lower than on the technical domains is not
+due to inherent drift towards more qualitative failure modes, but due to the dataset construction
+itself: The joint collection of psychology and philosophy problems (1) encompassed two highly
+distinct failure mode sets, and (2) has no simple way of obtaining ground truth trace correctness
+scores without expert trace annotation. Both of these factors make the problem inherently more
+challenging, and point to tackling them as exciting areas for future work.
+Method
+Balanced Acc
+Specificity
+F0.5
+Baseline
+.571
+.225
+.821
+Rubric
+.567
+.343
+.772
+17
+
+C
+ABLATION EXPERIMENTS
+We consider different alternate rubric construction and classification setups for the three domains
+considered in §5.2:
+• No trace compression for trace classification.
+• No keyword clustering.
+• A second rubric item classification filter (uses the same prompt as the first rubric item classifica-
+tion). This in effect requires the LLM trace classifier to confirm once again that the rubric items
+applied by the classifier in the previous step are correctly applied, in an attempt to reduce false
+negatives during classification.
+We report the exact numbers below in Table 6. We also consider the impact of different rubric sizes
+on classification efficacy: 25 items, 50 items, 100 items, 150 items, and the full rubric, the results of
+which are shown in brief in Figure 4.
+SWE-Bench
+NuminaMath
+NaturalReasoning
+Domain
+BA
+S
+F0.5
+BA
+S
+F0.5
+BA
+S
+F0.5
+Baseline
+.561
+.122
+.526
+.538
+.161
+.791
+.679
+.777
+.582
+Rubric
+.677
+.634
+.625
+.586
+.613
+.745
+.712
+.825
+.637
+No compression
+.491
+.951
+.114
+.527
+.323
+.757
+.601
+.602
+.470
+No clustering
+.581
+.537
+.532
+.586
+.613
+.745
+.702
+.767
+.601
+Second filter
+.601
+.390
+.551
+.457
+.129
+.740
+.657
+.495
+.508
+Rubric Size
+BA
+S
+F0.5
+BA
+S
+F0.5
+BA
+S
+F0.5
+25 items
+.628
+.756
+.588
+.468
+.323
+.704
+.567
+.262
+.436
+50 items
+.604
+.707
+.556
+.409
+.387
+.608
+.572
+.398
+.439
+100 items
+.560
+.683
+.500
+.554
+.613
+.708
+.657
+.660
+.531
+150 items
+.609
+.780
+.565
+.495
+.581
+.640
+.657
+.786
+.560
+All items
+.677
+.634
+.625
+.586
+.613
+.745
+.712
+.825
+.637
+Table 6: Ablation experiments corresponding to the experiment setup in §5.2.
+The performance drop from removing the trace compression at test time indicates that the unavoid-
+able information loss of this step is less critical than the importance of distilling the trace to a smaller
+size. In implementation, the resulting prompts were sometimes longer than the context window of
+Claude 3.5 Sonnet, and so the prompts had to be cut off to obtain classifications. For the domains
+with more failure modes (not the NuminaMath subset), removing the keyword clustering similarly
+hurt overall performance.
+Somewhat surprisingly, the second filter did not improve F0.5 scores over the normal rubric ap-
+proach, despite the filtering method being designed to improve recall and precision of the classifier.
+This result may be related to that of §B.4, in that the classifier itself is likely leveraging the rubric
+artifact sub-optimally which may be introducing noise.
+The math and chemical engineering rubric size trends are not particularly surprising: There is a
+general positive correlation between increased rubric size and metric performance across the board,
+although the results demonstrate slightly higher balanced accuracy and F0.5 scores for math at n=25
+over respectively larger (but still small, overall) rubrics. The coding results are an outlier, showing
+higher scores for all three metrics for the smallest rubric size over most other rubrics except for
+n=150 and the full-sized rubric. This indicates that there are a small number of rubric items that
+may account for a large portion of the failure modes in the training and validation sets for this
+domain. Exploring the relative importance of different rubric items, as well as determining the
+optimal rubric size for a given domain, depending on the domain’s breadth and potential for a variety
+of failure types, is interesting future work. Learning to leverage this information could produce more
+intelligent and effective classifiers overall.
+18
+
+D
+ADDITIONAL RL TRAINING FIGURES
+Figure 10: Mean critic reward, mean response length, and mean validation for DAPO training on
+NuminaMath. Top row shows the training run using the verifiable rewards reward function (Math-
+Verify), the baseline classifier, and the rubric-augmented classifier, and the bottom row shows the
+rubric-augmented classifier with and without a length penalty applied to the model output.
+As illustrated above in Figure 10, the model is able to learn the LLM-as-judge reward functions
+much more easily than the verifiable rewards feedback signal, despite selecting the training hyper-
+parameters based on performance using the latter reward function. This suboptimal behavior is pos-
+sibly partially explained by the response length, which drops dramatically around when the model
+achieves its best performance on the training data. The model learns the baseline reward function
+most quickly, and then seems to proceed to overfit for that signal, resulting in a poor translation to
+downstream validation set performance.
+The second row (partially reported in Figure 7) demonstrates the potential of “hybrid rewards” that
+incorporate the rubric-augmented classifier into a more complex reward function. Adding a length
+penalty, max(0,
+1
+200(200 −ξ)), to the reward results in a more stable validation curve that better
+resembles the critic reward, and improves the best validation accuracy achieved by 4.7% and out-
+performs the verifiable rewards setup by 3.8%.
+Seconds-per-step timing information is included in Figure 6, which shows that the rubric-augmented
+classifier does not incur a significant increase in runtime compared to the other two reward function
+approaches.
+19
+
+E
+AI USAGE STATEMENT
+LLMs were used to format small sections of LaTeX in the paper.
+20

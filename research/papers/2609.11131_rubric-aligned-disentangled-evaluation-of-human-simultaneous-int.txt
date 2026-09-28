@@ -1,0 +1,747 @@
+Rubric-Aligned Disentangled Evaluation of Human Simultaneous Interpreting
+Ziyu Zhang1,∗, Satoshi Nakamura2,3,∗,∗∗
+1 School of Data Science, The Chinese University of Hong Kong, Shenzhen, China
+2 School of Artificial Intelligence, The Chinese University of Hong Kong, Shenzhen, China
+3 Shenzhen Loop Area Institute, China
+ziyuzhang@cuhk.edu.cn, snakamura@cuhk.edu.cn
+Abstract
+Human simultaneous interpreting (SI) is commonly assessed
+with analytic rubrics separating meaning transfer, delivery qual-
+ity, and temporal synchrony, yet no automatic metric is designed
+for rubric-aligned segment-level SI evaluation. We construct
+a professionally annotated corpus of 1,101 SI segments with
+scores for meaning transfer (LQ), delivery quality (EXP), and
+perceived latency (LAT). We show that structured LLM prompt-
+ing and scalar supervision collapse rubric dimensions, yield-
+ing near-zero correlation with human ratings and strong cross-
+dimension coupling.
+To isolate supervision structure under
+identical backbone capacity, we introduce dual regression heads
+on a LoRA-adapted COMET-KIWI encoder. On a held-out talk-
+level test set, the model achieves Pearson correlations of 0.388
+(LQ) and 0.301 (EXP), improving over frozen COMET-KIWI.
+Given low absolute rater agreement, we interpret results rela-
+tive to human consistency and target stable ranking signals for
+formative assessment.
+Index Terms:
+simultaneous interpreting evaluation, rubric-
+aligned evaluation, disentangled neural metrics, COMET-KIWI
+adaptation, LLM-based evaluation, formative assessment
+1. Introduction
+Human simultaneous interpreting (HSI) involves professional
+interpreters producing target speech in real time while listening
+to the source. In professional and educational contexts, HSI per-
+formance is commonly assessed using analytic rubrics that sep-
+arately evaluate meaning transfer, delivery quality, and tempo-
+ral synchrony. In this work, we operationalize these dimensions
+at the segment level as LQ (semantic fidelity), EXP (delivery
+quality), and LAT (perceived synchrony).
+Professional certification frameworks such as NAATI [1]
+and CATTI [2] employ multi-criteria analytic scoring that dis-
+tinguishes semantic fidelity from delivery quality, while recent
+proposals such as SVIP [3] further formalize structured multi-
+dimensional SI evaluation.
+However, these frameworks op-
+erate at the interpreter level and do not provide fine-grained
+segment-level diagnostics, and SI assessment remains labor-
+intensive and subject to inter-rater variability due to subjective
+judgment [4], creating a gap between professional standards and
+scalable automatic evaluation.
+Existing MT evaluation metrics—including BLEU, ME-
+TEOR,
+BERTScore,
+BLEURT,
+COMET,
+and
+COMET-
+KIWI—were developed for written translation and typically
+collapse quality into a single scalar score [5, 6, 7, 8, 9, 10].
+However, SI differs fundamentally from written translation due
+*These authors contributed equally.
+**indicates the corresponding author.
+Figure 1: Overview of the rubric-aligned SI evaluation frame-
+work:
+segment-level rubric annotation (LQ/EXP/LAT) with
+talk-level split, dual-head COMET-KIWI for LQ/EXP, and eval-
+uation via correlation, human reliability, and disentanglement.
+to incremental processing, temporal constraints, and frequent
+reformulation or omission [11, 12]. Prior work further reports
+discrepancies between MT-oriented metrics and human SI judg-
+ments under interpreting-specific phenomena such as summa-
+rization and latency effects [13, 14].
+Recent work explores large language models (LLMs) as au-
+tomatic evaluators for text generation [15, 16, 17]. We evalu-
+ate structured zero-shot and few-shot prompting strategies that
+enforce explicit scoring order (“LQ first, then EXP”). Never-
+theless, LLM predictions exhibit strong cross-dimensional cou-
+pling (corr ≈0.90 on dev), suggesting that instruction-level
+control alone fails to preserve rubric structure.
+Motivated by this observation, we hypothesize that un-
+der correlated analytic dimensions and rater-specific scale vari-
+ability, scalar supervision collapses ranking structure even
+with identical encoder capacity.
+We therefore test whether
+parameter-level structural separation is necessary to preserve
+rubric-aligned signals.
+To address this, we introduce a rubric-aligned neural evalu-
+ation framework that explicitly separates meaning transfer and
+delivery quality. We adopt COMET-KIWI [10] as a reference-
+free quality estimation backbone and adapt it to rubric super-
+vision via lightweight LoRA [18] and disentangled regression
+heads (Figure 1). Our contributions are threefold:
+1. A professionally annotated segment-level SI corpus (1,101
+segments) with analytic rubric supervision.
+2. Empirical evidence that prompt-based and scalar supervision
+collapse rubric dimensions.
+3. A dual-head neural metric that improves correlation with pro-
+fessional ratings and yields stable ranking signals under noisy
+supervision.
+Although we use a dual-head architecture, the central chal-
+lenge is supervision structure under correlated-but-distinct rat-
+arXiv:2609.11131v1  [cs.CL]  10 Sep 2026
+
+ing dimensions, not conventional multi-task learning. Our goal
+is not to replace certification assessment, but to support forma-
+tive segment-level feedback interpreted relative to human con-
+sistency.
+2. Related Work
+2.1. Automatic Metrics for Machine Translation
+Most automatic evaluation metrics were developed for written
+machine translation and assume scalar quality representation.
+Classical metrics such as BLEU, TER, METEOR, and chrF
+[5, 19, 6, 20] rely on surface similarity, while neural metrics
+including BERTScore, BLEURT, YiSi, COMET and COMET-
+KIWI [7, 8, 21, 9, 10], leverage pretrained multilingual en-
+coders to approximate human adequacy judgments.
+2.2. Evaluation of Human Simultaneous Interpreting
+HSI is produced incrementally under real-time constraints and
+is commonly analyzed through latency–quality trade-offs [22],
+often operationalized using measures such as Ear–Voice Span
+(EVS), a classical latency measure in simultaneous interpret-
+ing [23]. Analyses of simultaneous interpretation corpora, in-
+cluding large-scale sentence-aligned datasets [24], as well as
+speech translation resources such as BSTC, report discrepancies
+between MT-oriented metric scores and human SI judgments
+under interpreting-specific phenomena such as summarization
+and reformulation [14].
+Professional assessment frameworks such as NAATI and
+CATTI employ analytic scoring that separates meaning transfer
+and delivery quality, while academic proposals such as SVIP [3]
+further formalize multi-dimensional SI evaluation principles
+under structured rubric design. However, prior work lacks neu-
+ral evaluation models explicitly trained under rubric supervision
+to disentangle these dimensions in human SI.
+2.3. LLM-Based Evaluation of Generated Text
+Recent work explores LLMs as evaluators for text genera-
+tion and SI, including GPT-3.5-based SI evaluation, prompt-
+based scoring, and multi-agent debate frameworks [15, 25, 17].
+Unlike reference-based machine-SI evaluation, our setting is
+reference-free human SI evaluation under professional ana-
+lytic rubrics.
+Such LLM-based evaluation relies mainly on
+instruction-level control, raising concerns about rubric-level
+controllability.
+3. Dataset and Rubric
+The corpus combines publicly available BSTC-derived SI seg-
+ments [13] with newly collected licensed TED-style confer-
+ence recordings obtained under research consent. Transcripts
+were obtained from official transcripts where available and from
+ASR for collected recordings, followed by normalization. Af-
+ter combining all sources, we performed the train/dev/test split
+at the talk level to prevent information leakage across related
+discourse [26].
+3.1. Dataset and Split
+Each segment is double-rated by professional raters under
+the analytic rubric (Table1), and individual ratings are treated
+as separate supervision instances.
+The resulting split com-
+prises 839 segments (48 talks) for training, 87 segments (5
+talks) for development, and 169 segments (8 talks) for test-
+Table 1: Segment-level rubric summary (0–3).
+Dim.
+Criteria (summary)
+LQ
+3: >80% meaning preserved; no major omis-
+sion/distortion.
+2: ∼60–70% meaning; some
+omissions/inaccuracies but main message in-
+tact.
+1:
+∼40–50% meaning;
+major omis-
+sions/distortions. 0: <30% meaning or mislead-
+ing/reversed meaning.
+EXP
+3: fluent, idiomatic; minor errors only. 2: gen-
+erally fluent with noticeable awkwardness/errors.
+1: frequent disfluency/grammar issues affecting
+delivery. 0: breakdown-level disfluency impedes
+comprehension.
+LAT
+3: low perceived lag; well synchronized. 2: oc-
+casional lag; manageable. 1: frequent noticeable
+lag; disjointed flow. 0: severe persistent lag; dif-
+ficult to follow.
+Table 2: Dataset statistics and talk-level split.
+Train
+Dev
+Test
+#Segments
+839
+87
+169
+#Talks
+48
+5
+8
+Split level
+Talk (no cross-talk overlap)
+Directions
+En→Zh and Zh→En
+ing, covering both English→Chinese and Chinese→English di-
+rections.
+Pre-processing included semantic segmentation of
+source–interpretation pairs, transcript normalization, and re-
+moval of incomplete or unavailable segments prior to splitting.
+3.2. From Professional Framework to Segment-Level Op-
+erationalization
+Professional SI certification frameworks (e.g., NAATI, CATTI)
+and analytic proposals such as SVIP evaluate interpreting per-
+formance along separable dimensions including meaning trans-
+fer and delivery quality. Building on these rubric-based frame-
+works, we introduce a modeling-oriented segment-level opera-
+tionalization that preserves analytic separation while enabling
+neural supervision. Scoring is performed on semantically seg-
+mented units, a deterministic gating rule sets EXP to zero when
+LQ indicates severe meaning failure, and latency is annotated
+impressionistically to capture perceived synchrony rather than
+precise acoustic timing.
+3.3. Latency Dimension Analysis
+The annotation protocol includes a perceived latency (LAT) di-
+mension scored on a 0–3 scale alongside objective segment-
+level onset delay. Perceived latency shows substantial varia-
+tion (mean = 2.13, std = 0.79) but weak correlation with objec-
+tive delay (Pearson = -0.048; Spearman = -0.034), suggesting
+discourse-level synchrony judgments consistent with cognitive-
+load–based accounts of simultaneous interpreting [27, 28]. LAT
+additionally correlates with LQ (r = 0.38) and EXP (r =
+0.43), indicating a latency–quality trade-off.
+
+4. Method
+We model rubric-aligned SI evaluation as multi-output regres-
+sion, f(x, y) →(ˆsLQ, ˆsEXP ), where x denotes the source and
+y the interpreted output. The COMET-KIWI encoder was ini-
+tialized from pretrained weights, while regression heads were
+randomly initialized using scaled Xavier initialization. We fo-
+cus on text-only prediction of LQ and EXP. Since EXP also
+depends on acoustic cues such as prosody, pauses, and fluency,
+our model is a text-based lower bound that captures transcript-
+visible delivery signals. Modeling LAT likely requires multi-
+modal timing cues and is left for future work.
+Our approach relies on three assumptions: (i) rubric dimen-
+sions such as meaning transfer and delivery quality are ana-
+lytically separable despite empirical correlation; (ii) individual
+rater supervision better captures scale variability than aggre-
+gated mean labels; and (iii) formative SI assessment primarily
+requires stable ranking signals rather than absolute agreement
+with any single rater.
+4.1. Backbone and Dual-Head Architecture
+We build on COMET-KIWI [10] (XLM-R Large) using pair
+encoding [CLS] source [SEP] hypothesis [SEP].
+The original scalar regression head is replaced with two inde-
+pendent linear heads: ˆsLQ = WLQh + bLQ and ˆsEXP =
+WEXP h + bEXP , where h denotes the [CLS] representation.
+The backbone contains approximately 550M parameters, while
+LoRA and regression heads introduce fewer than 1M additional
+trainable parameters.
+4.2. Residual Prediction and Objective
+To mitigate prediction mean-collapse under noisy supervi-
+sion, we adopt residual prediction ˆsd = µd + ∆d for d ∈
+{LQ, EXP} and optimize
+L = MSELQ + w MSEEXP + λLvar,
+with w=1.7 and λ=0.05. Predictions are clamped to [0, 3]
+for evaluation (optionally quantized to 0.5 steps).
+4.3. LoRA Adaptation
+Encoder adaptation is performed using LoRA [18] applied to
+attention Q, V projections (r=8, α=16, dropout 0.1). Train-
+ing follows a two-stage schedule: epoch 1 optimizes regression
+heads only, while subsequent epochs jointly update heads and
+LoRA parameters. Hyperparameters were selected via manual
+tuning on the development set. Best checkpoint was chosen by
+maximizing the sum of LQ and EXP Pearson correlations.
+5. Experiments
+5.1. Experimental Setup
+Experiments are conducted on the SI corpus described in Sec-
+tion 3 using talk-level splits to ensure generalization to un-
+seen talks. Training was performed on Google Colab using an
+NVIDIA L4 GPU for approximately 10 epochs, with each run
+completing within several hours depending on batch size and
+sequence length.
+Evaluation metrics include Pearson correlation (r) as the
+primary measure of ranking alignment with human ratings,
+Spearman correlation (ρ) for robustness to scale differences,
+prediction standard deviation to detect collapse, and cross-
+dimension correlation. Mean squared error (MSE) is addition-
+Table 3: Human inter-rater reliability on dual-annotated seg-
+ments.
+Dim.
+r
+95% CI
+ρ
+ICC2 ICC3
+LQ
+.207 [.107,.303] .196 .139
+.343
+EXP .274 [.173,.369] .291 .140
+.430
+Table 4: LLM evaluation behavior on the dev set.
+Dim.
+Human std LLM std Human r LLM r
+LQ/EXP
+.69/.74
+1.07/1.27
+.56
+.90
+ally reported to capture absolute prediction deviation. Statisti-
+cal significance is assessed using Fisher’s r-to-z transformation
+and bootstrap resampling (10,000 samples).
+5.2. Baselines
+Baselines are designed to isolate supervision structure under
+comparable backbone capacity: (i) Frozen COMET-KIWI:
+the pretrained wmt22-cometkiwi-da model applied with-
+out fine-tuning, with scalar predictions correlated separately
+with LQ and EXP; (ii) Frozen Encoder + Linear Heads: dual
+regression heads trained on frozen COMET-KIWI representa-
+tions; (iii) Single-Head Fine-Tuning: LoRA-adapted scalar
+regression predicting the mean of LQ and EXP; (iv) Prompt-
+Based LLM Evaluation: structured zero-shot and few-shot
+rubric prompting with enforced scoring order (evaluated on the
+development set); (v) Mean Baseline: prediction of training-set
+mean scores.
+5.3. Human Reliability Analysis
+Given the subjective nature of SI evaluation, we quantify inter-
+rater reliability on overlapping dual-annotated segments.
+5.3.1. Inter-Rater Agreement
+On the dual-annotated subset (n=367 for LQ; n=345 for EXP),
+we estimate reliability using correlation- and variance-based
+measures. Because segments are annotated by different rater
+pairs, ICC is computed by treating the two ratings per seg-
+ment as repeated measurements. ICC(2,1) captures absolute
+agreement, while ICC(3,1) captures consistency after rater scale
+shifts.
+Table 3 shows low absolute agreement but moderate
+consistency-level reliability.
+5.3.2. Inter-rater pairwise correlation
+To complement ICC, we compute pairwise Pearson correlations
+across rater pairs on overlapping subsets and average results
+across available combinations. Mean pairwise Pearson correla-
+tions are 0.264 (LQ), 0.286 (EXP), and 0.223 (LAT), providing
+a human–human reference ceiling for model correlation under
+subjective segment-level scoring.
+6. Results
+6.1. Prompt-Based LLM Evaluation (Dev Set)
+Structured rubric prompting is evaluated on the development
+set (n = 87). Despite explicit instructions enforcing dimension
+separation, prompt-based evaluation shows near-zero correla-
+tion with human ratings: zero-shot prompting yields negligible
+
+Table 5: Pearson correlation on development and test sets
+Model
+LQ (r)
+EXP (r)
+Development Set
+Prompt (zero-shot)
+0.054
+0.041
+Prompt (few-shot)
+0.130
+0.010
+Scalar fine-tune
+0.092
+-0.020
+Test Set
+Mean baseline
+0.000
+0.000
+Frozen COMET-KIWI
+0.219
+0.175
+Dual-head (proposed)
+0.388
+0.301
+correlation, while few-shot prompting modestly improves LQ
+(Pearson = 0.13) but not EXP (Pearson = 0.01).
+Table 4 highlights two failure modes: predictions exhibit
+substantially higher variance than human ratings and strong
+cross-dimensional coupling (corr = 0.90 vs. human = 0.56),
+indicating collapse toward a single latent quality signal despite
+structured prompting.
+6.2. Scalar Supervision Failure (Dev Set)
+We next examine scalar supervision by fine-tuning a single-
+head model to predict the mean of LQ and EXP. On the
+development set (n = 87), correlations remain near zero
+(Pearson(s, LQ)
+=
+0.092, Pearson(s, EXP)
+=
+−0.020,
+Pearson(s, combined) = 0.050), indicating that collapsing
+rubric dimensions into a single objective obscures ranking
+structure.
+6.3. Main results
+Table 5 reports Pearson correlation with human ratings on de-
+velopment and test sets (n=169 for test). On the development
+set, prompt-based evaluation and scalar supervision yield near-
+zero correlations (LQ r≤0.130, EXP r≤0.041), indicating that
+both instruction-level prompting and scalar regression objec-
+tives fail to preserve rubric dimensionality.
+On the held-out test set, the mean baseline shows no rank-
+ing ability, while frozen COMET-KIWI demonstrates mod-
+erate transfer (LQ r=0.219, EXP r=0.175), suggesting that
+translation-oriented representations partially capture SI quality
+signals. The proposed dual-head model substantially improves
+alignment with human ratings, achieving r=0.388 for LQ and
+r=0.301 for EXP, with gains over the frozen baseline statisti-
+cally significant under bootstrap resampling (p<0.05).
+Considering moderate consistency-level human reliability
+(ICC(3,1)=0.343 for LQ and 0.430 for EXP; Table 3), these
+results indicate that structured supervision enables recovery of
+stable ranking signals under subjective segment-level annota-
+tion, positioning model performance within the human–human
+correlation range observed under subjective segment-level scor-
+ing.
+6.4. Qualitative Error Analysis
+Representative examples (Table 6) illustrate correct separation
+of meaning transfer and delivery quality. Failure cases occur
+primarily in procedural segments containing multi-step instruc-
+tions (F1–F2). In these examples, the interpretation preserves
+the overall workflow and action type but omits or distorts sev-
+eral individual steps, leading the model to assign high LQ de-
+spite incomplete content coverage. This pattern suggests that
+Table 6: Representative qualitative examples.
+ID
+Interpretation (ex-
+cerpt)
+Gold
+(LQ/EXP)
+Pred
+(LQ/EXP)
+E1
+“...one
+becomes
+writer,
+one
+be-
+comes prisoner.”
+3 / 2
+3 / 2
+E2
+“Maybe it’s about
+economic shift...”
+2 / 2
+2 / 2
+F1
+“...use
+SDK
+to
+build
+process
+app...”
+1 / 1
+3 / 2
+F2
+“...choose
+create
+new project...”
+1 / 1
+2 / 2
+the model captures global procedural semantics while remain-
+ing insensitive to step-level information completeness.
+6.5. Dimension Disentanglement Analysis
+We examine cross-dimensional coupling on the test set, where
+the proposed model yields corr(ˆsLQ, ˆsEXP ) = 0.529. For
+comparison, human ratings exhibit corr(sLQ, sEXP ) = 0.56,
+while prompt-based LLM evaluation shows near-complete cou-
+pling (≈0.90, Table 4). The proposed model therefore repro-
+duces a coupling structure closely aligned with human judg-
+ment, in contrast to prompt-based evaluation that collapses both
+dimensions into a single latent quality signal. This finding in-
+dicates that parameter-level disentanglement preserves human-
+like partial dependence between meaning transfer and delivery
+quality while avoiding artificial over-coupling.
+7. Discussion
+Results indicate that the main bottleneck in automatic SI eval-
+uation lies in supervision structure: prompt-based and scalar
+objectives collapse rubric dimensions, while multi-head super-
+vision preserves human-like coupling. The weak association
+between perceived latency and objective delay suggests that
+temporal judgments reflect discourse-level synchrony, motivat-
+ing future multimodal modeling. Limitations include the text-
+only setting, moderate dataset size, rater scale variability, and
+Chinese–English focus. We target stable ranking signals for
+formative assessment rather than absolute agreement. Labels,
+guidelines, splits, and code will be released where permitted;
+restricted materials remain subject to original licenses and con-
+sent constraints.
+8. Conclusion
+We presented a rubric-aligned framework for segment-level SI
+evaluation under professional analytic scoring. Using 1,101 an-
+notated segments, we showed that prompt-based and scalar su-
+pervision collapse rubric dimensions, yielding weak alignment
+with human ratings. A dual-head COMET-KIWI model with
+LoRA improved correlation (Pearson = 0.388 LQ, 0.301 EXP)
+while preserving human-like cross-dimensional coupling, indi-
+cating recovery of stable ranking signals under subjective an-
+notation.
+The approach enables scalable formative feedback
+and rubric-aligned benchmarking for SI training. Future work
+will extend to multimodal latency modeling and broader cross-
+lingual settings.
+
+9. Acknowledgments
+The authors thank Jason Zhang, a PhD student in Interpreting
+Studies at CUHK-Shenzhen, for valuable discussions on simul-
+taneous interpreting annotation and evaluation design. We also
+thank Prof. Li Lan (School of Humanities and Social Science,
+CUHK-Shenzhen) for insightful feedback on rubric develop-
+ment and interpreting pedagogy perspectives.
+We are grateful to the interpreters and annotators who con-
+tributed their time and expertise to data collection and rating.
+We additionally acknowledge the providers of publicly avail-
+able datasets and licensed conference materials used in this
+study.
+This work was supported by Project W2531054 of the Na-
+tional Natural Science Foundation of China, and the Program
+for Guangdong Introducing Innovative and Entrepreneurial
+Teams.
+10. Generative AI Use Disclosure
+Generative AI tools were used for limited auxiliary purposes,
+including language editing during manuscript preparation, au-
+tomated assistance in dataset organization, and code debugging
+support (e.g., via Cursor). All research design, experimental
+procedures, analyses, and conclusions were performed and ver-
+ified by the authors, who take full responsibility for the content
+of this paper in accordance with ISCA policy.
+11. References
+[1] National Accreditation Authority for Translators and Interpreters,
+“Naati certification testing guidelines,” https://www.naati.com.
+au/, 2024.
+[2] China Foreign Languages Publishing Administration, “China ac-
+creditation test for translators and interpreters,” http://catti.net.cn/,
+2023.
+[3] S. Cheng, Y. Bao, Z. Huang, Y. Lu, N. Peng, L. Xu, R. Yu,
+R. Cao, Y. Du, T. Han, Y. Hu, Z. Li, S. Liu, S. Ma,
+S. Pan, J. Xiao, N. Xu, M. Yang, R. Ye, Y. Yu, J. Zhang,
+R. Zhang, W. Zhang, W. Zhu, L. Zou, L. Lu, Y. Wang,
+and Y. Wu, “Seed liveinterpret 2.0: End-to-end simultaneous
+speech-to-speech translation with your voice,” 2025. [Online].
+Available: https://arxiv.org/abs/2507.17527
+[4] C. Fantinuoli, Ed., Interpreting and technology, ser. Translation
+and Multilingual Natural Language Processing.
+Berlin: Lan-
+guage Science Press, 2018, no. 11.
+[5] K. Papineni, S. Roukos, T. Ward, and W.-J. Zhu, “Bleu:
+a
+method for automatic evaluation of machine translation,” in
+Proceedings of the 40th Annual Meeting of the Association
+for Computational Linguistics, P. Isabelle, E. Charniak, and
+D. Lin, Eds.
+Philadelphia, Pennsylvania, USA: Association for
+Computational Linguistics, Jul. 2002, pp. 311–318. [Online].
+Available: https://aclanthology.org/P02-1040/
+[6] S. Banerjee and A. Lavie, “METEOR: An automatic metric
+for MT evaluation with improved correlation with human
+judgments,” in Proceedings of the ACL Workshop on Intrinsic
+and Extrinsic Evaluation Measures for Machine Translation
+and/or Summarization,
+J. Goldstein,
+A. Lavie,
+C.-Y. Lin,
+and C. Voss, Eds.
+Ann Arbor, Michigan:
+Association for
+Computational Linguistics, Jun. 2005, pp. 65–72. [Online].
+Available: https://aclanthology.org/W05-0909/
+[7] T. Zhang, V. Kishore, F. Wu, K. Q. Weinberger, and Y. Artzi,
+“Bertscore: Evaluating text generation with bert,” 2020. [Online].
+Available: https://arxiv.org/abs/1904.09675
+[8] T. Sellam,
+D. Das,
+and A. Parikh,
+“BLEURT: Learning
+robust metrics for text generation,” in Proceedings of the
+58th Annual Meeting of the Association for Computational
+Linguistics, D. Jurafsky, J. Chai, N. Schluter, and J. Tetreault,
+Eds.
+Online: Association for Computational Linguistics, Jul.
+2020, pp. 7881–7892. [Online]. Available: https://aclanthology.
+org/2020.acl-main.704/
+[9] R. Rei, C. Stewart, A. C. Farinha, and A. Lavie, “COMET:
+A neural framework for MT evaluation,”
+in Proceedings
+of the 2020 Conference on Empirical Methods in Natural
+Language Processing (EMNLP), B. Webber, T. Cohn, Y. He,
+and Y. Liu, Eds.
+Online:
+Association for Computational
+Linguistics, Nov. 2020, pp. 2685–2702. [Online]. Available:
+https://aclanthology.org/2020.emnlp-main.213/
+[10] R. Rei, M. Treviso, N. M. Guerreiro, C. Zerva, A. C. Farinha,
+C. Maroti, J. G. C. de Souza, T. Glushkova, D. M. Alves,
+A. Lavie, L. Coheur, and A. F. T. Martins, “Cometkiwi:
+Ist-unbabel 2022 submission for the quality estimation shared
+task,” 2022. [Online]. Available: https://arxiv.org/abs/2209.06243
+[11] D. Gile, Basic Concepts and Models for Interpreter and Transla-
+tor Training: Revised edition, 11 2009.
+[12] R. Setton and A. Dawrant, Conference Interpreting: A Complete
+Course, ser. Benjamins Translation Library.
+Amsterdam and
+Philadelphia: John Benjamins Publishing Company, 2016, vol.
+120.
+[13] R. Zhang,
+X. Wang,
+C. Zhang,
+Z. He,
+H. Wu,
+Z. Li,
+H. Wang, Y. Chen, and Q. Li, “Bstc: A large-scale chinese-
+english speech translation dataset,” 2021. [Online]. Available:
+https://arxiv.org/abs/2104.03575
+[14] S. Wein, T. I, C. Cherry, J. Juraska, D. Padfield, and W. Macherey,
+“Barriers to effective evaluation of simultaneous interpretation,”
+in Findings of the Association for Computational Linguistics:
+EACL 2024, Y. Graham and M. Purver, Eds.
+St. Julian’s,
+Malta: Association for Computational Linguistics, Mar. 2024,
+pp. 209–219. [Online]. Available: https://aclanthology.org/2024.
+findings-eacl.15/
+[15] Y. Liu, D. Iter, Y. Xu, S. Wang, R. Xu, and C. Zhu, “G-eval:
+NLG evaluation using gpt-4 with better human alignment,” in
+Proceedings of the 2023 Conference on Empirical Methods
+in Natural Language Processing, H. Bouamor, J. Pino, and
+K. Bali, Eds.
+Singapore:
+Association for Computational
+Linguistics, Dec. 2023, pp. 2511–2522. [Online]. Available:
+https://aclanthology.org/2023.emnlp-main.153/
+[16] G. Li, H. A. A. K. Hammoud, H. Itani, D. Khizbullin,
+and B. Ghanem, “Camel: Communicative agents for ”mind”
+exploration of large language model society,” 2023. [Online].
+Available: https://arxiv.org/abs/2303.17760
+[17] H. Li, Q. Dong, J. Chen, H. Su, Y. Zhou, Q. Ai, Z. Ye,
+and Y. Liu, “Llms-as-judges:
+A comprehensive survey on
+llm-based evaluation methods,”
+2024. [Online]. Available:
+https://arxiv.org/abs/2412.05579
+[18] E. J. Hu, Y. Shen, P. Wallis, Z. Allen-Zhu, Y. Li, S. Wang,
+L. Wang,
+and W. Chen,
+“Lora:
+Low-rank adaptation of
+large language models,”
+2021. [Online]. Available:
+https:
+//arxiv.org/abs/2106.09685
+[19] M. Snover, B. Dorr, R. Schwartz, L. Micciulla, and J. Makhoul,
+“A study of translation edit rate with targeted human annotation,”
+in Proceedings of the 7th Conference of the Association
+for Machine Translation in the Americas:
+Technical Papers.
+Cambridge,
+Massachusetts,
+USA: Association for Machine
+Translation in the Americas, Aug. 8-12 2006, pp. 223–231.
+[Online]. Available: https://aclanthology.org/2006.amta-papers.
+25/
+[20] M. Popovi´c, “chrF: character n-gram F-score for automatic MT
+evaluation,” in Proceedings of the Tenth Workshop on Statistical
+Machine Translation, O. Bojar, R. Chatterjee, C. Federmann,
+B. Haddow,
+C. Hokamp,
+M. Huck,
+V. Logacheva,
+and
+P. Pecina, Eds.
+Lisbon, Portugal: Association for Computational
+Linguistics,
+Sep. 2015,
+pp. 392–395. [Online]. Available:
+https://aclanthology.org/W15-3049/
+
+[21] C.-k. Lo, “YiSi - a unified semantic MT quality evaluation
+and estimation metric for languages with different levels of
+available resources,” in Proceedings of the Fourth Conference on
+Machine Translation (Volume 2: Shared Task Papers, Day 1),
+O. Bojar, R. Chatterjee, C. Federmann, M. Fishel, Y. Graham,
+B. Haddow, M. Huck, A. J. Yepes, P. Koehn, A. Martins,
+C. Monz, M. Negri, A. N´ev´eol, M. Neves, M. Post, M. Turchi,
+and K. Verspoor,
+Eds.
+Florence,
+Italy:
+Association for
+Computational Linguistics, Aug. 2019, pp. 507–513. [Online].
+Available: https://aclanthology.org/W19-5358/
+[22] M. Elbayad, L. Besacier, and J. Verbeek, “Efficient wait-k mod-
+els for simultaneous machine translation,” in Proc. Interspeech,
+Shanghai, China, 2020, pp. 2997–3001.
+[23] F. Goldman-Eisler, “Segmentation of input in simultaneous trans-
+lation,” Journal of Psycholinguistic Research, vol. 1, no. 2, pp.
+127–140, 1972.
+[24] K. Doi, K. Sudoh, and S. Nakamura, “Large-scale English-
+Japanese
+simultaneous
+interpretation
+corpus:
+Construction
+and analyses with sentence-aligned data,”
+in Proceedings
+of the 18th International Conference on Spoken Language
+Translation (IWSLT 2021), M. Federico, A. Waibel, M. R.
+Costa-juss`a,
+J. Niehues,
+S. Stuker,
+and E. Salesky,
+Eds.
+Bangkok, Thailand (online):
+Association for Computational
+Linguistics,
+Aug. 2021,
+pp. 226–235. [Online]. Available:
+https://aclanthology.org/2021.iwslt-1.27/
+[25] C. Fantinuoli and X. Wang, “Exploring the correlation be-
+tween human and machine evaluation of simultaneous speech
+translation,” in Proceedings of the 25th Annual Conference of
+the European Association for Machine Translation (Volume 1),
+C. Scarton, C. Prescott, C. Bayliss, C. Oakley, J. Wright,
+S. Wrigley, X. Song, E. Gow-Smith, R. Bawden, V. M. S´anchez-
+Cartagena, P. Cadwell, E. Lapshinova-Koltunski, V. Cabarr˜ao,
+K. Chatzitheodorou, M. Nurminen, D. Kanojia, and H. Moniz,
+Eds.
+Sheffield, UK: European Association for Machine Trans-
+lation (EAMT), Jun. 2024, pp. 327–336. [Online]. Available:
+https://aclanthology.org/2024.eamt-1.28/
+[26] D. R. Roberts, V. Bahn, S. Ciuti, M. S. Boyce, J. Elith,
+G.
+Guillera-Arroita,
+S.
+Hauenstein,
+J.
+J.
+Lahoz-Monfort,
+B. Schr¨oder, W. Thuiller, D. I. Warton, B. A. Wintle, F. Hartig,
+and C. F. Dormann,
+“Cross-validation strategies for data
+with temporal, spatial, hierarchical, or phylogenetic structure,”
+Ecography, vol. 40, no. 8, pp. 913–929, 2017. [Online].
+Available: https://nsojournals.onlinelibrary.wiley.com/doi/abs/10.
+1111/ecog.02881
+[27] D. Gile, “The effort models of interpreting,” in Basic Concepts
+and Models for Interpreter and Translator Training, ser. Ben-
+jamins Translation Library.
+Amsterdam and Philadelphia: John
+Benjamins Publishing Company, 2009, vol. 8, pp. 157–190.
+[28] Y. Kano, K. Sudoh, and S. Nakamura, “Average token delay:
+A latency metric for simultaneous translation,” 2023. [Online].
+Available: https://arxiv.org/abs/2211.13173

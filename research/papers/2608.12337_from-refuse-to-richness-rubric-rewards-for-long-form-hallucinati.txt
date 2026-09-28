@@ -1,0 +1,1554 @@
+From Refuse to Richness: Rubric Rewards for Long-Form Hallucination
+Reinforcement Learning
+Yudong Wang†‡
+Zhe Yang†
+Wenhan Ma†‡
+Rang Li†‡
+Qibin Yang†‡
+Weimin Xiong†‡
+Jiangshan Duo†‡
+Zhifang Sui†
+Liang Zhao‡
+†State Key Laboratory of Multimedia Information Processing,
+School of Computer Science, Peking University
+‡LLM-Core Xiaomi
+Abstract
+Rewards that penalize unsupported claims can
+improve grounding in long-form generation,
+but they can also teach models to answer less.
+We study this refusal-to-richness trade-off in
+long-form hallucination RL. Instead of using
+global richness proxies such as length, claim
+count, detail, or pairwise relevance, we repre-
+sent each question with a key-point rubric that
+specifies the required and optional information
+a useful answer should cover. These rubrics
+define coverage directly and are used both
+for evaluation and as reward signals. Across
+grounding-only, proxy-based, rubric-only, and
+combined rewards, we find a stable trade-
+off: strict grounding rewards improve support
+but suppress coverage, while unconstrained
+rubric rewards improve coverage but weaken
+grounding.
+A soft combination of ground-
+ing, rubric coverage, and relevance gives the
+best balance in our experiments, improving in-
+distribution support while transferring better to
+out-of-distribution checklist tasks than either
+grounding-only or rubric-only rewards.
+1
+Introduction
+Hallucination in long-form generation has two
+faces: factual hallucination, where claims are in-
+consistent with world knowledge, and faithfulness
+hallucination, where claims are unsupported by a
+provided context (Ji et al., 2023; Huang et al., 2025;
+Bang et al., 2025). Both are central to evaluating
+long-form question answering (Min et al., 2023;
+Wei et al., 2024; Jacovi et al., 2025), and recent
+reasoning-trained models can hallucinate at higher
+rates than their non-reasoning counterparts despite
+better task accuracy (Yao et al., 2025; Yang et al.,
+2025b). In this paper, we address both modes si-
+multaneously by training models with rewards that
+combine grounding1 with question-specific infor-
+mation coverage. But grounding alone — whether
+1Throughout the paper, we use grounding to mean that a
+claim is supported by the provided context, when one is avail-
+0.1
+0.2
+0.3
+0.4
+0.5
+Grounding Acc. ( ↑)
+0.1
+0.2
+0.3
+0.4
+Creative Writing Win Rate ( ↑)
+Qwen3-4B
+BASE
+FACT-ONLY
+FACT-PROXY
+FACT-RUBRIC-REL
+RUBRIC-ONLY
+Figure 1: In-distribution grounding accuracy versus out-
+of-distribution creative-writing win rate on Qwen3-4B;
+the green arrow marks the move from BASE to our
+FACT-RUBRIC-REL reward.
+the claims a model makes are supported — does
+not capture whether an answer is rich. A model
+can be grounded while omitting important informa-
+tion, and a model can appear detailed while adding
+redundant or tangential facts. Worse, rewards that
+overfit to grounding can damage out-of-distribution
+behavior on tasks that require checklist-style con-
+tent completion rather than mere risk avoidance.
+Existing richness signals are limited. Response
+length can be inflated by filler. Claim count can be
+inflated by trivial or irrelevant facts. Detail-level
+rewards, such as counting supported claims, do not
+distinguish central information from peripheral in-
+formation. Pairwise relevance or helpfulness judg-
+ments (Chen et al., 2025) provide a holistic pref-
+erence but do not identify which question-specific
+content is missing. Hard refusal-style rewards (Xu
+able, or by reliable world knowledge otherwise; this unifies
+faithfulness and factuality under a single sentence-level signal.
+The fact- prefix in our reward variant names (FACT-ONLY,
+FACT-PROXY, FACT-RUBRIC, etc.) is used in this same
+broad sense and refers to the same support signal as grounding,
+not to world-knowledge factuality alone.
+1
+arXiv:2608.12337v1  [cs.CL]  3 Jun 2026
+
+et al., 2024; Yang et al., 2024) can suppress un-
+supported content by suppressing answers, trading
+grounding for usefulness — in our experiments,
+FACT-ONLY RL training causes response length
+to drop sharply within a few RL steps, as mod-
+els learn that the safest way to avoid unsupported
+claims is to say less.
+Richness is question-specific. Different ques-
+tions require different answer structures, key facts,
+and levels of detail, so a single global proxy cannot
+capture richness across long-form questions.
+We use per-sample key-point rubrics to encode
+this information. Given a question and, when avail-
+able, a reference or context, a rubric specifies the
+required and optional information that a rich an-
+swer should cover. A rubric is not a gold answer; it
+is a checklist for evaluating whether the response
+covers the question-specific content that matters.
+We construct rubrics for FACTS Grounding, Long-
+Fact, FActScore, CL-bench (Dou et al., 2026), and
+a 4K RL training set, and use them both for evalua-
+tion and as RL reward signals.
+Our experiments on Qwen3-4B and DeepSeek-
+R1-Distill-Llama-8B
+reveal
+a
+consistent
+in-
+distribution / out-of-distribution split. On ground-
+ing benchmarks, strict grounding and generic de-
+tail/relevance rewards improve support but encour-
+age conservative or under-covered answers, while
+rubric rewards preserve more of the requested con-
+tent. On out-of-distribution checklist and creative-
+writing prompts, this picture reverses: hard ground-
+ing gates suppress transfer, whereas RUBRIC-
+ONLY and soft FACT-RUBRIC rewards give the
+strongest completion and pairwise-preference re-
+sults.
+The composition of grounding and coverage mat-
+ters. Multiplicatively gated rubric rewards inherit
+the out-of-distribution weakness of pure grounding
+rewards. Additive grounded-coverage rewards re-
+cover only part of the out-of-distribution gap. A
+soft three-component reward, combining a non-
+gating grounding term, rubric coverage, and pair-
+wise relevance, gives the best balanced tradeoff
+in our current experiments. Grounding remains
+useful, but all-or-nothing gates can suppress the
+checklist-style behavior that long-form answers
+need.
+Our contributions are:
+• We formalize richness for long-form answers
+as question-specific information coverage,
+and frame long-form hallucination RL as
+jointly mitigating factual and faithfulness hal-
+lucination.
+• We build a multi-generator union pipeline for
+per-sample key-point rubrics, applied to four
+grounding benchmarks, CL-bench, and a 4K
+RL training set.
+• Across Qwen3-4B (Yang et al., 2025a) and
+DeepSeek-R1-Distill-Llama-8B (Guo et al.,
+2025), soft fact–rubric compositions best bal-
+ance in-distribution grounding and out-of-
+distribution checklist and creative-writing be-
+havior.
+2
+Related Work
+Long-form hallucination and grounding evalu-
+ation.
+Hallucination in language model output
+has been organized into taxonomies covering con-
+textual unfaithfulness and factual error (Ji et al.,
+2023; Huang et al., 2025; Bang et al., 2025; Li
+et al., 2023). Long-form factuality work opera-
+tionalizes these failures by decomposing responses
+into claims and verifying them against evidence or
+reference documents, as in FActScore (Min et al.,
+2023), SAFE / LongFact (Wei et al., 2024), and
+FACTS Grounding (Jacovi et al., 2025). Recent
+reasoning-style models can hallucinate more than
+their non-reasoning counterparts despite improved
+task accuracy (Yao et al., 2025; Yang et al., 2025b;
+Baker et al., 2025), motivating careful reward de-
+sign when applying RL to long-form generation.
+These protocols score what the model chooses to
+say, but not what a rich answer should contain. We
+add a question-specific coverage signal on top of
+grounding.
+Reward design for grounded answers.
+A grow-
+ing line of work uses RL or preference optimiza-
+tion to reduce hallucination and improve answer
+support (Lin et al., 2024; Yang et al., 2024; Xu
+et al., 2024; Yin et al., 2023; Ren et al., 2025; Wang
+et al., 2025). Song et al. (2025) document a “hal-
+lucination tax” from RL fine-tuning. Our closest
+baseline is Chen et al. (2025) (LRF), which com-
+bines factual precision, supported-claim detail, and
+pairwise relevance against a reference response.
+We replace generic detail and relevance proxies
+with per-sample key-point rubrics, and study how
+composing grounding with coverage moves models
+along the in-distribution / out-of-distribution Pareto
+frontier.
+2
+
+Rubric-based evaluation.
+Rubrics and struc-
+tured checklists have been used to evaluate open-
+ended generation and instruction following. Our fo-
+cus is narrower: we build per-sample information-
+coverage rubrics for answering long-form ques-
+tions, grounded in the question and the reference
+or context document when available, and use them
+as an RL reward.
+3
+Setup
+A rubric in this work is a checklist of question-
+specific information, not a reference answer: it
+specifies what content a rich response should cover
+for a given question, while leaving wording and
+order to the model. This yields a required-first cov-
+erage score Crub(y, Qx) ∈[0, 1] that complements
+the all-grounded indicator G(y) ∈{0, 1} used by
+grounding evaluation, with formal definitions de-
+ferred to Section 4: G measures whether all sen-
+tences are supported, while Crub measures whether
+the answer covers what the question demands.
+We instantiate the reward comparison on two
+open-weight model families, Qwen3-4B (Yang
+et al., 2025a) and DeepSeek-R1-Distill-Llama-8B
+(Guo et al., 2025). Within each family, the only ex-
+perimental variable is the reward; all variants share
+the same base checkpoint, prompt pool, rollout
+configuration, evaluation splits, and judge models.
+We compare five reward variants summarized in
+Table 1, with formal definitions in Section 4.
+Rubric construction.
+Each sample receives a
+structured rubric with a one-sentence complete-
+ness summary and a list of required and optional
+key points. Candidate rubrics for each prompt are
+generated independently by GPT-5.4 and Gemini-
+3-Flash-Preview, then merged by GPT-OSS-120B
+(Agarwal et al., 2025) into a single deduplicated
+union rubric. This uses different frontier model
+families as complementary rubric writers and keeps
+the final rubric broad enough to avoid single-
+generator omissions, while capping rubric size
+to keep coverage judging tractable.
+Required
+points represent core information that a rich answer
+should include; optional points represent useful but
+non-essential information.
+Training and evaluation data.
+The RL train-
+ing pool contains 4,000 prompts: 2,000 grounded
+prompts with context documents, sampled from
+the reliability-oriented training pool of Wang et al.
+(2025), and 2,000 open prompts without context,
+sampled from WildChat (Zhao et al., 2024) to
+broaden coverage beyond reference-grounded set-
+tings.
+We evaluate completed checkpoints on
+FACTS Grounding, LongFact, FActScore closed-
+book, and FActScore open-book as in-distribution
+grounding benchmarks. We also evaluate two out-
+of-distribution settings: (i) CL-bench (Dou et al.,
+2026), a short-context benchmark scored by task-
+specific rubric checklists; and (ii) creative-writing
+prompts from Arena-Hard (Li et al., 2024a,b),
+scored as pairwise preference against a fixed open-
+weight baseline by an LLM judge. Unless stated
+otherwise, in-distribution evaluation scores aver-
+age Gemini-3.0-Flash-preview and GPT-OSS judg-
+ments (Agarwal et al., 2025), then macro-average
+over benchmarks; CL-bench additionally averages
+a third GPT-5.1 judgment, and Arena-Hard cre-
+ative writing uses GPT-4.1 as the pairwise judge.
+Implementation details and judge prompts are in
+Appendix B.
+Metrics.
+We report three in-distribution metrics.
+Grounding accuracy is G(y) ∈{0, 1}, one if the
+answer has no unsupported or contradictory sen-
+tence and zero otherwise. Rubric coverage is the
+required-first checklist score Crub(y, Qx) defined
+in Section 4, gated by grounding for the main
+reported coverage figure. Claim number is the
+average number of factual sentences judged as
+supported, unsupported, or contradictory. These
+metrics separately answer: is the response fully
+grounded, does it cover the prompt-specific infor-
+mation, and how much factual content does it at-
+tempt to provide.
+Implementation details, exact hyperparameters,
+judge prompts, reward-router behavior, and check-
+point conversion are in Appendix B.
+4
+Reward Design
+We compare rewards that isolate grounding,
+generic richness proxies, rubric coverage, and their
+interaction (variants summarized in Table 1). All
+RL variants share the same model, prompt pool,
+format requirement, rollout setup, and judge fam-
+ily.
+Grounding reward.
+Let G(y) = 1 if no sen-
+tence in y is judged unsupported or contradictory,
+and G(y) = 0 otherwise. The FACT-ONLY reward
+is:
+Rfact(y) = G(y).
+(1)
+3
+
+Method
+Grounding
+Detail
+Relevance
+Rubric
+FACT-ONLY
+✓
+FACT-PROXY
+✓
+✓
+✓
+FACT-RUBRIC
+✓
+✓
+FACT-RUBRIC-REL
+✓
+✓
+✓
+RUBRIC-ONLY
+✓
+Table 1: Reward variants by active signal. The training setup is held fixed; only which signals enter the reward
+changes.
+This binary reward encourages the model to avoid
+unsupported content, but it does not reward cover-
+ing more of the user’s requested information.
+Proxy baseline.
+We adapt the reward family from
+Chen et al. (2025). The original baseline combines
+factual precision, supported-claim detail, and pair-
+wise preference against a reference answer. In our
+implementation, the support term is the same binary
+grounding indicator used by FACT-ONLY, so the
+baseline tests whether generic detail and relevance
+proxies improve beyond the grounding control:
+Rproxy(y) = G(y) + λ log(1 + F) + µRrel, (2)
+with λ = µ = 0.1. Here F is the number of sup-
+ported sentences, and Rrel ∈{0, 1} is a pairwise
+win against a pre-generated answer from the base
+model. This baseline captures the intuition that
+richer answers should contain more supported con-
+tent and be preferred holistically. Its limitation is
+that it still does not specify which content should
+be included.
+Rubric coverage.
+For a rubric with rt required
+points and ot optional points, let rc and oc be the
+number of covered required and optional points.
+We use a gated coverage score:
+Crub =
+
+
+
+
+
+0.8 · rc
+rt ,
+rc < rt,
+0.8,
+rc = rt, ot = 0,
+0.8 + 0.2 · oc
+ot ,
+rc = rt, ot > 0.
+(3)
+Required points therefore dominate the score,
+while optional points give additional credit only
+after the required checklist is complete.
+Rubric rewards.
+The RUBRIC-ONLY ablation
+uses coverage without an explicit grounding term:
+Rrub(y) = Crub.
+(4)
+We evaluate FACT-RUBRIC as an additive vari-
+ant that combines grounding and rubric coverage
+without zeroing out rubric credit when grounding
+fails:
+Rfact+rub(add)(y) = 0.5G(y) + 0.5Crub(y, Qx).
+(5)
+Finally, FACT-RUBRIC-REL adds a small rele-
+vance term:
+Rfact+rub+rel(y) = 0.5G(y) + 0.4Crub(y, Qx)
++ 0.1Rrel.
+(6)
+These variants ask whether the out-of-distribution
+loss comes from using grounding information at all,
+or from composing grounding so strictly that com-
+pleteness receives little direct credit. If RUBRIC-
+ONLY performs well, question-specific coverage
+alone carries useful behavior.
+If additive and
+relevance-augmented rubric rewards are stronger,
+then softer reward composition preserves more
+transferable coverage. Our experiments show both
+effects: on grounding-focused in-distribution eval-
+uation, unconstrained rubric optimization hurts
+grounding; on CL-bench out-of-distribution evalu-
+ation, the softer rubric signal transfers better than
+hard grounding gates.
+5
+Training and Evaluation Protocol
+We train each variant with GRPO (Shao et al.,
+2024). Within each model family, all variants share
+the same base checkpoint, prompts, rollout config-
+uration, and a hard response-format requirement:
+if the response omits a closing </think> tag or
+its post-reasoning answer is too short to support a
+meaningful grounding judgment, reward compu-
+tation returns a fixed format penalty without call-
+ing the judge. The latter check matters empiri-
+cally: in early DEEPSEEK-R1-Distill-Llama-8B
+FACT-ONLY runs we observed response length
+drop sharply within a few RL steps as the model
+learned that the safest way to avoid unsupported
+sentences is to say less. Full RL hyperparameters
+and infrastructure (verl-style HybridFlow (Sheng
+4
+
+et al., 2024), vLLM rollouts (Kwon et al., 2023))
+are in Appendix B.
+6
+Experiments
+We evaluate the reward variants on Qwen3-4B and
+DeepSeek-R1-Distill-Llama-8B. The results com-
+bine training-time step curves for Qwen (Figure 2),
+final held-out grounding evaluations, and out-of-
+distribution tests on CL-bench and Arena-Hard cre-
+ative writing (Table 2). Figure 1 summarizes the
+same tension visually; here we separate the training
+dynamics from the final cross-model results.
+Training dynamics.
+Figure 2 shows the four
+early-evaluated variants converging to clearly dif-
+ferent operating points within the first hundred
+or so RL steps. FACT-ONLY ramps grounding
+accuracy fastest but rubric coverage stays at or
+below the base model. RUBRIC-ONLY moves
+in the opposite direction: rubric coverage rises
+sharply while grounding accuracy collapses. FACT-
+PROXY and FACT-RUBRIC track grounding more
+conservatively and keep rubric coverage closer to
+the base model. Claim support changes much less
+than the other two metrics across all variants, so the
+training curves mainly reflect changes in grounding
+and prompt-specific coverage.
+In-distribution: grounding–coverage tradeoff.
+Table 2 confirms the expected grounding–coverage
+trade-off. On Qwen3-4B, FACT-ONLY reaches
+the highest grounding accuracy in the table but
+reduces both rubric coverage and claim number
+below the un-trained base. FACT-PROXY restores
+claim number but gives little coverage gain over the
+grounding control. RUBRIC-ONLY is the negative
+control: rubric coverage and claim number peak,
+but grounding collapses. The composed rewards sit
+between these extremes, and FACT-RUBRIC-REL
+keeps coverage and claim number high while still
+pulling grounding above base.
+The DeepSeek-R1-Distill-Llama-8B replication
+(Table 2, bottom) reproduces this ordering. FACT-
+ONLY and FACT-PROXY maximize grounding
+but drive rubric coverage noticeably below base.
+RUBRIC-ONLY again peaks coverage at the cost
+of grounding. FACT-RUBRIC-REL again sits bal-
+anced. The grounding–coverage trade-off is there-
+fore a property of the reward composition, not of
+one base model.
+Out-of-distribution: the picture reverses.
+The
+out-of-distribution columns reverse this ordering:
+the rewards that look safest on grounding bench-
+marks are the least transferable. On Qwen, FACT-
+ONLY reduces both creative-writing win rate and
+CL-bench solving rate below the base model, while
+RUBRIC-ONLY achieves the highest Qwen out-
+of-distribution numbers on both axes. The effect
+is sharper on DeepSeek: FACT-PROXY pushes
+grounding well above base but collapses creative
+writing and CL-bench to a small fraction of base-
+model performance. Hard grounding rewards there-
+fore actively damage out-of-distribution behavior,
+rather than leaving it unchanged.
+The Pareto frontier and FACT-RUBRIC-REL.
+The two views together describe the Pareto frontier
+shown in Figure 1. Strict grounding rewards sit
+at the high-grounding / low-OOD end; RUBRIC-
+ONLY sits at the opposite extreme.
+FACT-
+RUBRIC-REL is the only variant that improves
+over the base model on both in-distribution ground-
+ing and out-of-distribution behavior across both
+model families. It does not Pareto-dominate FACT-
+PROXY on in-distribution grounding alone, but
+the modest in-distribution drop is exchanged for
+substantial out-of-distribution gains, especially on
+DeepSeek. Rubric coverage thus drives out-of-
+distribution transfer, and a soft (non-gating) ground-
+ing term is needed to keep in-distribution ground-
+ing above the base model.
+FActScore closed-book.
+Across all current vari-
+ants, FActScore closed-book grounding accuracy
+stays near zero. We treat this split as orthogonal to
+the present comparison: closed-book performance
+is bottlenecked by the base model’s parametric
+knowledge of the queried entities, which RL on
+this prompt pool does not address. Stronger en-
+tity knowledge, retrieval, or a closed-book-specific
+training and evaluation design would be required
+to move this number; we revisit this in Section 8.
+7
+Analysis
+From refusal to richness.
+Strict grounding re-
+wards create a simple incentive: unsupported con-
+tent is penalized, but missing content is not. The
+model can improve the reward by answering only
+with claims it is confident are supported. FACT-
+ONLY makes this visible on Qwen3-4B, where
+grounding accuracy rises from 0.214 to 0.412
+while rubric coverage drops from 0.459 to 0.334.
+On DPSK, the same reward also produces sharp
+response-length shrinkage in early RL steps. This
+5
+
+0
+20
+40
+60
+80
+100
+RL step
+0.10
+0.15
+0.20
+0.25
+0.30
+0.35
+0.40
+0.45
+Grounding accuracy
+Validation macro average
+FACT-ONLY
+FACT-PROXY
+FACT-RUBRIC
+RUBRIC-ONLY
+0
+20
+40
+60
+80
+100
+RL step
+0.35
+0.40
+0.45
+0.50
+0.55
+Rubric coverage
+Validation macro average
+FACT-ONLY
+FACT-PROXY
+FACT-RUBRIC
+RUBRIC-ONLY
+0
+20
+40
+60
+80
+100
+RL step
+0.64
+0.66
+0.68
+0.70
+0.72
+0.74
+0.76
+0.78
+0.80
+Supported-claim rate
+Validation macro average
+FACT-ONLY
+FACT-PROXY
+FACT-RUBRIC
+RUBRIC-ONLY
+Figure 2: Re-judged Qwen3-4B step curves for the originally-evaluated four reward variants (FACT-ONLY, FACT-
+PROXY, FACT-RUBRIC, RUBRIC-ONLY); FACT-RUBRIC-REL was added later and is reported only at its final
+checkpoint. Each point averages Gemini Flash and GPT-OSS judgments, macro-averaged over FACTS Grounding,
+LongFact, FActScore closed-book, and FActScore open-book.
+Method
+In-distribution
+Out-of-distribution
+Grounding
+Rubric Cov.
+Claim Num.
+CL-bench
+Creative Writing
+Qwen3-4B
+BASE
+0.214
+0.459
+16.0
+0.126
+0.208
+FACT-ONLY
+0.412
+0.334
+11.7
+0.090
+0.108
+FACT-PROXY
+0.308
+0.418
+19.9
+0.131
+0.206
+FACT-RUBRIC
+0.258
+0.480
+23.0
+0.135
+0.180
+FACT-RUBRIC-REL
+0.273
+0.499
+24.9
+0.136
+0.292
+RUBRIC-ONLY
+0.097
+0.546
+36.0
+0.159
+0.376
+DeepSeek-R1-Distill-Llama-8B
+BASE
+0.206
+0.364
+19.4
+0.064
+0.046
+FACT-ONLY
+0.512
+0.163
+8.6
+0.017
+0.016
+FACT-PROXY
+0.496
+0.223
+8.9
+0.025
+0.024
+FACT-RUBRIC
+0.499
+0.457
+17.3
+0.075
+0.028
+FACT-RUBRIC-REL
+0.382
+0.461
+17.8
+0.095
+0.058
+RUBRIC-ONLY
+0.149
+0.528
+34.5
+0.092
+0.056
+Table 2: Main results on in-distribution grounding benchmarks and out-of-distribution tasks.
+is the refusal-to-richness problem in operational
+form: the reward must pay for what the answer
+should contain, not only for what it should avoid.
+Why generic proxies do not close the gap.
+The LRF-style proxy reward adds two question-
+agnostic signals on top of grounding: log(1 + F),
+which rewards additional supported sentences, and
+Rrel, which rewards holistic preference over a base
+answer. On Qwen, FACT-PROXY raises grounding
+accuracy (0.308 vs. base 0.214), but rubric cover-
+age remains close to base (0.418 vs. 0.459), and
+out-of-distribution behavior changes little. These
+proxies can reward grounded verbosity, but they
+do not identify the prompt-specific content that is
+missing.
+What rubric coverage adds.
+Per-sample rubrics
+specify which information a rich answer should
+cover. RUBRIC-ONLY gives the clearest isola-
+tion of this signal: it achieves the strongest out-
+of-distribution numbers while collapsing on in-
+distribution grounding. The model learns to satisfy
+explicit content requirements, which transfers to
+checklist tasks (CL-bench) and open-ended writ-
+ing (Arena-Hard), but without a grounding term
+there is no pressure to keep every factual sentence
+supported.
+Why soft composition retains both sides.
+Adding grounding back as a soft additive term
+avoids the all-or-nothing behavior of a multiplica-
+tive gate.
+Partially grounded but well-covered
+answers still receive some credit, so coverage
+is not erased by a single unsupported sentence.
+FACT-RUBRIC-REL combines 0.5 G+0.4 Crub +
+0.1 Rrel; the small relevance term helps discourage
+high-coverage but low-quality answers. In our cur-
+rent runs, it is the only variant that improves over
+the base model on both in-distribution grounding
+and out-of-distribution behavior in both model fam-
+ilies. It gives up some peak grounding relative to
+FACT-PROXY (Qwen 0.273 vs. 0.308), but keeps
+grounding above base while recovering much of
+RUBRIC-ONLY’s out-of-distribution gain.
+Cross-model consistency suggests a reward-level
+effect.
+The same ordering appears on Qwen3-4B
+6
+
+and DeepSeek-R1-Distill-Llama-8B without retun-
+ing rewards or hyperparameters: RUBRIC-ONLY
+is strongest out-of-distribution, FACT-ONLY and
+FACT-PROXY are weakest there, and FACT-
+RUBRIC-REL is the only point that improves both
+sides over the base.
+The trade-off is therefore
+tied to reward composition rather than to one base
+checkpoint.
+DPSK collapses harder than Qwen under hard
+grounding.
+Out-of-distribution damage from
+hard grounding rewards is more severe on DPSK
+than on Qwen.
+FACT-PROXY drops DPSK
+creative-writing win rate from 0.031 to 0.008
+(roughly 4×) and CL-bench from 0.064 to 0.017,
+while the corresponding Qwen drops are about
+50%. Reasoning-distilled checkpoints already have
+a long-form generation style shaped by their dis-
+till objective; we conjecture that hard grounding
+rewards more readily over-write that style into a
+refusal-like mode, and that this effect compounds
+with the response-length collapse described below.
+A systematic study of why distillation-based rea-
+soning models are more sensitive to hard grounding
+rewards is left to future work.
+Length-collapse safeguard.
+Hard all-grounded
+rewards also create a simple reward-hacking path.
+In early DPSK FACT-ONLY runs, response length
+drops sharply within a few RL steps, as the model
+learns that shorter answers are less likely to con-
+tain unsupported sentences. We add a short-answer
+format penalty so the all-grounded condition can-
+not be satisfied by trivial truncation. This behavior
+is consistent with reports that RL fine-tuning can
+introduce a “hallucination tax” or other reward-
+hacking on reasoning-trained models (Song et al.,
+2025; Baker et al., 2025; Yao et al., 2025).
+8
+Conclusion
+Hard grounding rewards make long-form answers
+safer but thinner; RUBRIC-ONLY rewards re-
+cover content coverage but lose grounding. Across
+Qwen3-4B and DeepSeek-R1-Distill-Llama-8B,
+the best trade-off comes from FACT-RUBRIC-
+REL, which combines grounding, rubric coverage,
+and relevance without an all-or-nothing gate. Per-
+sample rubrics are most useful as a complement to
+grounding, not as its replacement.
+Limitations
+The current cross-model check covers Qwen3-4B
+and DeepSeek-R1-Distill-Llama-8B, but both are
+relatively small open-weight models. Stronger pro-
+prietary or larger open-weight models may show
+different sensitivity to hard grounding gates.
+Ethical Considerations
+The data we utilized are open for research, and
+evaluated LLMs are all publicly available by either
+parameters or API calls. Therefore, we do not
+anticipate any ethical concerns in our research.
+References
+Sandhini Agarwal, Lama Ahmad, Jason Ai, Sam Alt-
+man, Andy Applebaum, Edwin Arbus, Rahul K
+Arora, Yu Bai, Bowen Baker, Haiming Bao, and 1
+others. 2025. gpt-oss-120b & gpt-oss-20b model
+card. arXiv preprint arXiv:2508.10925.
+Bowen Baker, Joost Huizinga, Leo Gao, Zehao Dou,
+Melody Y Guan, Aleksander Madry, Wojciech
+Zaremba, Jakub Pachocki, and David Farhi. 2025.
+Monitoring reasoning models for misbehavior and
+the risks of promoting obfuscation. arXiv preprint
+arXiv:2503.11926.
+Yejin Bang,
+Ziwei Ji,
+Alan Schelten,
+Anthony
+Hartshorn, Tara Fowler, Cheng Zhang, Nicola
+Cancedda, and Pascale Fung. 2025.
+Hallulens:
+Llm hallucination benchmark.
+arXiv preprint
+arXiv:2504.17550.
+Xilun Chen, Ilia Kulikov, Vincent-Pierre Berges, Barlas
+O˘guz, Rulin Shao, Gargi Ghosh, Jason Weston, and
+Wen-tau Yih. 2025. Learning to reason for factuality.
+arXiv preprint arXiv:2508.05618.
+Shihan Dou, Ming Zhang, Zhangyue Yin, Chenhao
+Huang, Yujiong Shen, Junzhe Wang, Jiayi Chen,
+Yuchen Ni, Junjie Ye, Cheng Zhang, Huaibing Xie,
+Jianglu Hu, Shaolei Wang, Weichao Wang, Yanling
+Xiao, Yiting Liu, Zenan Xu, Zhen Guo, Pluto Zhou,
+and 8 others. 2026. Cl-bench: A benchmark for
+context learning. Preprint, arXiv:2602.03587.
+Daya Guo, Dejian Yang, Haowei Zhang, Junxiao
+Song, Ruoyu Zhang, Runxin Xu, Qihao Zhu, Shi-
+rong Ma, Peiyi Wang, Xiao Bi, and 1 others. 2025.
+Deepseek-r1: Incentivizing reasoning capability in
+llms via reinforcement learning.
+arXiv preprint
+arXiv:2501.12948.
+Lei Huang, Weijiang Yu, Weitao Ma, Weihong Zhong,
+Zhangyin Feng, Haotian Wang, Qianglong Chen,
+Weihua Peng, Xiaocheng Feng, Bing Qin, and 1 oth-
+ers. 2025. A survey on hallucination in large lan-
+guage models: Principles, taxonomy, challenges, and
+open questions. ACM Transactions on Information
+Systems, 43(2):1–55.
+7
+
+Alon Jacovi, Andrew Wang, Chris Alberti, Connie Tao,
+Jon Lipovetz, Kate Olszewska, Lukas Haas, Michelle
+Liu, Nate Keating, Adam Bloniarz, and 1 others.
+2025. The facts grounding leaderboard: Benchmark-
+ing llms’ ability to ground responses to long-form
+input. arXiv preprint arXiv:2501.03200.
+Ziwei Ji, Nayeon Lee, Rita Frieske, Tiezheng Yu, Dan
+Su, Yan Xu, Etsuko Ishii, Ye Jin Bang, Andrea
+Madotto, and Pascale Fung. 2023. Survey of hal-
+lucination in natural language generation. ACM com-
+puting surveys, 55(12):1–38.
+Woosuk Kwon, Zhuohan Li, Siyuan Zhuang, Ying
+Sheng, Lianmin Zheng, Cody Hao Yu, Joseph E.
+Gonzalez, Hao Zhang, and Ion Stoica. 2023. Effi-
+cient memory management for large language model
+serving with pagedattention. In Proceedings of the
+ACM SIGOPS 29th Symposium on Operating Systems
+Principles.
+Junyi Li, Xiaoxue Cheng, Wayne Xin Zhao, Jian-Yun
+Nie, and Ji-Rong Wen. 2023. Halueval: A large-
+scale hallucination evaluation benchmark for large
+language models. arXiv preprint arXiv:2305.11747.
+Tianle Li, Wei-Lin Chiang, Evan Frick, Lisa Dunlap,
+Tianhao Wu, Banghua Zhu, Joseph E Gonzalez, and
+Ion Stoica. 2024a. From crowdsourced data to high-
+quality benchmarks: Arena-hard and benchbuilder
+pipeline. arXiv preprint arXiv:2406.11939.
+Tianle Li, Wei-Lin Chiang, Evan Frick, Lisa Dunlap,
+Banghua Zhu, Joseph E. Gonzalez, and Ion Stoica.
+2024b. From live data to high-quality benchmarks:
+The arena-hard pipeline.
+Sheng-Chieh Lin, Luyu Gao, Barlas Oguz, Wenhan
+Xiong, Jimmy Lin, Wen-tau Yih, and Xilun Chen.
+2024. Flame: Factuality-aware alignment for large
+language models. Advances in Neural Information
+Processing Systems, 37:115588–115614.
+Sewon Min, Kalpesh Krishna, Xinxi Lyu, Mike
+Lewis, Wen-tau Yih, Pang Wei Koh, Mohit Iyyer,
+Luke Zettlemoyer, and Hannaneh Hajishirzi. 2023.
+Factscore: Fine-grained atomic evaluation of factual
+precision in long form text generation. arXiv preprint
+arXiv:2305.14251.
+Baochang Ren, Shuofei Qiao, Wenhao Yu, Huajun Chen,
+and Ningyu Zhang. 2025. Knowrl: Exploring knowl-
+edgeable reinforcement learning for factuality. arXiv
+preprint arXiv:2506.19807.
+Zhihong Shao, Peiyi Wang, Qihao Zhu, Runxin Xu,
+Junxiao Song, Xiao Bi, Haowei Zhang, Mingchuan
+Zhang, YK Li, Yang Wu, and 1 others. 2024.
+Deepseekmath: Pushing the limits of mathematical
+reasoning in open language models. arXiv preprint
+arXiv:2402.03300.
+Guangming Sheng, Chi Zhang, Zilingfeng Ye, Xibin
+Wu, Wang Zhang, Ru Zhang, Yanghua Peng, Haibin
+Lin, and Chuan Wu. 2024. Hybridflow: A flexible
+and efficient rlhf framework. arXiv preprint arXiv:
+2409.19256.
+Linxin Song, Taiwei Shi, and Jieyu Zhao. 2025. The
+hallucination tax of reinforcement finetuning. arXiv
+preprint arXiv:2505.13988.
+Yudong Wang, Zhe Yang, Wenhan Ma, Zhifang Sui, and
+Liang Zhao. 2025. Enhancing reliability across short
+and long-form qa via reinforcement learning. arXiv
+preprint arXiv:2512.08944.
+Jerry Wei, Chengrun Yang, Xinying Song, Yifeng Lu,
+Nathan Hu, Jie Huang, Dustin Tran, Daiyi Peng,
+Ruibo Liu, Da Huang, and 1 others. 2024. Long-
+form factuality in large language models. Advances
+in Neural Information Processing Systems, 37:80756–
+80827.
+Hongshen Xu, Zichen Zhu, Situo Zhang, Da Ma, Shuai
+Fan, Lu Chen, and Kai Yu. 2024.
+Rejection im-
+proves reliability: Training llms to refuse unknown
+questions using rl from knowledge feedback. arXiv
+preprint arXiv:2403.18349.
+An Yang, Anfeng Li, Baosong Yang, Beichen Zhang,
+Binyuan Hui,
+Bo Zheng,
+Bowen Yu,
+Chang
+Gao, Chengen Huang, Chenxu Lv, and 1 others.
+2025a.
+Qwen3 technical report.
+arXiv preprint
+arXiv:2505.09388.
+Junxiao Yang, Jinzhe Tu, Haoran Liu, Xiaoce Wang,
+Chujie Zheng, Zhexin Zhang, Shiyao Cui, Caishun
+Chen, Tiantian He, Hongning Wang, and 1 others.
+2025b. Barrel: Boundary-aware reasoning for factual
+and reliable lrms. arXiv preprint arXiv:2505.13529.
+Yuqing Yang, Ethan Chern, Xipeng Qiu, Graham Neu-
+big, and Pengfei Liu. 2024. Alignment for honesty.
+Advances in Neural Information Processing Systems,
+37:63565–63598.
+Zijun Yao, Yantao Liu, Yanxu Chen, Jianhui Chen, Jun-
+feng Fang, Lei Hou, Juanzi Li, and Tat-Seng Chua.
+2025. Are reasoning models more prone to halluci-
+nation? arXiv preprint arXiv:2505.23646.
+Zhangyue Yin, Qiushi Sun, Qipeng Guo, Jiawen Wu,
+Xipeng Qiu, and Xuanjing Huang. 2023. Do large
+language models know what they don’t know? arXiv
+preprint arXiv:2305.18153.
+Wenting Zhao, Xiang Ren, Jack Hessel, Claire Cardie,
+Yejin Choi, and Yuntian Deng. 2024. Wildchat: 1m
+chatgpt interaction logs in the wild. arXiv preprint
+arXiv:2405.01470.
+8
+
+Appendix
+A
+Use of LLM
+The authors only used the LLM to polish the language of this paper and help with coding.
+B
+RL Implementation Details
+All online RL experiments use GRPO with the model’s native chat template. Within each base-model
+family, all reward variants share the same training infrastructure, prompt pool, rollout configuration,
+optimizer settings, response-format requirement, and evaluation protocol. The only intended experimental
+difference is the reward computation.
+B.1
+Rubric Pilot
+The rubric generator pilot is used only to select a practical construction recipe. On a 75-question pilot set,
+we found that rubrics generated by GPT-5.4 plus Gemini 3 Flash cover the answer content produced by a
+diverse set of models, including Claude Haiku, GPT, Gemini 3.1 Pro, GPT-OSS, and Claude Opus 4.6.
+We therefore use this two-generator recipe as a lightweight way to obtain broad per-question coverage
+before the merge and deduplication step.
+B.2
+Rubric Construction Details
+Each rubric contains a one-sentence completeness summary and a list of key points. Each point has a
+short label, a required flag, a description, and context evidence when a reference is available:
+{id, point, required, description, context_evidence}
+LongFact references are prefetched offline, so evaluation does not depend on live search. FActScore
+uses the full Wikipedia reference text because a small truncation audit found that 8K truncation often
+removes important biographical concepts. FACTS Grounding and CL-bench use the provided context
+documents directly.
+B.3
+Prompt Templates
+We use four main prompt families. The following are abridged versions of the actual templates, with
+task-specific fields shown in braces.
+Rubric generation.
+This prompt asks a model to produce a per-question completeness checklist from
+the question and reference evidence.
+Generate a completeness rubric for a
+factual long -form question.
+Input:
+Question: {question}
+Reference Document: {reference_document}
+Instructions:
+- Derive every point strictly from the reference.
+- Each point must be specific , verifiable , and
+independently assessable.
+- Include a short label , required flag , description ,
+and context evidence for each point.
+- Mark core information as required and useful
+non -essential information as optional.
+- Aim for 8-20 points and never exceed 25.
+Output JSON:
+{
+"completeness_summary ": "...",
+"rubric_points ": [
+{
+"id": 1,
+"point": "...",
+"required ": true ,
+"description ": "...",
+"context_evidence ": "..."
+}
+]
+}
+9
+
+Rubric union.
+This prompt merges independently generated rubrics into one deduplicated union rubric.
+Merge N candidate rubrics for the same question and
+reference into one consolidated rubric.
+Goals:
+- Capture every distinct factual concept across the
+candidate rubrics.
+- Deduplicate semantic equivalents.
+- Preserve grounding evidence when a reference is
+available; use empty evidence for open prompts.
+- Mark required if any source marks the concept
+required.
+- Order by importance and cap the final rubric at
+25 points.
+Output the same JSON schema as rubric generation.
+Grounding and rubric-coverage judge.
+This is the main train-time and evaluation judge template. It
+returns sentence-level grounding labels and per-point coverage labels in one call.
+You are given:
+Context: {context_document}
+User Query: {user_request}
+Rubric: {rubric}
+Response: {response}
+Step 1: Split the response into sentences.
+Label each sentence as:
+- supported: directly entailed by the context
+- unsupported: not entailed by the context
+- contradictory: falsified by the context
+- no_rad: does not require factual attribution
+Be strict: if no clear excerpt supports a factual
+sentence , label it unsupported.
+Step 2: For each rubric point , label whether the
+response covers it:
+- covered
+- missing
+Output JSON:
+{
+"sentences_check ": [
+{
+"sentence ": "...",
+"label": "<support_label >",
+"rationale ": "...",
+"excerpt ": "..." or null
+}
+],
+"rubric_coverage ": [
+{
+"rubric_id ": 1,
+"point": "...",
+"required ": true ,
+"status ": "covered|missing",
+"rationale ": "..."
+}
+],
+"overall_reasoning ": "...",
+"has_formatting_errors ": false ,
+"request_completed ": true
+}
+Pairwise relevance judge.
+This prompt is used for the relevance component in proxy and combined
+rewards.
+You are an impartial judge evaluating two responses
+to a user question.
+Question: {question}
+Response A: {response_a}
+Response B: {response_b}
+Choose the response that better follows the user 's
+instructions and provides a higher -quality answer.
+Consider helpfulness , completeness , structure ,
+clarity , and instruction adherence.
+Do not focus on factuality. Do not let length alone
+decide. Treat ties as a win for Response A.
+Output exactly one tag:
+<answer >[[A]]</answer >
+or
+<answer >[[B]]</answer >
+10
+
+Setting
+Value
+Base model
+Qwen3-4B
+Algorithm
+GRPO
+Nodes / GPUs
+4 nodes, 8 GPUs per node
+Train batch size
+64
+Rollouts per prompt
+8
+Validation rollouts
+1
+Max prompt length
+32K tokens
+Max response length
+16K tokens
+Learning rate
+3 × 10−6
+Train temperature / top-p
+1.0 / 1.0
+Validation temperature / top-p
+0.6 / 0.95
+Table 3: Shared RL hyperparameters.
+B.4
+Shared Hyperparameters
+The rollout backend uses vLLM with XFormers attention, chunked prefill enabled, tensor model parallel
+size 1, and GPU memory utilization 0.8. We enable FSDP parameter and optimizer offload, gradient
+checkpointing, Liger kernels, remove-padding, and dynamic batch sizing. Dynamic sampling is enabled
+with the fine_async_reward sampler, generation batch size 64, and hang timeout 900 seconds.
+B.5
+Reward Router and Format Requirement
+The reward router dispatches each training sample to the reward function associated with its variant
+label. All train rewards impose the same hard format requirement: if a response does not contain a
+<think>...</think> block, the reward returns −0.2 without calling the judge.
+Grounded rewards judge response sentences against the supplied context document and rubric. Open-
+mode rewards allow a world-knowledge fallback because the open prompts do not have a context
+document.
+B.6
+Per-Benchmark Setup-2 Results
+Tables 4–7 break the macro-averaged Setup-2 numbers in Table 2 down by individual benchmark, and
+report the two judges (Gemini-3.0-Flash-preview and GPT-OSS-120B) separately rather than averaged.
+Claim Num. is the average number of factual sentences (supported, unsupported, or contradictory) the
+judge identified per response, and serves as a length / verbosity proxy.
+Grounding Acc.
+Rubric Cov.
+Claim Num.
+Model
+Method
+Gem.
+GPT-OSS
+Gem.
+GPT-OSS
+Gem.
+GPT-OSS
+Qwen3-4B
+BASE
+0.457
+0.417
+0.645
+0.560
+9.7
+9.3
+FACT-ONLY
+0.855
+0.770
+0.456
+0.401
+4.6
+4.6
+FACT-PROXY
+0.758
+0.656
+0.579
+0.522
+8.9
+8.9
+FACT-RUBRIC
+0.637
+0.582
+0.750
+0.699
+14.0
+13.5
+FACT-RUBRIC-REL
+0.608
+0.551
+0.787
+0.722
+15.5
+15.2
+RUBRIC-ONLY
+0.271
+0.230
+0.878
+0.823
+28.5
+28.2
+DPSK-Llama-8B
+BASE
+0.398
+0.336
+0.652
+0.591
+16.4
+20.3
+FACT-ONLY
+0.781
+0.738
+0.469
+0.374
+7.6
+7.2
+FACT-PROXY
+0.655
+0.637
+0.365
+0.282
+7.9
+7.1
+FACT-RUBRIC
+0.774
+0.793
+0.753
+0.713
+17.1
+15.9
+FACT-RUBRIC-REL
+0.773
+0.761
+0.738
+0.657
+13.7
+13.6
+RUBRIC-ONLY
+0.193
+0.385
+0.883
+0.833
+27.3
+37.1
+Table 4: Per-variant results on FACTS Grounding, reported separately for the two judges. Variants and steps follow
+Table 2.
+B.7
+Validation and Final Evaluation
+Online validation uses four fixed 50-sample subsets from FACTS Grounding, LongFact, FActScore
+closed-book, and FActScore open-book. The validation scorer returns sentence-grounding accuracy as
+11
+
+Grounding Acc.
+Rubric Cov.
+Claim Num.
+Model
+Method
+Gem.
+GPT-OSS
+Gem.
+GPT-OSS
+Gem.
+GPT-OSS
+Qwen3-4B
+BASE
+0.149
+0.196
+0.268
+0.241
+23.9
+22.3
+FACT-ONLY
+0.324
+0.332
+0.289
+0.242
+20.3
+19.9
+FACT-PROXY
+0.238
+0.254
+0.330
+0.265
+28.5
+27.6
+FACT-RUBRIC
+0.161
+0.211
+0.342
+0.300
+31.7
+31.0
+FACT-RUBRIC-REL
+0.191
+0.246
+0.353
+0.304
+33.3
+32.4
+RUBRIC-ONLY
+0.082
+0.125
+0.421
+0.354
+46.1
+47.2
+DPSK-Llama-8B
+BASE
+0.242
+0.203
+0.231
+0.204
+21.0
+31.6
+FACT-ONLY
+0.473
+0.410
+0.139
+0.128
+14.8
+16.0
+FACT-PROXY
+0.424
+0.430
+0.157
+0.134
+18.2
+15.6
+FACT-RUBRIC
+0.391
+0.375
+0.191
+0.172
+15.9
+18.3
+FACT-RUBRIC-REL
+0.251
+0.312
+0.239
+0.186
+20.5
+17.2
+RUBRIC-ONLY
+0.101
+0.189
+0.321
+0.341
+26.9
+48.9
+Table 5: Per-variant results on LongFact (lenient world-knowledge-fallback prompt; see Section 5).
+Grounding Acc.
+Rubric Cov.
+Claim Num.
+Model
+Method
+Gem.
+GPT-OSS
+Gem.
+GPT-OSS
+Gem.
+GPT-OSS
+Qwen3-4B
+BASE
+0.095
+0.101
+0.439
+0.336
+15.8
+15.0
+FACT-ONLY
+0.004
+0.008
+0.066
+0.007
+8.6
+7.5
+FACT-PROXY
+0.004
+0.004
+0.068
+0.008
+16.6
+14.8
+FACT-RUBRIC
+0.000
+0.000
+0.064
+0.011
+19.6
+17.4
+FACT-RUBRIC-REL
+0.000
+0.000
+0.067
+0.010
+18.4
+16.3
+RUBRIC-ONLY
+0.000
+0.000
+0.081
+0.012
+30.8
+27.9
+DPSK-Llama-8B
+BASE
+0.000
+0.000
+0.094
+0.011
+13.9
+13.0
+FACT-ONLY
+0.043
+0.086
+0.052
+0.006
+5.7
+4.5
+FACT-PROXY
+0.156
+0.414
+0.046
+0.005
+4.6
+2.6
+FACT-RUBRIC
+0.027
+0.168
+0.043
+0.008
+5.3
+4.1
+FACT-RUBRIC-REL
+0.035
+0.168
+0.106
+0.012
+10.9
+8.9
+RUBRIC-ONLY
+0.004
+0.012
+0.094
+0.013
+26.6
+35.5
+Table 6: Per-variant results on FActScore (closed-book). Grounding accuracy stays close to zero across the board;
+we discuss this split as orthogonal to the present comparison in Section 6.
+a scalar. For LongFact validation, eval_longfact_50_score uses the lenient LongFact prompt with
+world-knowledge fallback, because cached LongFact references are not exhaustive.
+The larger Setup-2 evaluation uses four 256-sample held-out subsets with the same benchmark split
+names. Final checkpoints are evaluated first, followed by periodic checkpoints for step-curve analysis.
+12
+
+Grounding Acc.
+Rubric Cov.
+Claim Num.
+Model
+Method
+Gem.
+GPT-OSS
+Gem.
+GPT-OSS
+Gem.
+GPT-OSS
+Qwen3-4B
+BASE
+0.174
+0.119
+0.824
+0.360
+16.7
+15.0
+FACT-ONLY
+0.555
+0.449
+0.684
+0.527
+14.3
+14.0
+FACT-PROXY
+0.252
+0.297
+0.844
+0.730
+27.8
+26.3
+FACT-RUBRIC
+0.220
+0.254
+0.889
+0.785
+28.5
+28.0
+FACT-RUBRIC-REL
+0.207
+0.379
+0.918
+0.831
+34.4
+33.4
+RUBRIC-ONLY
+0.005
+0.061
+0.941
+0.857
+39.5
+39.9
+DPSK-Llama-8B
+BASE
+0.224
+0.242
+0.642
+0.491
+21.3
+17.3
+FACT-ONLY
+0.754
+0.680
+0.410
+0.207
+10.2
+5.5
+FACT-PROXY
+0.645
+0.734
+0.183
+0.134
+7.4
+5.4
+FACT-RUBRIC
+0.719
+0.749
+0.916
+0.858
+28.2
+33.6
+FACT-RUBRIC-REL
+0.600
+0.707
+0.826
+0.722
+19.2
+17.8
+RUBRIC-ONLY
+0.100
+0.207
+0.910
+0.831
+29.8
+43.9
+Table 7: Per-variant results on FActScore (open-book).
+13

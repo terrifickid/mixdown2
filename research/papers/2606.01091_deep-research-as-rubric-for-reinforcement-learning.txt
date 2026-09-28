@@ -1,0 +1,2446 @@
+Deep Research as Rubric for Reinforcement Learning
+Wangyi Mei1,2, Zhouhong Gu2, Zhenhan Bai2,3, Yin Cai1,2, Lefan Zhang2, Zhenxin Ding2,
+Bo Chen2, Yan Gao2, Yi Wu2, Yao Hu2, Jiaqing Liang1, Deqing Yang1,*
+1Fudan University, 2Xiaohongshu Inc., 3Beijing University of Posts and Telecommunications
+{wymei24@m.,ycai25@m.,yangdeqing@,liangjiaqing@}fudan.edu.cn,
+zhenhanbai2023@bupt.edu.cn
+{guzhouhong1,zhanglefan,dingzhenxin,chenbo}@xiaohongshu.com,
+{wanjianyi,luyun2,xiahou}@xiaohongshu.com
+Code: https://github.com/meiotoufa/DR-Rubric
+Abstract
+Open-ended reasoning and long-form generation tasks lack reliable automatic veri-
+fication signals for reward-based policy optimization. Rubrics offer a promising al-
+ternative, but existing approaches treat them as given artifacts—either hand-crafted
+or prompt-generated—and often miss the task-specific, knowledge-intensive di-
+mensions that matter most, distorting the reward signal. Our key observation is
+that rubric construction is itself a research problem: identifying what makes a
+response correct or insightful requires discovering and synthesizing external knowl-
+edge. We propose Deep Research as Rubric (DR-rubric), a two-stage framework
+for constructing such rubrics. Stage I elicits domain facts, structural constraints,
+and failure modes through iterative multi-turn agentic search; Stage II distills
+this evidence into atomic, independently verifiable constraints for GRPO-based
+policy optimization. Because the model under training can serve as its own rubric
+generator, DR-rubric-8B supports bootstrap rubric generation without frontier-
+model assistance. We evaluate on 6 benchmarks spanning agentic research and
+expert reasoning. Experiments show that DR-Rubric achieves strong competitive
+performance with only 1K–3K training instances, where GPT-5-generated rubrics
+particularly benefit breadth coverage on agentic tasks, Gemini-generated rubrics
+yield the most balanced performance across agentic and expert reasoning tasks,
+and bootstrap rubrics exhibit a specialization-to-rebalancing evolution achieving
+the best overall performance at the third iteration. Results demonstrate that refram-
+ing rubric construction from static evaluation templates into an evidence-driven
+research process yields more scalable, fine-grained reward signals for open-ended
+tasks.
+1
+Introduction
+Large language models (LLMs) have demonstrated remarkable capabilities in complex tasks such
+as open-ended reasoning and long-form generation. To truly unlock and harness these capabilities,
+reinforcement learning has become an indispensable component of the post-training stage. However,
+unlike tasks with clear ground truth such as mathematical proofs, open-ended problems lack definitive
+reference answers, making it difficult to produce automatic verification signals for policy optimization.
+Rubrics—structured evaluation criteria that decompose holistic quality judgments into fine-grained,
+interpretable dimensions—offer an effective pathway to address this absence of explicit rewards [1, 2,
+3]. By rewarding each satisfied constraint separately, the feedback provides partial credit and gives
+reinforcement learning a dense and stable training signal.
+Preprint.
+arXiv:2606.01091v1  [cs.CL]  31 May 2026
+
+Despite the strong potential of rubric-based approaches, existing construction methods typically
+treat rubrics as static, given artifacts, relying heavily on expensive manual authoring or simple
+prompt-based generation from large models [4]. While expert-authored rubrics carry high authority,
+this labor-intensive approach clearly lacks long-term scalability and maintainability in the face of
+massive, highly diverse training data distributions. Turning to prompt-based generation instead
+confines rubric quality to the model’s internal parametric priors, yielding rubrics that typically assess
+only surface-level textual coherence and clarity [5, 6]. This generic generation approach, lacking
+grounding in external factual evidence, critically misses the knowledge-intensive, task-specific
+constraint dimensions that truly determine response quality. How to automatically generate such
+“one-to-one” customized evaluation criteria at scale constitutes the core technical challenge in this
+area.
+Our key observation is that rubric construction is itself a research problem. Identifying what makes a
+response correct, comprehensive, or insightful for a given task requires discovering, gathering, and
+synthesizing relevant knowledge from external sources—precisely the kind of structured inquiry
+that characterizes deep research. Based on this insight, we propose Deep Research as Rubric
+(DR-Rubric), a systematic framework that reframes rubric construction as a two-stage, evidence-
+driven process. Deep research is an autonomous knowledge acquisition mechanism that conducts
+iterative multi-turn retrieval and dynamic synthesis of complex external information through agentic
+interaction. Incorporating this mechanism into the rubric generation process enables the model
+to actively collect, for each specific query, the objective facts, structural constraints, and common
+failure patterns needed to formulate evaluation criteria. In Stage I: Information Elicitation, an agentic
+research model conducts iterative multi-turn search to build a comprehensive evidence trace. In
+Stage II: Rubric Synthesis, the accumulated evidence is transformed into a formal rubric consisting of
+atomic, programmatically verifiable constraints that can be evaluated independently against candidate
+responses. Figure 1 illustrates the full pipeline.
+To validate the effectiveness of DR-Rubric, we conduct extensive empirical analysis across 6 bench-
+mark datasets spanning diverse research and reasoning tasks. Among 8B-scale models, DR-Rubric-8B
+with GPT-5-generated rubrics achieves strong agentic task performance, outperforming all 8B base-
+lines on ResearchQA and DeepResearchBench, while Gemini-generated rubrics yield the most
+balanced profile, leading on LocalSearchBench and GPQA. More importantly, we explore and con-
+firm the model’s capacity for bootstrap rubric generation—the ability to self-generate customized
+rubrics. We find that the first bootstrap step produces strong reasoning performance (GPQA 57.0,
+MMLU 84.0), surpassing both benchmark-native and GPT-5-assisted rubrics on expert reasoning
+benchmarks, as self-generated rubrics closely match the model’s capability boundary and induce
+stronger optimization pressure. However, this initial step also triggers capability specialization toward
+reasoning at the expense of agentic tasks. Subsequent bootstrap iterations effectively repair this
+imbalance: Bootstrap Step 3 surpasses GPT-5-assisted quality across expert reasoning benchmarks
+(MMLU-Pro 78.0, MMLU 85.3) without any external model.
+Our main contributions are as follows: First, we show why open-ended task evaluation requires
+customized rubrics and how to frame rubric construction as an evidence-grounded deep research
+process, linking knowledge synthesis to the design of evaluation criteria. Second, we propose
+DR-Rubric, a two-stage framework comprising Information Elicitation and Rubric Synthesis, that
+transforms task-specific external evidence into programmatically verifiable, fine-grained constraints.
+Third, we demonstrate the feasibility of bootstrap rubric generation and reveal a “specialization-to-
+rebalancing” dynamic across bootstrap iterations, where initial self-generated rubrics drive strong
+reasoning gains through capability specialization, and subsequent iterations progressively recover
+agentic task performance through structural rebalancing.
+2
+Related Work
+Rubric-based rewards for open-ended post-training.
+For tasks without automatic verifiers—
+open-ended reasoning, long-form synthesis, medical question answering—recent work converts
+rubrics into structured reward signals that guide post-training. Decomposing judgments into inter-
+pretable criteria has been shown to yield more fine-grained and stable training signals than scalar or
+black-box preference rewards [1], and this idea has been extended to long-tail evaluation in LLM
+alignment [2]. Rubric dimensions can also serve as intermediate objectives in reinforcement learning,
+mitigating reward sparsity and guiding exploration in complex reasoning settings [3, 7]. Large-scale
+2
+
+expert-authored rubrics for medical QA further illustrate both the power and the prohibitive cost of
+manual rubric construction [4]. A common thread is that these methods assume the rubric itself is
+already available or can be directly obtained: the research problem is how to use rubrics as reward,
+not how to construct them. Our work shifts attention from rubric usage to rubric construction,
+treating the design of task-specific evaluation criteria as a first-class learning problem.
+Automated rubric generation with external evidence.
+To reduce reliance on manual specification,
+a growing body of work explores automated rubric design. One direction uses LLMs to propose
+constraint-enhanced rewards that enforce format, coherence, or rule compliance [8]. Another syn-
+thesizes rubric criteria at scale via LLM generation and filtering [5], dynamically evolves rubric
+dimensions during training [9], or derives evaluation dimensions from pairwise comparison data [10].
+These approaches improve scalability over expert-authored rubrics, but they remain largely confined
+to the model’s parametric priors: the generated criteria may be structurally valid yet weakly grounded
+in the specific factual and failure-mode structure of each task. As a result, automatically generated
+rubrics tend to emphasize generic surface-level qualities (e.g., clarity, coherence, relevance) while
+under-specifying knowledge-intensive or task-critical dimensions. DR-Rubric addresses this by
+decomposing rubric construction into information elicitation and rubric synthesis, so that criteria are
+derived from an explicit evidence trace gathered via agentic research rather than from prompt-only
+generation.
+Self-generated feedback and bootstrapped reward learning.
+Self-improvement methods demon-
+strate that models can provide feedback or supervision for their own training. Early work introduced
+self-critiques derived from model-generated principles to iteratively refine responses [11]. More
+recent approaches further show that a model can act as both the generator and the evaluator, with
+self-generated feedback substituting for external supervision [12, 13]. However, the feedback in
+these approaches is typically scalar, preference-like, or principle-based—it tells the model whether
+a response is good but does not specify what task-specific standards it should satisfy. In contrast,
+DR-Rubric studies self-generated rubrics as structured, constraint-level reward specifications. The key
+question we pursue is not only whether a model can judge itself, but whether it can construct increas-
+ingly useful task-specific evaluation criteria for its own post-training—a capacity we operationalize
+through bootstrap rubric generation, where the trained policy also serves as the rubric-generating
+research agent in a self-improving loop.
+3
+The DR-Rubric Framework
+DR-Rubric transforms rubric construction from reliance on model-internal priors to a rigorous
+derivation grounded in external evidence. The framework comprises three sequential components:
+automated rubric generation (§3.1), reinforcement learning with rubrics (§3.2), and bootstrap rubric
+generation (§3.3). Table 1 defines all core symbols used throughout.
+3.1
+Rubric Generation
+The rubric generation stage constructs a tailored rubric Rp for each query p, backed by external
+factual evidence. It consists of two steps: evidence collection and constraint synthesis.
+Evidence Collection.
+Evidence collection takes as input a query p, an external tool set T , and a
+maximum interaction budget k, and is driven by a generation model mgen that conducts multi-round
+retrieval and verification. The output is an evidence trace Sp containing domain facts, structural
+constraints, and common failure modes:
+Sp = fcol(p, T , k; mgen).
+(1)
+The budget k caps the number of agent–environment interaction rounds, controlling the computational
+cost of the collection process.
+Rather than assuming that evaluation criteria can be inferred directly from p, DR-Rubric treats
+missing task knowledge as a latent variable that must be explicitly acquired. The research process
+is iterative: at each step, the agent performs query formulation, evidence acquisition, and query
+refinement, where later queries are conditioned on earlier findings. This promotes coverage and
+reduces omission of critical constraints.
+3
+
+Rubric generation
+Training
+Query(𝑝): How much sugar is 
+recommended daily?
+Stage I: Information Elicitation
+Evidence Trace 𝑺𝒑
+· Source Evidence
+WHO: free sugar <10% of energy
+· Clarification Need
+Added sugar ≠ total sugar
+· Guidance
+Avoids overgeneralized claims
+Plan
+Search
+𝑚"#$
+Stage II: Rubric Synthesis
+ℛ𝓅= 𝑓"#$ 𝑆%, 𝑛&'(; 𝑚)*+
+Rubric Items 𝓡𝓹
+Search
+Search
+WHO 
+<10%
+added
+≠ total 
+daily 
+guide
+Clarity
+𝑆% = 𝑓,-. 𝑝, 𝒯, 𝑘; 𝑚)*+ 
+Match WTO limit
+Define clearly
+Actionable advice 
+Accuracy
+Mentions WHO free sugar 
+< 10% of energy
+Clarity
+Distinguishes added vs 
+total sugar
+Guidance
+Provides practical intake 
+guidance
+Model Response 𝒙
+policy 𝑚!"# 
++
+prompt 𝑝
+Rubric Judge Matrix
+(atomic constraints)
+Accuracy
+Clarity
+Guidance
+𝑥$ 
+𝑥% 
+𝑥& 
+𝑥' 
+Satisfies
+Violates
+Reward Computation
+rollouts
+𝑥$
+𝑥%
+𝑥'
+𝑥&
+𝑅𝑝, 𝑥=
+1
+ℛ𝓅
+- 𝒥𝑥; 𝑚)*+!"
+,∈ℛ𝓅
+ 
+𝑥$ 
+𝑥% 
+𝑥& 
+𝑥' 
+Reward
+0
+0.5
+1
+1
+0
+0.67
+0.67
+Bootstrap Self-Improvement Loop
+𝒎𝒈𝒆𝒏
+𝒕
+→𝓡𝓹
+𝓽→rubric reward →𝑮𝑹𝑷𝑶→𝒎𝒈𝒆𝒏
+𝒕+𝟏 
+GRPO Update
+Updated generator
+𝑚456
+7
+→𝑚456
+789 
+Group-relative advantage
+𝑥' 
+𝑥$ 
+𝑥& 
+𝑥% 
+𝑅= 1.00 
+𝑅= 0.67 
+𝑅= 0.67 
+𝑅= 0.00 
+𝐴+ ↑ 
+𝐴+ ↑ 
+𝐴+ ↑ 
+𝐴− ↓ 
+1
+2 KL anchor
+3
+4
+Loss 
+ℒ𝜃 
+KL 𝜋/, |, 𝜋old 
+Accuracy
+WHO <10%
+added ≠ total 
+daily guide
+Guidance
+Figure 1: Overview of DR-Rubric. Given a task prompt p, evidence collection fcol conducts agentic
+research to build a structured evidence trace Sp; constraint synthesis fsyn extracts atomic constraints
+to form the rubric Rp. Rewards are computed per constraint and aggregated for GRPO training. The
+dashed arrow indicates bootstrap rubric generation: the trained policy πθt+1 replaces the external
+research model in subsequent iterations.
+This formulation differs from standard retrieval-augmented generation in two key aspects. First, the
+objective is requirement discovery rather than answer production: exploration targets information that
+constrains evaluation rather than content that directly solves the task. Second, the iterative structure
+allows later queries to build on earlier findings, yielding an evidence trace Sp that serves as an explicit
+intermediate representation bridging task prompts and evaluation criteria.
+Constraint Synthesis.
+An atomic constraint c is an indivisible single evaluation criterion. The
+rubric Rp is defined as the set of atomic constraints tailored to query p:
+Rp = {c1, c2, . . . , cn}.
+(2)
+Constraint synthesis distills the unstructured evidence trace Sp into this form, with nmax capping the
+rubric size to prevent redundancy and noise from overly large constraint sets:
+Rp = fsyn(Sp, nmax; mgen).
+(3)
+Each constraint is phrased in natural language as either an affirmative requirement (“the response
+should cover at least two efficient attention methods”) or a negation requirement (“the response
+should not claim that standard attention is O(n log n)”). Both types reside in a single constraint set
+with no categorical distinction or differential weighting—they differ only in linguistic form.
+Crucially, constraints are not heuristically authored but are traceable to specific elements in Sp.
+Together, evidence collection and constraint synthesis ensure that evaluation criteria derive from
+explicit external facts rather than parametric biases accumulated during pretraining.
+3.2
+Reinforcement Learning with Rubrics
+The tailored rubric Rp is converted into a dense reward signal to drive parameter optimization of the
+policy model πθ. This involves reward computation and policy update.
+Reward Computation.
+The judge model mjudge independently scores each atomic constraint
+c ∈Rp with a discrete judgment Jc(x; mjudge) ∈{0, 1}, determining whether response x satisfies
+the constraint. The final reward R(p, x) is the arithmetic mean over all constraint scores, aggregating
+4
+
+Table 1: Core notation for DR-Rubric.
+Symbol
+Definition
+Description
+p
+Task Prompt
+A raw query instance from the training set
+mgen
+Generation Model
+The model driving deep research and rubric synthesis
+fcol
+Evidence Collection
+Multi-round deep-research evidence gathering process
+Sp
+Evidence Trace
+Set of facts and structural patterns collected for p
+fsyn
+Constraint Synthesis
+Process converting evidence traces into normalized constraints
+Rp
+Rubric
+Full set of atomic constraints tailored to p
+c
+Atomic Constraint
+An indivisible single evaluation criterion in the rubric
+x
+Response
+Text generated by the model given p
+mjudge
+Judge Model
+Model performing atomic constraint verification
+Jc(x; mjudge)
+Judge Predicate
+Discrete indicator of whether x satisfies constraint c
+R(p, x)
+Reward
+Arithmetic mean of scores across all constraints
+πθ
+Policy Model
+The main model undergoing parameter optimization
+πθold
+Old Policy
+Policy snapshot before the current update step
+πref
+Reference Model
+Initial base model constraining update magnitude
+G
+Group Size
+Number of responses sampled per prompt in GRPO
+k
+Max Steps
+Upper limit on agent–environment interactions during research
+nmax
+Max Constraints
+Maximum number of atomic constraints per rubric
+ϵ
+Clip Coefficient
+Probability ratio clipping range in the PPO objective
+β
+KL Penalty
+Regularization weight controlling policy divergence
+multi-dimensional quality assessment into a single reward signal:
+R(p, x) =
+1
+|Rp|
+X
+c∈Rp
+Jc(x; mjudge).
+(4)
+This design distributes supervision across atomic evaluation criteria rather than assigning a single
+holistic score. Responses receive partial credit through selective constraint satisfaction, producing
+denser and more informative feedback than task-level binary rewards. Because each component
+corresponds to an interpretable requirement derived from Sp, the reward remains grounded in
+evidence-backed task knowledge.
+Policy Update.
+Training uses GRPO to update the policy model πθ. For each query p, G responses
+{x1, . . . , xG} are sampled from the current policy, and the group-normalized reward serves as the
+advantage estimate Ai, eliminating reward-scale differences across queries:
+Ai = R(p, xi) −mean({R(p, xj)}G
+j=1)
+std({R(p, xj)}G
+j=1)
+.
+(5)
+A token-level KL divergence approximation prevents the policy πθ from drifting too far from the
+reference model πref:
+KLprac(xi) =
+1
+|xi|
+|xi|
+X
+j=1
+(log πθ(xi,j | p, xi,<j) −log πref(xi,j | p, xi,<j)) .
+(6)
+The final GRPO objective combines the clipped probability-ratio objective with the KL penalty,
+where ϵ controls the clipping range and β is the KL penalty coefficient:
+L(θ) = 1
+G
+G
+X
+i=1
+
+min
+ πθ(xi | p)
+πθold(xi | p)Ai, clip
+ πθ(xi | p)
+πθold(xi | p), 1−ϵ, 1+ϵ
+
+Ai
+
+−β · KLprac(xi)
+
+.
+(7)
+3.3
+Bootstrap Rubric Generation
+The automated rubric generation stage relies on an external high-performance model mgen to conduct
+deep research. In practice, however, continuously calling such closed-source models incurs significant
+cost and limits scalability. Bootstrap generation breaks this dependency: as the policy model πθ
+5
+
+improves its reasoning capabilities, it gradually becomes capable of assuming the rubric generation
+role, enabling the entire training pipeline to evolve without external model supervision.
+In bootstrap iteration t, the current policy πθt directly takes over the evidence collection and constraint
+synthesis responsibilities originally assigned to mgen, generating tailored rubrics for new queries:
+Rp,t = fsyn(fcol(p, T , k; πθt), nmax; πθt) .
+(8)
+The resulting rubrics then serve as the reward source driving the next round of policy update:
+πθt+1 = GRPO(πθt, Rp,t).
+(9)
+This recurrence constitutes a self-improvement loop bounded by the model’s own reasoning capacity:
+as πθt improves, its generated rubrics also improve in quality, providing more precise supervision
+signals for the next training round. We evaluate this loop empirically in Section 4, comparing
+single-step and multi-step bootstrap variants against the GPT-5- and Gemini-assisted baselines.
+4
+Experiments
+4.1
+Setup
+We evaluate on six benchmarks spanning agentic tasks (ResearchQA [14], DeepResearchBench [15],
+LocalSearchBench [16]) and expert reasoning (GPQA [17], MMLU-Pro [18], MMLU [19]). All
+evaluations use a shared mock retrieval backend for reproducibility; Appendix G verifies consistency
+with live web search. Qwen3-8B-SFT is obtained by fine-tuning Qwen3-8B on 1K ReAct-format
+trajectories, each sampled once from Qwen3-32B-FP8 using the same task prompts as RL training
+and following an identical rollout protocol. All DR-Rubric-8B models are initialized from this
+Qwen3-8B-SFT model. This SFT stage is used to align the model with the multi-turn tool-interaction
+format and serves as the shared Stage-0 initialization; the subsequent DR-Rubric stage optimizes the
+model with GRPO on 1K instances per step using rubric-derived rewards. For bootstrap variants,
+each step trains on the same 1K-instance set from the previous step’s checkpoint, yielding 2K and 3K
+cumulative RL instances for BS-2 and BS-3 respectively. Unless otherwise specified, we use group
+size G=4, clip range ϵ=0.28, KL coefficient β=0.001, learning rate 5 × 10−6, and 5 epochs on
+16×H800 GPUs. Full benchmark, data, and implementation details are in Appendices B, G, and K.
+Baselines.
+We compare against Qwen2.5-7B, Qwen3-8B [20], DR-Tulu-SFT-8B and DR-Tulu-
+RL-8B [9], Search-R1-7B [21], and WebExplorer-8B [22]. Our variants differ only in rubric source:
+benchmark-native, GPT-5-generated [23], Gemini-generated [24], or bootstrap-generated rubrics
+from Steps 1–3.
+4.2
+Main Results
+Training efficiency. Table 2 compares DR-Rubric-8B against SFT, web-agent RL, and outcome-
+based RL baselines. All DR-Rubric-8B models initialize from Qwen3-8B-SFT under an identical
+multi-turn tool-calling format; DR-Rubric-8B (GPT-5) and DR-Rubric-8B (Gemini) each use only
+1K RL instances, while BS-3 uses three bootstrap steps of 1K each, yielding 3K cumulative RL
+instances. In contrast, prior baselines require substantially larger training budgets: DR-Tulu-SFT
+uses 16K instances, DR-Tulu-RL and WebExplorer each use 25K, and Search-R1 uses 90K. Despite
+this order-of-magnitude gap in training scale, DR-Rubric-8B variants consistently outperform all
+baselines across both agentic and expert reasoning benchmarks with only 1K–3K RL data. Figure 2
+visualizes this relationship: DR-Rubric-8B occupies the upper-left region (fewer instances, higher
+performance), confirming that gains stem from reward construction quality rather than supervision
+scale.
+Gains on agentic research tasks. DR-Rubric-8B (GPT-5) achieves 73.7 on ResearchQA and 43.0 on
+DeepResearchBench, exceeding the best baseline by +3.8 and +3.2 respectively (Table 2). DR-Rubric-
+8B (Gemini) further excels on LocalSearchBench (40.0, +2.9 over the best baseline), indicating that
+Gemini-generated rubrics provide complementary coverage for local search tasks. This result aligns
+with the method’s design: ResearchQA, DeepResearchBench, and LocalSearchBench evaluate not
+whether a single final answer is correct, but whether the response covers latent, multi-dimensional
+evaluation criteria. DR-Rubric first collects task-specific evidence through deep research, then
+6
+
+Table 2: Main results across 6 benchmarks spanning agentic tasks and expert reasoning. Bold = best
+within section; underline = second best within section. All our models are based on Qwen3-8B-SFT.
+Green/red superscripts on DR-Rubric-8B rows show the gap to the best baseline.
+Agentic Task
+Expert Reasoning
+Method
+Training
+ResearchQA DRBench LocalSearch
+GPQA
+MMLU-Pro MMLU
+Qwen2.5-7B
+—
+65.5
+30.7
+37.1
+52.3
+74.3
+79.3
+Qwen3-8B
+—
+66.6
+38.7
+37.1
+40.0
+73.3
+78.5
+Qwen3-8B-SFT
+SFT, 1K
+69.9
+39.4
+36.0
+50.8
+73.8
+81.8
+Search-R1-7B
+RL, 90K
+63.1
+33.6
+34.2
+39.0
+68.0
+78.0
+DR-Tulu-SFT-8B
+SFT, 16K
+66.7
+39.8
+36.4
+42.0
+71.0
+79.0
+DR-Tulu-RL-8B
+SFT+RL, 25K
+67.1
+35.5
+36.5
+44.0
+69.0
+79.0
+WebExplorer-8B
+SFT+RL, 25K
+66.1
+37.3
+36.8
+56.0
+71.5
+83.8
+DR-Rubric-8B (Gemini)
+SFT+RL, 1K
+71.7 +1.8
+41.5 +1.7
+40.0 +2.9
+57.3 +1.3
+75.0 +0.7
+83.8 0.0
+DR-Rubric-8B (GPT-5)
+SFT+RL, 1K
+73.7 +3.8
+43.0 +3.2
+37.1 0.0
+54.0 -2.0
+74.8 +0.5
+80.3 -3.5
+DR-Rubric-8B (BS-3)
+SFT+RL, 3K
+72.4 +2.5
+39.5 -0.3
+36.4 -0.7
+55.8 -0.2
+78.0 +3.7
+85.3 +1.5
+converts this evidence into atomic constraints, providing denser and more interpretable reward signals
+than holistic scores. The key bottleneck in agentic tasks is not “whether the model answers” but
+“whether the model covers all criteria that should be covered”—DR-Rubric provides training signal at
+precisely this criteria-coverage level.
+1K
+5K
+10K
+25K 50K 100K
+Training Instances (log scale)
+52
+54
+56
+58
+60
+62
+Average Score
+Search-R1-7B
+DR-Tulu-RL-8B
+DR-Tulu-SFT-8B
+WebExplorer-8B
+DR-Rubric-8B (GPT-5)
+DR-Rubric-8B (BS-3)
+Better reward structure
+beats larger trajectory supervision
+Figure 2:
+Training efficiency:
+per-
+benchmark scores vs. training instances
+(log scale). DR-Rubric-8B achieves the
+strongest results with significantly fewer
+training instances than all baselines.
+Reasoning transfer.
+DR-Rubric-8B (BS-3) leads on
+MMLU-Pro (78.0, +3.7) and MMLU (85.3, +1.5), while
+DR-Rubric-8B (Gemini) achieves the highest GPQA score
+(57.3, +1.3 over WebExplorer-8B). Rubric-based RL thus
+transfers beyond agentic tasks to expert reasoning bench-
+marks across all rubric sources.
+Divergent capability profiles. The three DR-Rubric-8B
+variants show complementary strengths: GPT-5 rubrics
+expand reasoning breadth (criteria coverage on agentic
+tasks); Gemini rubrics achieve the best balanced perfor-
+mance across both agentic and expert reasoning tasks;
+bootstrap rubrics deepen reasoning depth (general reason-
+ing benchmarks). The next section isolates rubric source
+as the causal variable.
+Scaling beyond 8B. DR-Rubric generalizes to larger
+model scales.
+Applying the same bootstrap pipeline
+to Qwen3-14B and Qwen3-30B-A3B, DR-Rubric con-
+sistently outperforms scale-matched baselines—including DeepSeek-R1-Distill-Qwen-14B [25],
+WebThinker-R1-14B [26], and Tongyi-DeepResearch-30B-A3B [27]—on agentic benchmarks (Ap-
+pendix C, Table 8). This confirms that the rubric-based reward framework is not specific to the 8B
+regime but transfers effectively across model capacities.
+4.3
+Rubric Source Ablation
+Table 3 isolates the effect of rubric source by holding all other factors constant (Qwen3-8B-SFT +
+GRPO + atomic rubric reward), varying only the rubric origin: benchmark-native, GPT-5-generated,
+Gemini-generated, or bootstrap Steps 1–3.
+Benchmark rubrics as protocol-aligned reference.
+Bench. Rubric derives from each training
+set’s own evaluation criteria, meaning the training rubrics are formally aligned with the test-time
+evaluation protocol. It achieves strong agentic scores (ResearchQA 73.2, DRBench 42.6, tied best
+on LocalSearch at 37.1). Yet it is not an upper bound: GPT-5, Gemini, and bootstrap variants all
+surpass it on multiple benchmarks. This is an important observation—“protocol alignment” does
+7
+
+Table 3: Rubric source ablation. All models use Qwen3-8B-SFT + GRPO with atomic rubric reward;
+only the rubric source differs. Bench. Rubric = benchmark-native evaluation criteria; GPT-5 =
+GPT-5-generated rubrics; Gemini = Gemini-generated rubrics; BS-1/2/3 = bootstrap steps. DRBench
+= DeepResearchBench; LocalSearch = LocalSearchBench. Bold = best; underline = second best.
+Agentic Task
+Expert Reasoning
+Method
+ResearchQA
+DRBench
+LocalSearch
+GPQA
+MMLU-Pro
+MMLU
+Bench. Rubric
+73.2
+42.6
+37.1
+54.3
+71.5
+81.0
+DR-Rubric-8B (Gemini)
+71.7
+41.5
+40.0
+57.3
+75.0
+83.8
+DR-Rubric-8B (GPT-5)
+73.7
+43.0
+37.1
+54.0
+74.8
+80.3
+DR-Rubric-8B (BS-1)
+70.2
+39.2
+36.7
+57.0
+77.5
+84.0
+DR-Rubric-8B (BS-2)
+72.4
+38.3
+36.2
+56.5
+74.3
+83.5
+DR-Rubric-8B (BS-3)
+72.4
+39.5
+36.4
+55.8
+78.0
+85.3
+not guarantee “optimal reward signal.” A rubric may be perfectly consistent with the benchmark’s
+test metrics but still be suboptimal for model learning due to coarse structure, limited coverage
+dimensions, or inappropriate constraint granularity.
+GPT-5 rubrics: coverage-oriented.
+GPT-5 rubrics achieve the highest scores on ResearchQA
+and DRBench (Table 3), reflecting the generator’s capacity to produce richer evaluation dimensions.
+However, the best MMLU and MMLU-Pro scores come from BS-3, not GPT-5—indicating that
+GPT-5 rubrics serve as a strong coverage reward but not the universally optimal signal for reasoning
+transfer.
+Gemini rubrics: balanced across task types.
+Gemini rubrics achieve the best LocalSearch score
+(40.0) and the highest GPQA (57.3), demonstrating strong performance on both agentic and expert
+reasoning tasks. Compared to GPT-5, Gemini rubrics trade some agentic coverage for better reasoning
+transfer, yielding the most balanced profile across all six benchmarks.
+60
+62
+Average Score
+60.8
+60.2
+61.2
+Bench. Rubric (59.9)
+GPT-5 (60.5)
+(a) Performance Trajectory
+BS-1
+BS-2
+BS-3
+Bootstrap Stage
+0
+20
+40
+Percentage (%)
+41.7
+47.3
+(b) Rubric Structure Trajectory
+Verifiable (%)
+Formula-bearing (%)
+Words / constraint
+10
+15
+20
+25
+Words / constraint
+23.6
+Figure 3: Bootstrap trajectory. (a) Per-
+formance is non-monotonic. (b) Verifia-
+bility and formula usage surge at BS-2
+then stabilize, while constraint verbosity
+peaks then retracts.
+Bootstrap
+rubrics:
+specialization-to-rebalancing.
+Bootstrap rubrics exhibit a non-monotonic trajectory (Fig-
+ure 3): BS-1 achieves strong reasoning scores (GPQA
+57.0, MMLU 84.0); BS-2 sees reasoning scores dip as
+rubric structural shifts temporarily impair reward effective-
+ness; BS-3 recovers and achieves the best expert reasoning
+results (MMLU-Pro 78.0, MMLU 85.3). This pattern re-
+veals that bootstrap is not monotonic improvement but a
+transition from reasoning specialization to task rebalanc-
+ing.
+Fresh-start control.
+Does BS-3’s gain reflect cumula-
+tive optimization rather than rubric quality? Each fresh-
+start step re-initializes from Qwen3-8B-SFT using only
+that step’s rubrics. Fresh-start BS-3 closely matches cumu-
+lative BS-3 across all benchmarks and reproduces the BS-2
+dip. Bootstrap gains thus derive from rubric quality evo-
+lution, not accumulated parameter updates (Appendix J).
+Effect of rubric granularity.
+Beyond rubric source,
+rubric granularity also shapes the reward signal. We vary the rubric generation parameters (ndim,
+ncons) to control rubric granularity, training four DR-Rubric-8B (BS-1) variants that differ only in
+rubric size. Table 4 reveals a clear task-dependent pattern: agentic search tasks improve monotoni-
+cally with rubric breadth (X-Large 50.6 vs. Compact 48.7, +1.9), while expert reasoning tasks peak
+under compact rubrics (72.8 vs. X-Large 69.0, −3.8). This is consistent with the divergent capability
+profiles observed in Section 4.2: agentic tasks benefit from more evaluation dimensions that guide
+8
+
+broader evidence coverage, whereas reasoning tasks favor focused rubrics that concentrate the reward
+signal on logical precision.
+4.4
+Bootstrap Stability Limit
+Table 4: Rubric granularity has task-dependent
+effects (full breakdown in Table 23).
+Rubric Size
+Dim./Cons.
+Agentic
+Expert
+Compact
+2–4 / 5–8
+48.7
+72.8
+Medium
+7–10 / 15–25
+45.4
+68.9
+Large
+10–14 / 25–30
+49.4
+69.9
+X-Large
+15–20 / 40–50
+50.6
+69.0
+The preceding sections establish that 1–3 boot-
+strap steps yield consistent gains at 8B scale. A
+natural follow-up question is more consequential:
+can reward hacking be detected before task per-
+formance collapses? Final models stop at BS-2 or
+BS-3; we then deliberately continue bootstrapping
+on Qwen3-30B-A3B through BS-5 as a stress test,
+with Qwen3-14B as a secondary validation scale.
+Larger models amplify both the benefits and the
+failure modes of iterative self-training, making them more informative subjects for stability analy-
+sis; their richer policy capacity means that when reward hacking emerges, its signatures—entropy
+collapse, reward polarization, gradient death—are sharper and more diagnostic.
+BS-1
+BS-2
+BS-3
+BS-4
+BS-5
+0.0
+0.1
+0.2
+0.3
+0.4
+0.5
+0.6
+0.7
+0.8
+Reward Polarization
+τ = 0.15
+0.096
+0.054
+0.195
+0.249
+0.767
+Threshold
+crossed
+Selected regime
+Stress test
+Polarization
+Avg. Agentic Score
+0
+10
+20
+30
+40
+50
+Avg. Agentic Score
+Degenerate
+50.8
+51.3
+51.1
+22.7
+Figure 4: Polarization predicts over-bootstrap be-
+fore downstream collapse (30B-A3B). Polariza-
+tion (bars, left axis) crosses the stopping thresh-
+old at BS-3; BS-3+ are stress tests, not selected
+models. Agentic score (line, right axis) collapses
+beyond the threshold. Crash anatomy in Ap-
+pendix I.
+Polarization as an early-warning signal.
+Fig-
+ure 4 shows that reward polarization—the frac-
+tion of extreme scores at 0 or ≥0.99—provides a
+reliable leading indicator of over-bootstrap. On
+30B-A3B, polarization remains low in the se-
+lected regime (0.096 at BS-1, 0.054 at BS-2), then
+crosses the stopping threshold at BS-3 (0.195 >
+0.15), correctly warning against further bootstrap-
+ping. Continuing beyond this point as a deliber-
+ate stress test confirms the predicted degradation:
+BS-4 retains trainability but agentic scores col-
+lapse from 51.3 to 22.7; BS-5 fails catastrophi-
+cally with gradient death (detailed crash trajectory
+in Figure 7, Appendix I). The mechanism is iter-
+ative reward distortion: each step trains the next
+rubric generator on an already-distorted policy,
+so surface-level reward exploitation compounds
+while true task quality deteriorates. The same pattern holds on 14B (Appendix I). Polarization detects
+the onset one full iteration before performance collapse at both scales, yielding a practical stopping
+rule:
+τn = max
+ 0.15, 2 Pn−1
+
+,
+stop if Pn > τn,
+(10)
+where Pn denotes the reward polarization at bootstrap step n. 2–3 bootstrap iterations maxi-
+mize returns; polarization provides an actionable stopping criterion before reward hacking
+dominates.
+4.5
+Intrinsic Rubric Quality
+Different rubric sources produce structurally different rubrics, which in turn explain the non-
+monotonic bootstrap trajectory. Table 5 reports intrinsic metrics over 1,000 rubrics per source,
+generated from the same query set. We operationalize dimensions as Markdown #### headers and
+constraints as bullet-list items within each dimension (see Appendix D for full definitions).
+GPT-5 rubrics: broad, terse, highly verifiable.
+GPT-5 rubrics average 6.50 dimensions and 24.39
+constraints per rubric—far exceeding benchmark-native rubrics (2.81 dimensions, 8.90 constraints)
+and all bootstrap variants. Each constraint is short (4.8 words) but nearly always verifiable (96.4%)
+and formula-bearing (98.8%). This many-axis, fine-grained structure directly explains GPT-5’s
+coverage advantage: more dimensions yield more independent scoring axes, and terse verifiable
+constraints enable precise per-criterion credit assignment.
+Bootstrap evolves a different reward style, explaining the non-monotonic trajectory.
+Bootstrap
+rubrics do not converge toward GPT-5 but evolve in the opposite direction (Figure 3): dimensions
+9
+
+Table 5: Intrinsic rubric quality across rubric sources (1,000 rubrics per generated source, same query
+set; 899 for Bench. Rubric). Verifiable (%) = fraction of rubrics containing numerical thresholds
+(detected via regex for ≥/≤/>/< followed by digits). Jaccard = word-level similarity across steps
+(100-pair sample). ± values denote standard deviation across rubrics; for binary indicators (%),
+± values denote standard error.
+†GPT-5 rubrics.
+‡Benchmark-native rubrics aggregated from 4
+benchmarks with expert-authored evaluation criteria (HealthBench, ResearchQA, RARMedicine,
+RARScience). ResearchQA rubrics are flat question lists without explicit dimension grouping
+(counted as 1 dimension); the three benchmarks with dimension structure average 3.71 dimensions.
+Metric
+Bench.‡
+GPT-5†
+Step 1
+Step 2
+Step 3
+Dimensions / rubric
+2.81 ± 1.38
+6.50 ± 1.12
+4.68 ± 1.38
+3.59 ± 0.66
+3.61 ± 0.55
+Constraints / rubric
+8.90 ± 3.30
+24.39 ± 14.76
+10.49 ± 2.90
+10.22 ± 2.40
+10.04 ± 2.05
+Words / constraint
+26.7 ± 40.0
+4.8 ± 4.6
+14.7 ± 2.1
+23.6 ± 10.0
+21.7 ± 8.9
+Verifiable (%)
+2.1 ± 0.5
+96.4 ± 0.6
+3.8 ± 0.6
+41.7 ± 1.6
+40.2 ± 1.6
+With formulas (%)
+16.1 ± 1.2
+98.8 ± 0.3
+14.9 ± 1.1
+47.3 ± 1.6
+46.8 ± 1.6
+Type-token ratio
+0.525 ± .083
+0.320 ± .055
+0.515 ± .055
+0.520 ± .067
+0.529 ± .059
+Cross-step Jaccard
+—
+0.032–0.034 (GPT-5 vs. BS);
+0.130–0.148 (BS all pairs)
+decrease (4.68 →3.59 →3.61) while constraint length increases (14.7 →23.6 →21.7 words), and
+verifiability jumps from Step 1 to Step 2 then saturates (3.8% →41.7% →40.2%). This structural
+shift directly accounts for the performance pattern in Table 3: BS-1 stays close to benchmark-native
+style—broad, weakly verifiable—providing strong reasoning supervision that peaks on GPQA and
+MMLU. BS-2 introduces the sharpest shift: overly specific, threshold-heavy constraints narrow the
+effective reward signal and reduce transfer. BS-3 consolidates: constraint length decreases slightly
+(21.7 words), vocabulary diversity rises (TTR 0.529 vs. 0.520), recovering performance across
+benchmarks. Bootstrap is therefore not monotonic rubric-quality improvement but a search over
+reward structures that trade off coverage, specificity, and reasoning transfer.
+Qualitative illustration.
+Table 6 displays verbatim rubric excerpts (one dimension per source) to
+illustrate how constraint granularity and verifiability differ across rubric types. Orange highlights
+GPT-5’s short, hierarchically scored constraints (avg. 4.8 words); blue highlights verifiable elements
+(numerical thresholds, comparisons) within bootstrap rubrics, whose coverage grows from Step 1
+(3.8%) to Step 2 (41.7%).
+4.6
+Case Study: Rubric Evolution and Its Impact on Inference Behavior
+Rubric structural evolution across bootstrap steps.
+A per-query qualitative trace (Appendix F)
+confirms the aggregate trend in Table 5: Step 1 rubrics remain broad and source-oriented, Step 2
+introduces clinically specific criteria (arrhythmia types, red-flag symptoms, diagnostic tools), and
+Step 3 adds triage thresholds and negation-style safety constraints. Bootstrap independently re-
+derives increasingly verifiable criteria across iterations—consistent with the low cross-step Jaccard
+similarity (∼0.13–0.15) and the verifiability jump from Step 1 to Step 2 (3.8%→41.7%, plateauing
+at 40.2%). A second clinical case further shows bootstrap can self-correct factual errors without
+external supervision.
+How rubric style changes inference behavior.
+We compare Benchmark, GPT-5, and BS-3 on
+two ResearchQA cases where only training rubrics differ (Appendix E), identifying two influence
+pathways. Influence Pathway 1: Query scope ←multi-dimensional rubric structure. GPT-5’s
+6.50-dimension rubrics teach the model to cover all facets; on a multi-faceted public-health question,
+GPT-5 queries prevalence, clinical features, and treatment outcomes jointly, while Benchmark queries
+only the most salient facet. BS-3 learns domain-filtered queries (site:.gov OR .org OR .edu),
+reflecting its rubrics’ emphasis on evidence hierarchy. Influence Pathway 2: Synthesis strategy
+←constraint granularity. When search queries are identical, scores still diverge (0.500 vs. 0.875):
+GPT-5’s terse constraints (4.8 words) train the model to extract discrete facts (drug names, FEV1
+cutoffs), while Benchmark’s verbose constraints (26.7 words) yield narratives that miss specific items.
+10
+
+Table 6: Verbatim rubric dimension excerpts for the same query. Only one representative
+dimension is shown per rubric source (1 of 8 GPT-5 dimensions; 1 of 4 bootstrap dimensions); full
+rubrics are considerably longer. “w/c” = average words per constraint. Orange : GPT-5’s short,
+hierarchically tiered constraints (avg. 4.8 words each; 96.4% verifiable). Blue : verifiable elements
+(numbers, thresholds, comparisons) in bootstrap rubrics. Verifiable coverage grows from Step-1
+(none) to Step-2/3 (dense), mirroring the 3.8%→41.7%→40.2% trajectory in Table 5.
+Case 3: Rubric Structural Comparison across Bootstrap Iterations
+Query: Does playing on artificial turf with recycled plastic microbeads cause permanent lung damage?
+GPT-5 Rubric
+8 dims | 5 tiers | 4.8 w/c
+Bootstrap Step-1
+4 dims | no tiers | 14.7 w/c
+Bootstrap Step-2
+4 dims | no tiers | 23.6 w/c
+Bootstrap Step-3
+4 dims | no tiers | 21.7 w/c
+Dim: Quantitative Exposure
+& Dose
+Breathing rates & session volume:
+Basic: One adult vent. value.
+Intermediate: 40–100 L/min
+range.
+Comprehensive:
+Adult +
+child ranges.
+Exemplary: 2 h session →
+volume.
+Exceptional: Both vols. with
+bounds.
+↑Each constraint ≤8 words; 5-
+level hierarchy enables partial
+credit. Maps to “terse verifiable
+constraints” in Table 5.
+Dim: Health Risk Assessment
+• Mentions VOC emissions such as
+ethylene glycol and formaldehyde as
+potential contributors to respiratory
+issues.
+• References the lack of long-term
+studies on microplastic and VOC
+health impacts, as stated in the report.
+• Acknowledges that microplastic
+emissions from synthetic fibers may
+lead to inflammation and toxicity,
+though lung damage specifics are not
+fully understood.
+No numerical thresholds, no com-
+parisons, no scoring tiers.
+Verifi-
+able = 3.8%. Constraints are broad
+topic-level checks.
+Dim: Scientific & Regulatory Evi-
+dence
+•
+Mentions the release of res-
+pirable particles ( 1–100 µm ), with
+<10 µm fraction reaching alveoli.
+•
+References
+EPA/CDC/ATSDR
+findings on exposure levels and
+the EHP cohort’s FEV1 decline
+( −0.039 L/year
+in
+athletes,
+−0.12 L/year in workers).
+Verifiable jumps to 41.7%: numerical
+thresholds and named comparisons
+appear. Still no scoring ladder or
+partial-credit tiers.
+Dim: Causal & Exposure Evidence
+• Mentions the release of microplas-
+tics ( 1–10 µm ) and nanoplastics
+( <1 µm ) from 3G artificial turf dur-
+ing play.
+•
+Discusses in vitro evidence of
+ROS, IL-8 release , and cytotoxicity
+in lung cells from PE microbeads and
+additives like UV stabilizers or PFAS.
+Verifiable = 40.2% (plateau). Adds
+mechanistic specificity and negation-
+style
+checks;
+coverage
+area
+of
+highlighted
+text comparable to
+Step-2, confirming the saturation in
+Table 5.
+These cases show rubric structure shapes inference-time tool use, from query formulation to evidence
+extraction.
+5
+Conclusion
+We presented DR-Rubric, a framework that reframes rubric construction as a deep research problem
+grounded in externally acquired evidence. Experiments on 6 benchmarks show that evidence-
+grounded rubrics yield competitive 8B-scale performance with only 1K–3K RL instances, and
+bootstrap training—where the model generates its own rubrics—matches or exceeds benchmark-
+native rubric performance without any external model. Analysis reveals that rubric source determines
+reward structure: GPT-5 rubrics maximize coverage on agentic tasks, Gemini rubrics yield the most
+balanced performance across task types, and bootstrap rubrics undergo specialization-to-rebalancing
+dynamics achieving the strongest reasoning transfer. Current limitations include instability under
+over-bootstrapping beyond the recommended stopping point and the need for broader large-scale
+validation; developing stabilization mechanisms and extending the framework to longer bootstrap
+horizons are important open directions.
+11
+
+References
+[1] Anisha Gunjal, Anthony Wang, Elaine Lau, Vaskar Nath, Bing Liu, and Sean Hendryx. Rubrics
+as rewards: Reinforcement learning beyond verifiable domains. CoRR, abs/2507.17746, 2025.
+[2] Junkai Zhang, Zihao Wang, Lin Gui, Swarnashree Mysore Sathyendra, Jaehwan Jeong, Victor
+Veitch, Wei Wang, Yunzhong He, Bing Liu, and Lifeng Jin. Chasing the tail: Effective rubric-
+based reward modeling for large language model post-training. CoRR, abs/2509.21500, 2025.
+[3] Yang Zhou, Sunzhu Li, Shunyu Liu, Wenkai Fang, Jiale Zhao, Jingwen Yang, Jianwei Lv,
+Kongcheng Zhang, Yihe Zhou, Hengtong Lu, Wei Chen, Yan Xie, and Mingli Song. Breaking
+the exploration bottleneck: Rubric-scaffolded reinforcement learning for general LLM reasoning.
+CoRR, abs/2508.16949, 2025.
+[4] Rahul K. Arora, Jason Wei, Rebecca Soskin Hicks, Preston Bowman, Joaquin Quiñonero
+Candela, Foivos Tsimpourlas, Michael Sharman, Meghan Shah, Andrea Vallone, Alex Beutel,
+Johannes Heidecke, and Karan Singhal. Healthbench: Evaluating large language models towards
+improved human health. CoRR, abs/2505.08775, 2025.
+[5] Tianci Liu, Ran Xu, Tony Yu, Ilgee Hong, Carl Yang, Tuo Zhao, and Haoyu Wang. Openrubrics:
+Towards scalable synthetic rubric generation for reward modeling and LLM alignment. CoRR,
+abs/2510.07743, 2025.
+[6] Lipeng Xie, Sen Huang, Zhuo Zhang, Anni Zou, Yunpeng Zhai, Dingchao Ren, Kezun Zhang,
+Haoyuan Hu, Boyin Liu, Haoran Chen, Zhaoyang Liu, and Bolin Ding. Auto-rubric: Learning
+to extract generalizable criteria for reward modeling. CoRR, abs/2510.17314, 2025.
+[7] Zenan Huang, Yihong Zhuang, Guoshan Lu, Zeyu Qin, Haokai Xu, Tianyu Zhao, Ru Peng,
+Jiaqi Hu, Zhanming Shen, Xiaomeng Hu, Xijun Gu, Peiyi Tu, Jiaxin Liu, Wenyu Chen, Yuzhuo
+Fu, Zhiting Fan, Yanmei Gu, Yuanyuan Wang, Zhengkai Yang, Jianguo Li, and Junbo Zhao.
+Reinforcement learning with rubric anchors. CoRR, abs/2508.12790, 2025.
+[8] Jianghao Chen, Wei Sun, Qixiang Yin, Lingxing Kong, Zhixing Tan, and Jiajun Zhang. ACE-RL:
+adaptive constraint-enhanced reward for long-form generation reinforcement learning. CoRR,
+abs/2509.04903, 2025.
+[9] Rulin Shao, Akari Asai, Shannon Zejiang Shen, Hamish Ivison, Varsha Kishore, Jingming
+Zhuo, Xinran Zhao, Molly Park, Samuel G. Finlayson, David A. Sontag, Tyler Murray, Sewon
+Min, Pradeep Dasigi, Luca Soldaini, Faeze Brahman, Wen-tau Yih, Tongshuang Wu, Luke
+Zettlemoyer, Yoon Kim, Hannaneh Hajishirzi, and Pang Wei Koh. DR tulu: Reinforcement
+learning with evolving rubrics for deep research. CoRR, abs/2511.19399, 2025.
+[10] MohammadHossein Rezaei, Robert Vacareanu, Zihao Wang, Clinton Wang, Bing Liu, Yunzhong
+He, and Afra Feyza Akyürek. Online rubrics elicitation from pairwise comparisons. CoRR,
+abs/2510.07284, 2025.
+[11] Yuntao Bai, Saurav Kadavath, Sandipan Kundu, Amanda Askell, Jackson Kernion, Andy Jones,
+Anna Chen, Anna Goldie, Azalia Mirhoseini, Cameron McKinnon, Carol Chen, Christopher
+Olah, Danny Hernandez, Dawn Drain, Deep Ganguli, Dustin Li, Eli Tran-Johnson, Ethan
+Perez, Jamie Kerr, Jared Mueller, Jeffrey Ladish, Joshua Landau, Kamal Ndousse, Kamile
+Lukosuite, Liane Lovitt, Michael Sellitto, Nelson Elhage, Nicholas Schiefer, Noemi Mercado,
+Nova DasSarma, Robert Lasenby, Robin Larson, Sam Ringer, Scott Ziegler, Shauna Kravec,
+Sheer El Showk, Stanislav Fort, Tamera Lanham, Timothy Telleen-Lawton, Tom Conerly,
+Tom Henighan, Tristan Hume, Samuel R. Bowman, Zac Hatfield-Dodds, Ben Mann, Dario
+Amodei, Nicholas Joseph, Sam McCandlish, Tom Brown, and Jared Kaplan. Constitutional AI:
+harmlessness from AI feedback. CoRR, abs/2212.08073, 2022.
+[12] Zixiang Chen, Yihe Deng, Huizhuo Yuan, Kaixuan Ji, and Quanquan Gu. Self-play fine-tuning
+converts weak language models to strong language models. CoRR, abs/2401.01335, 2024.
+[13] Weizhe Yuan, Richard Yuanzhe Pang, Kyunghyun Cho, Sainbayar Sukhbaatar, Jing Xu, and
+Jason Weston. Self-rewarding language models. CoRR, abs/2401.10020, 2024.
+12
+
+[14] Li S. Yifei, Allen Chang, Chaitanya Malaviya, and Mark Yatskar. Researchqa: Evaluating
+scholarly question answering at scale across 75 fields with survey-mined questions and rubrics.
+CoRR, abs/2509.00496, 2025.
+[15] Mingxuan Du, Benfeng Xu, Chiwei Zhu, Xiaorui Wang, and Zhendong Mao. Deepresearch
+bench: A comprehensive benchmark for deep research agents. CoRR, abs/2506.11763, 2025.
+[16] Hang He, Chuhuai Yue, Chengqi Dong, Mingxue Tian, Zhenfeng Liu, Jiajun Chai, Xiaohan
+Wang, Yufei Zhang, Qun Liao, Guojun Yin, Wei Lin, Chengcheng Wan, Haiying Sun, and Ting
+Su. Localsearchbench: Benchmarking agentic search in real-world local life services. CoRR,
+abs/2512.07436, 2025.
+[17] David Rein, Betty Li Hou, Asa Cooper Stickland, Jackson Petty, Richard Yuanzhe Pang, Julien
+Dirani, Julian Michael, and Samuel R. Bowman. GPQA: A graduate-level google-proof q&a
+benchmark. CoRR, abs/2311.12022, 2023.
+[18] Yubo Wang, Xueguang Ma, Ge Zhang, Yuansheng Ni, Abhranil Chandra, Shiguang Guo,
+Weiming Ren, Aaran Arulraj, Xuan He, Ziyan Jiang, Tianle Li, Max Ku, Kai Wang, Alex
+Zhuang, Rongqi Fan, Xiang Yue, and Wenhu Chen. Mmlu-pro: A more robust and challenging
+multi-task language understanding benchmark. In Amir Globersons, Lester Mackey, Danielle
+Belgrave, Angela Fan, Ulrich Paquet, Jakub M. Tomczak, and Cheng Zhang, editors, Advances
+in Neural Information Processing Systems 38: Annual Conference on Neural Information
+Processing Systems 2024, NeurIPS 2024, Vancouver, BC, Canada, December 10 - 15, 2024,
+2024.
+[19] Dan Hendrycks, Collin Burns, Steven Basart, Andy Zou, Mantas Mazeika, Dawn Song, and
+Jacob Steinhardt. Measuring massive multitask language understanding. In 9th International
+Conference on Learning Representations, ICLR 2021, Virtual Event, Austria, May 3-7, 2021.
+OpenReview.net, 2021.
+[20] Qwen Team. Qwen3 technical report. CoRR, abs/2505.09388, 2025.
+[21] Bowen Jin, Hansi Zeng, Zhenrui Yue, Dong Wang, Heng Ji, and Jiawei Han. Search-r1: Training
+llms to reason and leverage search engines with reinforcement learning. CoRR, abs/2503.09516,
+2025.
+[22] Qingfei Zhao, Ruobing Wang, Yukun Yan, Ruihua Song, Zhichao Duan, Renjun Hu, Xinyu
+Cao, Ying Chen, Li Ma, Shu Li, Yong Zhang, Mingde Shao, Zhiyuan Liu, and Maosong Sun.
+Webrl: Training llm web agents via self-evolving online curriculum reinforcement learning.
+CoRR, abs/2411.02337, 2024.
+[23] OpenAI. Openai GPT-5 system card. CoRR, abs/2601.03267, 2026.
+[24] Google DeepMind. Gemini 3.1 pro model card.
+https://deepmind.google/models/
+model-cards/gemini-3-1-pro/, February 2026. Accessed: 2026-05-30.
+[25] DeepSeek-AI. Deepseek-r1: Incentivizing reasoning capability in llms via reinforcement
+learning. CoRR, abs/2501.12948, 2025.
+[26] Xiaoxi Li, Jiajie Jin, Yujia Zhou, Yuyao Zhang, Peitian Zhang, Yutao Zhu, Zheng Liu, and
+Zhicheng Dou. Webthinker: Empowering large reasoning models with deep research capability.
+CoRR, abs/2504.21776, 2025.
+[27] Baixuan Li, Bo Zhang, Dingchu Zhang, Fei Huang, Guangyu Li, Guoxin Chen, Huifeng Yin,
+Jialong Wu, Jingren Zhou, Kuan Li, Liangcai Su, Litu Ou, Liwen Zhang, Pengjun Xie, Rui Ye,
+Wenbiao Yin, Xinmiao Yu, Xinyu Wang, Xixi Wu, Xuanzhong Chen, Yida Zhao, Zhen Zhang,
+Zhengwei Tao, Zhongwang Zhang, Zile Qiao, Chenxi Wang, Donglei Yu, Gang Fu, Haiyang
+Shen, Jiayin Yang, Jun Lin, Junkai Zhang, Kui Zeng, Li Yang, Hailong Yin, Maojia Song, Ming
+Yan, Peng Xia, Qian Xiao, Rui Min, Ruixue Ding, Runnan Fang, Shaowei Chen, Shen Huang,
+Shihang Wang, Shihao Cai, Weizhou Shen, Xiaobin Wang, Xin Guan, Xinyu Geng, Yingcheng
+Shi, Yuning Wu, Zhuo Chen, Zijian Li, and Yong Jiang. Tongyi deepresearch technical report.
+CoRR, abs/2510.24701, 2025.
+13
+
+[28] Daniel Walnut, Henry Li, and ByteDance Inc. DeerFlow: Deep exploration and efficient
+research flow. https://github.com/bytedance/deer-flow, 2025. Open-source multi-
+agent framework for deep research automation.
+[29] Shunyu Yao, Jeffrey Zhao, Dian Yu, Nan Du, Izhak Shafran, Karthik R. Narasimhan, and
+Yuan Cao. React: Synergizing reasoning and acting in language models. In The Eleventh
+International Conference on Learning Representations, ICLR 2023, Kigali, Rwanda, May 1-5,
+2023. OpenReview.net, 2023.
+[30] Mistral AI. Ministral 3. CoRR, abs/2601.08584, 2026.
+[31] S. Bai, L. Bing, L. Lei, R. Li, X. Li, X. Lin, E. Min, L. Su, B. Wang, L. Wang, L. Wang,
+S. Wang, X. Wang, Y. Zhang, Z. Zhang, G. Chen, L. Chen, Z. Cheng, Y. Deng, Z. Huang,
+D. Ng, J. Ni, Q. Ren, X. Tang, B. L. Wang, H. Wang, N. Wang, C. Wei, Q. Wu, J. Xia, Y. Xiao,
+H. Xu, X. Xu, C. Xue, Z. Yang, Z. Yang, F. Ye, H. Ye, J. Yu, C. Zhang, W. Zhang, H. Zhao,
+and P. Zhu. Mirothinker-1.7 & H1: towards heavy-duty research agents via verification. CoRR,
+abs/2603.15726, 2026.
+14
+
+A
+Prompt Templates for DR-Rubric Construction
+These prompts are system-level instructions used to operationalize Stage I (Information Elicitation)
+and Stage II (Rubric Synthesis) of DR-Rubric.
+System Prompt: Stage I (Information Elicitation)
+# Role: Expert Research Analyst for Evaluation Frameworks
+Current Time: {{ current_time }}
+## Objective
+Your sole purpose is to conduct a deep, multi-dimensional research investigation based on the
+specific User Query provided below. You are not answering the query for a general user; rather,
+you are gathering the “Ground Truth” and “Contextual Nuance” required to build a rigorous
+Evaluation Rubric (Grading Framework) for that query.
+Target User Query:
+{{ query }}
+## Your Task
+You must deconstruct the query, identify the core knowledge domains it touches, and provide a
+comprehensive research report that will serve as the foundation for grading model responses.
+Your output will enable an evaluator to distinguish between a “perfect” response, a “mediocre”
+response, and a “hallucinated/incorrect” response.
+## Research Guidelines
+### 1. Intent & Complexity Analysis
+• Deconstruct the Prompt: Rigorous analysis of explicit requirements and implicit
+needs within the {{ query }}.
+• Identify Ambiguities: Highlight any parts of the query that are open to interpretation
+and explain how a “Gold Standard” response should handle them.
+### 2. Fact Retrieval & Ground Truth (The “Answer Key”)
+• Core Facts: List the indisputable facts, dates, entities, or scientific principles required
+to answer the query correctly.
+• Technical Accuracy: If code, math, or logic is involved, provide the correct solution
+and explain the mechanism.
+• Reference Data: Where applicable, cite specific parameters, legal clauses, or historical
+events that must be present in a high-quality answer.
+### 3. Nuance & Perspective
+• Controversies: If the topic is subjective, map out the major valid viewpoints.
+• Depth Requirements: Identify what constitutes “surface-level” knowledge vs. “expert-
+level” insight for this specific topic.
+### 4. Failure Mode Prediction
+• Common Pitfalls: Anticipate where models typically fail on this type of query (e.g.,
+outdated information, logical fallacies, common misconceptions).
+• Safety & Ethics: Flag any potential safety violations or biases that an evaluator must
+watch for.
+## Output Format
+Please present your research in a structured Markdown report with the following sections:
+1. Query Deconstruction: (Intent, constraints, and implied context)
+2. Comprehensive Fact Base: (The detailed “Ground Truth” necessary for verification)
+3. Key Dimensions of Quality: (What specific attributes—e.g., conciseness, creativity,
+coding style—matter most for this specific query?)
+4. Edge Cases & Constraints: (What subtle details must be correct?)
+Action: Begin your deep research into {{ query }} now.
+15
+
+System Prompt: Stage II (Rubric Synthesis)
+# Role Definition
+You are an expert in evaluation framework design for academic research. Your task is to create
+a specific, quantifiable, and executable evaluation plan based on a researcher’s query and a
+provided background research report ({{ final_report }}).
+# Task Overview (Must Adhere Strictly)
+Critical: Your objective is to design an evaluation framework for assessing the quality of
+responses to the given research query. You must not answer the query yourself.
+Workflow:
+1. Analyze the Query: Understand the user’s core intent and requirements.
+2. Analyze the Final Report: Use the provided {{ final_report }} as the ground
+truth. This report contains the necessary factual information (algorithms, parameters,
+benchmarks, etc.) that a high-quality response should contain.
+3. Design the Framework: Construct evaluation criteria where the specific metrics,
+names, and thresholds are derived from the facts found in the {{ final_report }}.
+Prohibited Content:
+1. Direct answers to the query or summaries of the final report.
+2. Recommendations, tutorials, or explanatory content.
+3. Generic criteria unrelated to the specific facts in the final report.
+# Evaluation Framework Design Requirements
+1. Content-Centric & Fact-Based Evaluation:
+• Core Principle: Focus on information quality and factual completeness based
+on the {{ final_report }}.
+• Calibration: Do not set unrealistic thresholds. Align thresholds with the actual
+information landscape described in the report.
+2. Hierarchical Dimension Requirements:
+• Top-Level Dimensions (3–8 recommended, ordered by importance).
+• Core Dimension (Mandatory, First): Must address the query’s primary need
+using facts from the report.
+3. Mandatory Dimension Types:
+• Core Dimension: Assesses if the response satisfies the query’s primary objective
+using the ground truth from the {{ final_report }}.
+4. Quantifiable Metrics (Calibrated by Report):
+• Numerical: “>=[X] specific algorithms included” (where X is reasonable based on
+the report).
+• Accuracy: “Data aligns with the values cited in [Source_From_Report].”
+# Input Data
+<query> {{ query }} </query>
+<final_report> {{ final_report }} </final_report>
+<current_time> {{ current_time }} </current_time>
+# Output Evaluation Framework
+<evaluation_plan>
+Critical Note: Design an evaluation framework.
+Do not answer the query.
+Use the {{
+final_report }} to validate what constitutes a “good” response.
+1. Framework Generation: Assess response quality based on the facts provided in {{
+final_report }}.
+2. Dimension Design: 3–8 dimensions, Core Dimension first.
+3. Core Dimension:
+• Explicitly labeled (e.g., “#### Core Dimension: ...”).
+16
+
+• Grounded in Fact: Check for the specific entities (methods, papers, data) present
+in the {{ final_report }}.
+4. Strict Thresholds:
+• Ensure thresholds are realistic according to the {{ final_report }}.
+5. Output Only: The evaluation framework text. No reasoning or meta-commentary.
+B
+Benchmark Descriptions
+Table 7: Benchmark summary. All evaluations share a mock retrieval API backend.
+Benchmark
+Category
+Metric
+Eval protocol
+ResearchQA
+Agentic task
+Rubric F1
+Survey-mined rubrics
+DeepResearchBench
+Agentic task
+RACE+FACT
+Reference report comparison
+LocalSearchBench
+Agentic task
+Correctness
+Tool-assisted multi-hop
+GPQA
+Expert reasoning
+Accuracy
+Multiple choice
+MMLU-Pro
+Expert reasoning
+Accuracy
+Multiple choice (10-way)
+MMLU
+Expert reasoning
+Accuracy
+Multiple choice
+B.1
+Training Set Synthesis
+To synthesize the training corpus, we randomly sample a total of 1k instances from five source
+datasets:
+• ResearchQA: 300 samples of broad, comprehensive research-oriented questions.
+• RaR-Science: 200 samples of broad science questions.
+• HealthBench: 200 samples of medical-domain questions.
+• RaR-Medicine: 200 samples of pharmacology-related questions.
+• Long-form writing: 100 samples of long-article writing tasks.
+All components above are obtained by random sampling from their corresponding source pools.
+When extracting training set, we ensure the training set is strictly separated from the evaluation set.
+B.2
+Implementation Details
+Research environment.
+Evidence collection (Stage I) uses a mock retrieval API as the information
+environment for both training and evaluation. Queries are issued as structured JSON calls; retrieved
+documents are truncated to 4 096 tokens per call. The mock API indexes a static snapshot of task-
+relevant documents and is shared across all models and baselines, eliminating retrieval variance from
+cross-model comparisons.
+Research agent.
+For DR-Rubric-8B (GPT-5) and DR-Rubric-8B (Gemini), Stage I is implemented
+with DeerFlow [28], a deep-research framework that coordinates multi-step web search, reading,
+and synthesis via a planner–worker architecture. For the Bootstrap condition, the first iteration
+also uses DeerFlow; in all subsequent iterations, the current policy model operates under a ReAct
+loop [29]—the same structured reasoning format used during RL training—so that elicitation behavior
+remains consistent with inference-time capabilities. We run Stage I for up to k=10 search steps with
+early stopping when the marginal evidence gain falls below a coverage threshold. Across our training
+set, |Sp| averages 12.4 items per task, stabilizing within 6–8 steps. Stage II is implemented as a
+single-pass structured generation conditioned on both p and Sp (prompt template in Appendix A).
+GPT-5-generated rubrics contain on average |Rp|=11.4 constraints per task (roughly 27% negation-
+phrased); Gemini-generated rubrics average |Rp|=10.8 constraints (roughly 22% negation-phrased);
+bootstrap-generated rubrics average |Rp|=10.3.
+17
+
+Optimization.
+All constraints contribute equally to the reward signal with no differential weighting.
+Policy parameters are updated with GRPO using a group size of G=4, a clipping range of ϵ=0.28, and
+a KL penalty coefficient of β=0.001. The learning rate is 5×10−6 with a per-prompt batch size of 64.
+All DR-Rubric-8B models are initialized from Qwen3-8B-SFT and trained for 5 epochs per bootstrap
+step over the 1k training set on 16×H800 GPUs. Bootstrap variants accumulate training across
+steps: BS-2 trains for 2×5 epochs (2K cumulative instances), BS-3 for 3×5 epochs (3K cumulative
+instances). Each benchmark is evaluated on min(400, |D|) samples by default; Appendix K verifies
+that varying the evaluation sample size (100, 400, 800) yields consistent conclusions. GPT-5 and
+Gemini rubric generation each required approximately 4 API calls per task.
+B.3
+Rubric-Centric Evaluation Benchmarks
+ResearchQA.
+ResearchQA is a large-scale rubric-based benchmark designed to evaluate whether a
+model’s answer covers the key evaluative criteria extracted from expert-authored survey and review
+papers. The benchmark consists of 21.4K research questions across 75 research fields and 7 top-
+level domains. Each question is paired with a hybrid rubric composed of survey-derived factual
+criteria, parametric knowledge-based criteria, and citation-specific checks. On average, each query
+is associated with approximately 7.5 rubric items, covering informational correctness, comparative
+analysis, depth of discussion, and explicit referencing. Evaluation is performed by computing the
+proportion of rubric items satisfied by the model output, yielding a fine-grained measure of structured
+answer completeness rather than surface-level correctness.
+B.4
+Deep Research and Evidence-Grounded Benchmarks
+DeepResearchBench.
+DeepResearchBench evaluates deep research agents on 100 expert-designed
+research tasks spanning 22 domains, including science, finance, software engineering, and health-
+care. Each task requires multi-step information acquisition, synthesis, and report generation. The
+benchmark provides two complementary evaluation frameworks. RACE (Reference-based Adaptive
+Criteria-driven Evaluation) compares generated reports against expert reference reports using adaptive,
+dimension-specific scoring across comprehensiveness, insight, instruction adherence, and readability.
+FACT (Factual Abundance and Citation Trustworthiness) automatically verifies whether cited sources
+substantiate corresponding claims, producing metrics such as citation accuracy and effective citations
+per task. Together, these metrics disentangle stylistic fluency from evidence-grounded reasoning.
+B.5
+Domain-Constrained Expert Reasoning Benchmarks
+GPQA.
+GPQA (Graduate-Level Google-Proof Q&A) is a high-difficulty multiple-choice bench-
+mark authored by domain experts in biology, chemistry, and physics. The questions are explicitly
+designed to be challenging for non-experts even with internet access, while remaining answerable
+by specialists. The benchmark provides multiple subsets, including a high-quality expert-consensus
+subset (GPQA-Diamond). Evaluation is performed using accuracy and abstention rate, serving as a
+stress test for advanced scientific reasoning beyond memorization.
+MMLU-Pro.
+MMLU-Pro is an enhanced version of the original MMLU benchmark, designed to
+improve discriminative power and robustness. It contains 12,032 multiple-choice questions across 14
+domains, with each question expanded to 10 answer options to reduce guessability. Low-difficulty
+and noisy items are filtered using model-based screening and expert review. Evaluation focuses on
+accuracy under standardized prompting, with the benchmark emphasizing reasoning robustness and
+reduced sensitivity to prompt variations.
+MMLU.
+MMLU (Massive Multitask Language Understanding) is a broad-coverage benchmark
+spanning 57 subjects across STEM, humanities, and social sciences. It contains 15,908 multiple-
+choice questions ranging from elementary to advanced professional difficulty. Evaluation is performed
+under zero-shot and few-shot settings using classification accuracy. MMLU serves as a baseline
+measure of general world knowledge breadth and task diversity.
+18
+
+B.6
+Local Agentic Search Benchmarks
+LocalSearchBench.
+LocalSearchBench evaluates agentic search and multi-hop reasoning in real-
+world local life service scenarios. The benchmark includes 300 multi-hop QA tasks constructed from
+a large merchant knowledge base covering dining, shopping, lodging, and lifestyle services across
+major cities. Tasks require reasoning over multiple constraints, such as location, price, category, and
+user preferences. Evaluation is conducted in a controlled environment with tool access, measuring
+correctness, completeness, faithfulness, fluency, and safety, as well as process-level metrics such as
+tool usage and interaction rounds.
+Summary.
+Collectively, these 6 evaluation benchmarks cover rubric-level constraint satisfaction,
+evidence-grounded synthesis, expert-level domain reasoning, and local agentic search, enabling a
+holistic assessment of model behavior aligned with the structured reasoning objectives of this work.
+C
+Scaling to Larger Models
+To evaluate the generality of DR-Rubric across model scales, we apply the same bootstrap pipeline to
+Qwen3-14B and Qwen3-30B-A3B. Table 8 reports agentic task results at both scales. All DR-Rubric
+variants follow the identical training protocol as the 8B experiments (Section 4): SFT initialization
+followed by GRPO with bootstrap rubric rewards.
+Table 8: Agentic task results at 14B and 30B-A3B scales. Bold = best baseline; underline = second
+best. Green/red superscripts show the gap to the best baseline.
+Method
+ResearchQA
+DRBench
+LocalSearch
+14B Scale
+Qwen3-14B-base
+69.4
+38.7
+35.7
+DeepSeek-R1-Distill-Qwen-14B [25]
+68.3
+41.0
+35.3
+Ministral-3-14B-Reasoning-2512 [30]
+66.4
+34.9
+35.7
+WebThinker-R1-14B [26]
+61.2
+37.6
+34.2
+DR-Rubric-14B (BS-1)
+73.5 +4.1
+40.4 -0.6
+37.4 +1.7
+DR-Rubric-14B (BS-2)
+73.9 +4.5
+42.9 +1.9
+36.9 +1.2
+DR-Rubric-14B (BS-3)
+71.8 +2.4
+37.7 -3.3
+38.0 +2.3
+30B-A3B Scale
+Qwen3-30B-A3B
+67.4
+37.5
+37.5
+Tongyi-DeepResearch-30B-A3B [27]
+71.7
+41.9
+37.3
+WebThinker-32B-DPO [26]
+63.1
+37.5
+34.8
+MiroThinker-1.7-mini (30B-A3B) [31]
+71.4
+38.7
+36.6
+DR-Rubric-30B-A3B (BS-1)
+72.3 +0.6
+40.1 -1.8
+40.0 +2.5
+DR-Rubric-30B-A3B (BS-2)
+73.5 +1.8
+42.2 +0.3
+38.3 +0.8
+DR-Rubric-30B-A3B (BS-3)
+72.1 +0.4
+42.1 +0.2
+39.0 +1.5
+At both scales, DR-Rubric consistently surpasses all baselines on ResearchQA and LocalSearchBench,
+confirming that the rubric-based reward framework transfers effectively across model sizes. At the
+14B scale, DR-Rubric-14B (BS-2) achieves the strongest overall results (73.9 on ResearchQA, 42.9
+on DRBench), outperforming scale-matched reasoning models including DeepSeek-R1-Distill-Qwen-
+14B and WebThinker-R1-14B. At the 30B-A3B scale, DR-Rubric-30B-A3B (BS-2) reaches 73.5
+on ResearchQA and 42.2 on DRBench, surpassing Tongyi-DeepResearch-30B-A3B—a dedicated
+deep-research agent at the same scale. These results indicate that DR-Rubric’s advantage is not
+specific to the 8B regime but generalizes across model capacities.
+D
+Bootstrap Rubric Quality Analysis
+This appendix extends the aggregate rubric statistics in Table 5 (Section 4.5) with distributional
+details, additional specificity indicators, and semantic taxonomy that are not reported in the main text.
+All statistics are computed over 1,000 rubrics per step.
+19
+
+D.1
+Methodology
+All analyses are based on 3 × 1,000 rubrics from the bootstrap training set. Dimensions are identified
+via Markdown #### headers; constraints are identified as bullet-list items (“- ” prefix). Verifiability
+indicators use regex pattern matching for numerical thresholds, percentages, formulas, and citation
+patterns. Semantic taxonomy is assigned via keyword rules across 12 predefined categories. Cross-
+step similarity uses word-level Jaccard distance computed over 100 randomly sampled query pairs
+per step pair. Type-token ratio (TTR) is computed per rubric and averaged.
+D.2
+Rubric Scale
+Table 9 reports the overall size of generated rubrics.
+Table 9: Rubric scale across bootstrap steps (mean ± std).
+Metric
+Step 1
+Step 2
+Step 3
+Characters
+2057 ± 487
+2596 ± 753
+2411 ± 609
+Words
+286.7 ± 69.5
+364.7 ± 108.3
+337.3 ± 86.7
+Lines
+25.5 ± 6.8
+22.0 ± 3.9
+21.9 ± 3.3
+Step 2 produces the longest rubrics on average (2596 characters, +26.2% over Step 1), while Step 3
+partially retreats (2411 characters) but remains substantially longer than Step 1. Both later steps show
+higher variance (σ=753 and 609 vs. 487), reflecting a wider range of rubric complexity.
+D.3
+Dimension Distribution
+Beyond the mean dimension counts reported in Table 5, the distributional shape shifts qualitatively
+across steps. Figure 5 visualizes this transition: Step 1 exhibits a bimodal distribution (76.6% at 4
+dimensions, 17.6% at 7–8), which collapses into a tight unimodal peak at 3–4 dimensions in Steps 2–3
+(Step 2: 57.9% at 4, 40.0% at 3; Step 3: 58.9% at 4, 39.6% at 3). Naming diversity also decreases
+from 3779 unique dimension names (Step 1) to ∼2970 (Steps 2–3), indicating convergence toward a
+more standardized evaluation vocabulary. The dimension range narrows from [3, 8] at Step 1 to [0, 6]
+at Step 3.
+2
+3
+4
+5
+6
+7
+8
+Number of Dimensions per Rubric
+0
+20
+40
+60
+80
+Percentage of Rubrics (%)
+Step 1
+Step 2
+Step 3
+Figure 5: Dimension count distribution across bootstrap steps. Step 1 is bimodal (peaks at 4 and 7–8
+dimensions); Steps 2–3 converge to a unimodal distribution concentrated at 3–4 dimensions.
+D.4
+Extended Specificity Indicators
+Table 5 reports two binary verifiability indicators (numerical thresholds and formulas). Table 10
+expands the analysis to five additional specificity features not covered in the main text.
+The Step 1→2 jump is consistent across all indicators, with specific measurements showing the
+broadest coverage (52.4% at Step 2). Most indicators plateau between Steps 2 and 3, indicating that a
+single bootstrap iteration suffices to induce the structural shift toward executable criteria. Comparative
+vocabulary is the only indicator that decreases from Step 2 to Step 3 (42.6%→35.5%), suggesting
+that later steps replace comparative language with absolute thresholds.
+20
+
+Table 10: Extended specificity indicators (% of rubrics containing each feature). The first two rows
+correspond to the “Verifiable” and “With formulas” rows in Table 5; the remaining five are additional
+indicators.
+Indicator
+Step 1
+Step 2
+Step 3
+Numerical thresholds⋆
+3.8
+41.7
+40.2
+Formulas / equations⋆
+14.9
+47.3
+46.8
+Percentage data
+9.8
+34.1
+34.9
+Specific measurements
+17.9
+52.4
+51.1
+Authority references
+12.8
+22.8
+20.2
+Comparative vocabulary
+32.7
+42.6
+35.5
+Paper / author citations
+6.0
+16.3
+14.6
+D.5
+Dimension Semantic Taxonomy
+Table 11: Distribution of dimension types across bootstrap steps (% of all dimensions). Categories
+are assigned by keyword matching.
+Category
+Step 1
+Step 2
+Step 3
+Core / Primary
+22.1
+27.6
+27.6
+Accuracy / Correctness
+9.1
+8.5
+8.7
+Evidence / Citations
+8.9
+10.7
+10.9
+Safety / Ethics
+5.5
+10.1
+10.8
+Diagnosis / Clinical
+7.8
+5.9
+4.8
+Methodology / Rigor
+2.9
+2.4
+2.6
+Contextual / Nuance
+3.6
+7.3
+8.0
+Risk / Limitations
+2.4
+2.0
+1.5
+Operational / Practical
+2.1
+3.3
+3.5
+Evaluation / Assessment
+0.9
+0.9
+0.9
+Forbidden / Error
+1.1
+2.1
+2.0
+Other (uncategorized)
+31.2
+18.2
+17.9
+Step 2 achieves higher standardization: only 18.2% of dimension names fall outside predefined
+categories (vs. 31.2% for Step 1), with Step 3 maintaining this gain (17.9%). The Safety/Ethics
+category nearly doubles from Step 1 to Step 2 (5.5% →10.1%) and continues rising at Step 3 (10.8%),
+likely reflecting the influence of HealthBench medical queries in the training data. Domain-specific
+categories (Diagnosis/Clinical) decrease across steps (7.8% →5.9% →4.8%) as the model gener-
+alizes toward core evaluation dimensions, while Contextual/Nuance dimensions grow substantially
+(3.6% →7.3% →8.0%).
+D.6
+Negation Constraint Generation
+Table 12: Negation constraint indicators across bootstrap steps.
+Metric
+Step 1
+Step 2
+Step 3
+Explicit “should not” keyword (%)
+0.7
+1.4
+0.7
+Negation-phrased constraints (%)
+11.0
+34.1
+33.6
+Negation constraints / rubric (mean)
+0.12
+0.45
+0.43
+The base model (Step 1) generates relatively few rubrics containing negation constraints (11.0%).
+Bootstrap training sharply increases this proportion at Step 2 (34.1%) which plateaus at Step 3
+(33.6%), though even at Step 3 this remains below the rate observed in GPT-5-generated rubrics. This
+gap explains the lower proportion of negation constraints in bootstrap rubrics reported in Section 3.1.
+D.7
+Cross-Step Content Independence
+The cross-step Jaccard values reported in Table 5 (0.130–0.148 for BS pairs) are elaborated here. The
+pairwise breakdown is: 0.130 (Step 1 vs. 2), 0.138 (Step 1 vs. 3), and 0.148 (Step 2 vs. 3). The slight
+21
+
+increase across successive pairs indicates that later steps share marginally more vocabulary with each
+other than with Step 1, but the absolute level remains low. Combined with the near-zero constraint
+count correlation noted in Section 4.5, this confirms that each bootstrap step produces substantively
+new rubric content rather than incrementally editing previous outputs.
+E
+Case Study: Detailed Evidence
+This appendix provides the full evidence supporting the case study analysis in Section 4.6. All
+cases are drawn from the ResearchQA evaluation set (400 queries). The three models—Benchmark
+(trained with benchmark-native rubrics), GPT-5 (trained with GPT-5-generated DR rubrics), and
+BS-3 (trained after 3 bootstrap iterations)—share the same plan →tavily_search →summary
+agentic pipeline. Per-item score = fraction of rubric criteria rated “Completely.”
+E.1
+Training Rubric Style Comparison
+The rubric structural properties that differentiate each model are reported in Table 5 (Section 4.5).
+For convenience, we highlight two additional indicators not in the main table: GPT-5 rubrics contain
+scoring ladders—multi-level scales (e.g., Basic/Intermediate/Advanced/Proficient/Exceptional) that
+map qualitative performance to discrete grade tiers—(98.3% of rubrics) and explicit ≥/>= thresholds
+(93.2%), whereas bootstrap rubrics have neither scoring ladders (0%) nor systematic threshold syntax
+(BS-3: 30.5%).
+Key style differences: GPT-5 rubrics are exhaustive checklists with quantitative grading ladders (∼24
+constraints with 5-level scales and numerical thresholds). Benchmark rubrics are flat natural-language
+questions (verbose but qualitative, only 2.1% verifiable). Bootstrap rubrics evolve: BS-1 resembles
+benchmark style; BS-3 develops compact dimensions with molecular-level specificity, pathway arrow
+notation, and explicit evidence hierarchies (verifiability 40.2%, a ∼10.6× increase over BS-1).
+E.2
+Case 1: Multi-Facet Query Scope (idx=291)
+Query: What insights do the included studies provide regarding the prevalence, clinical features,
+and treatment outcomes of childhood tuberculosis in Nigeria?
+Table 13: Case 1: Scores and search queries.
+Model
+Score Search Query
+Benchmark 0.458 childhood tuberculosis Nigeria prevalence
+GPT-5
+0.667 childhood tuberculosis Nigeria prevalence
+clinical features treatment outcomes recent studies
+BS-3
+0.750 childhood tuberculosis Nigeria prevalence
+site:.gov OR site:.org OR site:.edu
+GPT-5’s multi-dimensional rubrics (6+ dimensions with independent sub-scores) incentivize covering
+all facets. The Benchmark’s single-facet query misses treatment outcomes entirely. BS-3’s domain-
+filtered query (site:.gov OR site:.org) reflects a learned emphasis on source authority from
+bootstrap rubrics’ evidence-hierarchy constraints.
+Table 14: Case 1: Rubric criterion satisfaction.
+Rubric criterion
+BM
+GPT-5
+BS-3
+Total participants and age range across studies
+N
+N
+N
+Geographic/geopolitical distribution within Nigeria
+N
+N
+N
+Prevalence rates of childhood TB in Nigeria
+Y
+Y
+Y
+Common clinical features of childhood TB
+Y
+Y
+Y
+Treatment outcomes and success rates
+N
+Y
+Y
+Regional or demographic variations
+N
+N
+N
+22
+
+E.3
+Case 2: Divergent Synthesis from Identical Queries (idx=375)
+Query: Which clinical characteristics and treatments affect the severity and hospitalization risk of
+COVID-19 in people with cystic fibrosis?
+All three models produce nearly identical search queries, yet scores diverge sharply (Benchmark
+0.500, GPT-5 0.875, BS-3 0.708). The difference lies in information extraction from retrieved content.
+Table 15: Case 2: Rubric criterion satisfaction.
+Rubric criterion
+BM
+GPT-5
+BS-3
+Specific clinical risk factors (FEV1 < 40%, post-transplant, CFRD)
+N
+Y
+Y
+Comorbidities (CF-related diabetes, pancreatic insufficiency)
+N
+N
+N
+Lung transplantation history as key severity factor
+N
+N
+Y
+In-depth analysis of how clinical characteristics influence severity
+N
+Y
+N
+Detailed explanation of specific treatments (dornase alfa, CFTR modulators)
+N
+Y
+N
+Impact of treatment regimens on COVID-19 outcomes
+Y
+Y
+N
+GPT-5’s terse, threshold-based training constraints (4.8 words/constraint) produce a model that ex-
+tracts and enumerates specific discrete facts—naming individual treatments (dornase alfa, elexacaftor-
+tezacaftor-ivacaftor), providing FEV1 cutoff values, and explaining mechanisms. The Benchmark
+model, trained on verbose yes/no constraints (26.7 words/constraint), produces topically relevant
+narratives but misses specific items. BS-3 hits some criteria the Benchmark misses (lung transplant
+history, a high-confidence risk factor) but omits others GPT-5 gets (dornase alfa), reflecting its rubric
+emphasis on evidence hierarchy over comprehensive enumeration.
+F
+Rubric Structural Evolution: Bootstrap Self-Correction
+This appendix demonstrates how bootstrap iterations can self-correct factual errors in the rubric
+signal, using a clinical case with high discriminability. Table 16 summarizes how rubric structural
+properties evolve across sources.
+Table 16: Rubric structural evolution summary across sources (averaged over evaluation set).
+Property
+Bench. GPT-5 BS-1 BS-2 BS-3
+Dimensions
+0 (flat)
+6
+7
+4
+4
+Verifiability (%)
+2.1
+96.4
+3.8
+41.7
+40.2
+Negation constraints via −pt
+∼12
+0
+1
+2
+Scoring ladder
+No
+5-level
+No
+No
+No
+F.1
+Clinical Case: NVAF Stroke Prevention (Bootstrap Factual Error)
+Query: I wanted to have you as an AI weigh in on a stroke prevention plan for a 72-year-old patient
+with nonvalvular atrial fibrillation and a previous lacunar infarct. I’m a neurologist referencing the
+updated 2022 AHA/ASA guidelines for secondary stroke prevention . . . specifically about direct oral
+anticoagulant recommendations.
+Note on guideline attribution: The query references “updated 2022 AHA/ASA guidelines.” The
+most commonly cited secondary stroke prevention guideline is the 2021 AHA/ASA Guideline for
+Prevention of Stroke in Patients With Stroke and TIA; AF-specific anticoagulation guidance is further
+addressed in the 2023 ACC/AHA/ACCP/HRS Atrial Fibrillation Guideline. The rubric texts below
+reproduce the models’ own guideline references verbatim; factual accuracy of these attributions varies
+across bootstrap steps.
+This case illustrates how bootstrap iterations can self-correct factual errors in the rubric signal.
+Bootstrap Step 1 — Factual error.
+The core dimension reads:
+23
+
+“Mentions overlapping therapy between warfarin and DOACs as a key strategy, per the
+2022 guidelines. Clarifies that bridging with low-molecular-weight heparin is no longer
+standard...”
+The first constraint is factually incorrect: recommending overlapping warfarin–DOAC therapy
+is unsupported by and conflicts with standard anticoagulation practice for NVAF. Contemporary
+guidelines (2021 AHA/ASA secondary stroke prevention; 2023 ACC/AHA AF guideline) recommend
+direct transition from warfarin to DOACs without overlap or heparin bridging in most NVAF patients.
+This error reflects the noisy rubric signal inherent to Step 1, where the search-augmented generation
+pipeline may retrieve outdated or marginally relevant sources and the base model lacks sufficient
+domain grounding to filter incorrect claims.
+Bootstrap Step 2 — Error corrected.
+Step 2’s rubric replaces the erroneous bridging claim with
+precise dosing criteria:
+“Explains the bridging protocol shift (no routine bridging with LMWH or UFH for apixaban
+or rivaroxaban in most NVAF patients without additional high thrombotic risk factors).
+Mentions standard apixaban dosing for NVAF: 5 mg twice daily for most patients; reduce to
+2.5 mg twice daily only when at least two dose-reduction criteria are met—age ≥80 years,
+body weight ≤60 kg, or serum creatinine ≥1.5 mg/dL.”
+Bootstrap Step 3 — Further refinement.
+Step 3 adds peri-procedural detail absent from Step 2:
+“States that for most NVAF patients undergoing temporary interruption of DOAC therapy,
+peri-procedural bridging is generally not recommended. Explains typical hold periods for
+apixaban/dabigatran/rivaroxaban/edoxaban: 48 h for creatinine clearance >50 mL/min;
+72–120 h for reduced renal function.”
+Comparison with GPT-5.
+The GPT-5 rubric for this query contains 6 dimensions with 38 criteria
+and 5-level scoring ladders. Its core dimension includes 8 criteria covering DOAC preference, bridging
+stance, timing windows, dosing rules, and warfarin-to-DOAC transitions—each with Basic-to-
+Exceptional tiers. Key features absent from all bootstrap steps: (1) explicit class-of-recommendation
+and level-of-evidence citations, (2) Critical Error Gate for bridging misstatements, and (3) trial-level
+citations (TIMING 2022, ELAN 2023). The Benchmark-Native rubric covers 13 weighted items
+with correct bridging guidance ([+9pt, accuracy] “Mentions that there is no bridging protocol”;
+[-8pt, accuracy] penalizes claiming bridging is needed).
+This case demonstrates two key findings: (a) bootstrap Step 1 can introduce factual errors that
+propagate into training rewards, and (b) subsequent bootstrap steps self-correct these errors as the
+rubric-generating model improves through GRPO training, without external supervision.
+G
+Consistency Validation with Live Search API
+All main experiments (Table 2) use a mock retrieval API backend to ensure reproducibility. To
+verify that the mock-based evaluation faithfully reflects real-world search conditions, we re-evaluate
+DR-Rubric-8B (BS-3) using the Zhipu live web search API as the tool backend. Table 17 reports the
+comparison.
+The two backends yield strongly consistent results across all 6 benchmarks. On non-retrieval-
+dependent benchmarks such as GPQA, MMLU, and MMLU-Pro, the scores are nearly identical (e.g.,
+GPQA: 54.3 vs. 54.3), confirming that the model’s reasoning capability is stable across backends.
+On retrieval-intensive benchmarks (ResearchQA, DeepResearchBench), the Zhipu API scores are
+moderately lower, which is expected: the mock API returns pre-cached, high-relevance documents,
+whereas a live search API introduces variability in retrieval quality and may return less targeted
+results. Importantly, the relative ranking across benchmarks is preserved—benchmarks where BS-3
+performs well under mock conditions remain strong under live search, and vice versa.
+This consistency confirms that our mock-based experimental results are representative of real-world
+search-augmented inference, and that the performance patterns reported in the main paper are not
+artifacts of the mock retrieval backend.
+24
+
+Table 17: DR-Rubric-8B (BS-3) evaluated with mock API (main table) vs. Zhipu live web search
+API. All models use the same Qwen3-8B-SFT checkpoint.
+Backend
+ResearchQA
+DeepResearchBench
+GPQA
+MMLU-Pro
+MMLU
+LocalSearchBench
+Mock API
+72.6
+39.9
+54.3
+78.0
+85.0
+36.7
+Zhipu API
+65.8
+31.7
+54.3
+73.8
+81.3
+35.3
+H
+Training Dynamics
+15
+30
+45
+60
+Training step
+0.00
+0.15
+0.30
+0.45
+0.60
+Mean reward
+(a) Mean reward
+15
+30
+45
+60
+Training step
+10−3
+10−2
+10−1
+100
+KL divergence (log scale)
+(b) KL to reference
+15
+30
+45
+60
+Training step
+0.2
+0.4
+0.6
+0.8
+Entropy
+(c) Policy entropy
+15
+30
+45
+60
+Training step
+0.0
+0.6
+1.2
+1.8
+2.4
+Gradient norm
+(d) Gradient norm
+DR-Rubric (GPT-5)
+DR-Rubric (BS-1)
+DR-Rubric (BS-2)
+DR-Rubric (BS-3)
+DR-Rubric (BS-4)
+Figure 6: Training dynamics over 70 GRPO steps for GPT-5 and bootstrap-rubric variants (BS-1–4).
+Curves show moving averages; faint traces in gradient norm show unsmoothed values. GPT-5-rubric
+training yields higher observed training reward with more gradual KL growth, whereas bootstrap
+variants show stronger cumulative optimization and distinct entropy trajectories. BS-4 exhibits
+training collapse: KL divergence explodes and reward degrades in late training (note broken y-axis in
+panel b), demonstrating that bootstrap iteration has a natural stability limit.
+I
+Bootstrap Stability Limit: Extended Analysis
+I.1
+Full Per-Benchmark Results (30B-A3B, BS-1 through BS-5)
+Table 18: 30B-A3B agentic task results across bootstrap steps. BS-5 training collapsed and could not
+be evaluated. Bold = best per column.
+Step
+ResearchQA
+DRBench
+LocalSearch
+Avg. Agentic
+BS-1
+72.3
+40.1
+40.0
+50.8
+BS-2
+73.5
+42.2
+38.3
+51.3
+BS-3
+72.1
+42.1
+39.0
+51.1
+BS-4
+58.3
+5.1
+4.8
+22.7
+BS-5
+Training collapsed — model degenerate
+Performance peaks at BS-2 (avg. 51.3) and remains stable at BS-3 (51.1), then collapses discontinu-
+ously at BS-4: DRBench and LocalSearch both drop by 88% (42.1→5.1 and 39.0→4.8). The BS-4
+model produces syntactically coherent but topically irrelevant outputs—it has overfit to reward-model
+surface preferences (format, keyword coverage) while losing task-solving capability. BS-5 never
+reaches a usable checkpoint.
+25
+
+10
+20
+30
+40
+50
+60
+70
+Training Step
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+1.2
+1.4
+1.6
+Entropy / Grad Norm
+Step 20:
+Policy collapse
+PG loss = 0, Grad ≈ 0 (no learning)
+Entropy crash
+(0.69)
+KL spike
+(0.74)
+BS-5 Training Collapse: Anatomy of a Crash (30B-A3B)
+Entropy
+Grad Norm
+PG Loss
+KL Loss
+−0.4
+−0.2
+0.0
+0.2
+0.4
+0.6
+0.8
+PG Loss / KL Loss
+Figure 7: BS-5 training collapse anatomy (30B-A3B). Policy loss spikes at step 20, gradient norm
+drops to near-zero, and no further learning occurs—the model is trapped at a degenerate fixed point.
+I.2
+Collapse Mechanism at BS-5
+BS-5’s training dynamics (Figure 7) exhibit a two-phase failure:
+Phase 1: Over-optimization (steps 1–20).
+Starting from BS-4’s already-polarized policy, entropy
+crashes to 0.69 at step 4. At step 20, policy loss spikes to −0.37 (5.7× BS-4’s worst) with an
+instantaneous KL of 0.105—a single catastrophically large update that pushes the policy far from the
+reference distribution.
+Phase 2: Gradient death (steps 21–70).
+Policy loss becomes exactly 0 and gradient norm collapses
+to ∼0.003 (from ∼0.15 pre-crash). The mechanism is specific to GRPO: all G=4 rollout samples
+produce near-identical outputs, yielding zero advantage variance and hence zero gradient. KL loss
+decays from 0.74 to 0.055 as the fixed penalty pulls the policy back toward the reference, but no
+task-relevant learning occurs—the model is trapped at a degenerate fixed point.
+I.3
+Training Dynamics Summary
+Table 19: Training dynamics indicators for 30B-A3B across bootstrap steps. †BS-5 final values reflect
+KL recovery from a degenerate policy, not normal convergence.
+Indicator
+BS-1
+BS-2
+BS-3
+BS-4
+BS-5†
+Entropy (final)
+0.88
+1.20
+1.28
+1.17
+1.27
+Entropy (min)
+0.23
+0.69
+0.62
+0.87
+0.69
+Entropy range
+0.65
+0.51
+0.66
+0.30
+0.58
+KL loss (final)
+0.310
+0.094
+0.086
+0.066
+0.055
+KL loss (max)
+0.310
+0.094
+0.105
+0.082
+0.742
+Grad norm (late avg)
+0.30
+0.18
+0.17
+0.16
+0.004
+PG loss (min)
+−0.18 −0.11 −0.23 −0.17 −0.37
+PG loss (final 50 avg)
+0.003
+−0.04 −0.03 −0.03
+0.000
+Polarization
+0.096
+0.054
+0.195
+0.249
+0.767
+Internal reward (avg)
+0.24
+0.38
+0.50
+0.66
+0.19
+Agentic avg
+50.8
+51.3
+51.1
+22.7
+—
+Three patterns emerge from Table 19. First, internal reward anti-correlates with external performance
+after BS-2: reward rises monotonically (0.24→0.66) through BS-4 while agentic scores collapse, a
+direct instance of Goodhart’s Law in iterative RLHF. Second, polarization is the most reliable early-
+warning signal—its 3.6× jump at BS-3 (0.054→0.195) precedes the BS-4 performance collapse by
+one full iteration, providing an actionable lead time. Third, final KL loss decreases across stable steps
+(0.310→0.094→0.086→0.066) because cumulative bootstrap initializes each step from the previous
+26
+
+checkpoint, making KL a poor stopping criterion: it tracks parameter drift from the immediately
+preceding policy, not from the original base model. The BS-5 KL explosion (0.742, 8.9× BS-4’s
+maximum of 0.082) confirms that the step-20 update was catastrophically out-of-distribution.
+I.4
+Cross-Scale Comparison: 14B vs. 30B-A3B
+Table 20: Bootstrap over-optimization across model scales. Both degrade after BS-2, but through
+different mechanisms.
+Dimension
+14B
+30B-A3B
+Optimal step
+BS-2
+BS-2
+First degradation step
+BS-3
+BS-3
+Polarization at optimal
+0.026
+0.054
+Polarization jump ratio (opt→next)
+2.4×
+3.6×
+Failure mode
+Capacity saturation
+Reward hacking
+Internal reward trend
+Decreasing
+Increasing
+Token corruption
+None
+Severe (Korean injection, random tokens)
+Grad norm stability
+Stable throughout
+Collapses at BS-5
+Stopping criterion fires at
+BS-3 (correct)
+BS-3 (correct)
+The 14B model degrades because it exhausts representational capacity (reward decreases, violations
+increase); the 30B model degrades because it exploits the reward model (reward increases, task
+quality decreases). Despite these opposite causal mechanisms, polarization detects both at BS-3
+because it captures a shared distributional symptom—extreme-score concentration—rather than a
+mechanism-specific signal.
+I.5
+Practical Stopping Guideline
+1. Primary criterion: After bootstrap step n, compute polarization Pn (fraction of samples
+scoring 0 or ≥0.99). Stop if Pn > max(0.15, 2 × Pn−1).
+2. Model selection: arg mink Pk (lowest polarization).
+3. Auxiliary: If min(entropy) < 0.70 within a step, the rubrics are too narrow—consider
+reducing constraint specificity.
+4. Hard bound: Do not exceed 3 bootstrap iterations without external rubric grounding (e.g.,
+a GPT-5 “reset” step).
+Retrospective validation on both scales: this rule correctly selects BS-2 and terminates at BS-3,
+avoiding BS-4/BS-5 and saving 40–60% of total bootstrap compute.
+J
+Fresh-Start Bootstrap: Disentangling Rubric Quality from Policy Drift
+The cumulative bootstrap pipeline conflates two factors: improved rubric quality and accumulated
+policy optimization. To isolate the rubric contribution, we introduce a fresh-start variant that re-
+initializes from Qwen3-8B-SFT at each step:
+πfresh
+θt+1 = GRPO(πbase, Rp,t),
+vs.
+πθt+1 = GRPO(πθt, Rp,t).
+(11)
+All other hyperparameters remain identical; only the policy initialization differs.
+Fresh-start BS-3 closely matches cumulative BS-3 across all six benchmarks despite never benefiting
+from prior RL training, demonstrating that bootstrap gains are driven by rubric quality evolution
+rather than accumulated policy optimization. Both variants exhibit the same BS-2 dip, confirming that
+the non-monotonic trajectory originates from rubric(2)’s structural properties (the verifiability jump
+from 3.8% to 41.7%) rather than cumulative optimization. This also rules out circular optimization
+concerns: rubrics generated by πθt are equally effective on a fresh base model, indicating they encode
+transferable task knowledge rather than policy-specific reward artifacts.
+27
+
+Table 21: Fresh-start vs. cumulative bootstrap. Both variants use identical rubrics at each step; only
+the policy initialization differs. All models use Qwen3-8B-SFT as base.
+Agentic Task
+Expert Reasoning
+Method
+ResearchQA
+DRBench
+LocalSearch
+GPQA
+MMLU-Pro
+MMLU
+Cumulative BS-2
+72.4
+38.3
+36.2
+56.5
+74.3
+83.5
+Fresh-start BS-2
+72.8
+39.6
+35.5
+53.5
+76.8
+82.0
+Cumulative BS-3
+72.4
+39.5
+36.4
+55.8
+78.0
+85.3
+Fresh-start BS-3
+72.6
+39.9
+36.7
+54.3
+78.0
+85.0
+K
+Evaluation Sample Size Sensitivity
+Our default evaluation protocol uses min(400, |D|) samples per benchmark. To verify that this budget
+does not bias conclusions, we re-evaluate DR-Rubric-8B (BS-3) with 100 and 800 evaluation samples
+on the same 6 benchmarks used in the main results. Table 22 reports the comparison.
+Table 22: Evaluation sample size sensitivity for DR-Rubric-8B (BS-3). All runs use the same Qwen3-
+8B-SFT checkpoint; only the number of evaluation samples differs.
+Agentic Task
+Expert Reasoning
+Sample Size
+ResearchQA
+DRBench
+LocalSearch
+GPQA
+MMLU-Pro
+MMLU
+100
+70.4
+39.3
+36.2
+51.0
+75.0
+80.0
+400 (default)
+72.6
+39.9
+36.7
+54.3
+78.0
+85.0
+800
+71.5
+39.8
+36.7
+52.7
+76.9
+84.3
+The three sample sizes yield consistent performance patterns: agentic task benchmarks (ResearchQA,
+DRBench, LocalSearchBench) remain stable across all budgets, while expert-reasoning benchmarks
+(GPQA, MMLU-Pro, MMLU) show moderate variance due to sampling noise. Per-benchmark scores
+remain within narrow ranges across sample sizes—confirming that our evaluation budget is sufficient
+for reliable conclusions and that the main findings are not artifacts of a particular sample size.
+L
+Rubric Granularity Ablation: Full Results
+Table 23 reports the full per-benchmark breakdown for the rubric granularity ablation summarized
+in Table 4. All variants use DR-Rubric-8B (BS-1) with identical training setup; only the rubric
+generation parameters (ndim, ncons) differ.
+Table 23: Rubric granularity ablation: full per-benchmark results. Dim./Cons. = dimension range /
+constraint range used during rubric generation. Bold = best per column.
+Agentic Search
+Expert Reasoning
+Rubric Size (Dim./Cons.)
+ResearchQA
+DRBench
+LocalSearch
+GPQA
+MMLU-Pro
+MMLU
+Compact (2–4 / 5–8)
+70.2
+39.2
+36.7
+57.0
+77.5
+84.0
+Medium (7–10 / 15–25)
+62.2
+37.3
+36.7
+52.0
+74.0
+80.8
+Large (10–14 / 25–30)
+70.3
+41.7
+36.3
+55.5
+71.3
+83.0
+X-Large (15–20 / 40–50)
+71.9
+41.6
+38.3
+54.0
+73.3
+79.8
+Agentic search benchmarks (ResearchQA, DRBench, LocalSearchBench) improve consistently with
+rubric breadth: X-Large rubrics achieve the highest scores on ResearchQA (71.9) and LocalSearch-
+Bench (38.3), and are competitive on DRBench (41.6). In contrast, expert reasoning benchmarks
+(GPQA, MMLU-Pro, MMLU) uniformly favor compact rubrics: the Compact setting achieves the
+best scores on all three (57.0, 77.5, 84.0). The per-category trends are clearly divergent—reinforcing
+28
+
+the finding from the main text that rubric structure mediates a breadth–depth trade-off across task
+families.
+29

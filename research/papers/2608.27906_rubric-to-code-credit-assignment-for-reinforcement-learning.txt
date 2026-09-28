@@ -1,0 +1,1072 @@
+Rubric-to-Code Credit Assignment for Reinforcement Learning
+of Interactive Web Applications
+Rui Jin1,2*, Jikai Chen1*,
+Yihan Chen1, Hao Zhou1, Demin Zhu1, Kaichen Yang1,
+Dong Wang1, Linjian Mo1, Chenyi Zhuang1‡
+1Inclusion AI, Ant Group
+2Zhongnan University
+Figure 1: Overall model pass rate on MiniAppBench. Average pass rate comparison across representative
+open-source and closed-source baselines. Ling-RCCA-Flash is highlighted as our RCCA-trained model.
+Abstract
+Interactive web application generation requires
+models to produce usable HTML, CSS, and
+JavaScript applications from natural language
+requests. Unlike conventional code generation,
+application quality depends on multiple user-
+facing functional requirements, each often tied
+to localized code regions such as event han-
+dlers, state updates, DOM fragments, or CSS
+selectors. Standard GRPO collapses these struc-
+tured outcomes into a single sequence-level
+reward and applies the resulting advantage uni-
+formly to all tokens, weakening credit assign-
+ment. We propose Rubric-to-Code Credit As-
+signment (RCCA), a reinforcement learning
+framework that converts rubric-level functional
+feedback into localized optimization signals
+over generated code. RCCA builds training
+tasks around explicit functional rubrics, uses a
+hierarchical reward to separate format, source-
+*Equal contributions. ‡Corresponding Authors.
+code, runtime, and functional failures, and
+aligns evaluator-generated textual attributions
+with responsible code spans and generated to-
+kens. The resulting model, Ling-RCCA-Flash,
+scores 41.25 on MiniAppBench, improving
+Ling-3.0-Flash by 32.20 points and slightly sur-
+passing Claude Opus 4.5. It also reaches 76.19
+on ArtifactsBench, improving the SFT model
+by 4.48 points and establishing a new top score
+under the official ArtifactsBench leaderboard
+setting by surpassing the GPT-5 score by 3.64
+points, suggesting transferable implementation-
+level gains.
+1
+Introduction
+Large language models are increasingly used to
+generate software that users can directly see and
+operate, rather than only text answers or isolated
+code snippets (Si et al., 2025; Liu et al., 2026).
+In interactive web application generation, a model
+takes a natural language request and produces com-
+1
+arXiv:2608.27906v2  [cs.AI]  31 Aug 2026
+
+plete HTML, CSS, and JavaScript code for a usable
+interface (Zhang et al., 2026b, 2025). This setting
+introduces a form of correctness that is both user-
+facing and structured: an application is judged by
+whether it implements a set of requested behav-
+iors, such as opening a panel after a button click,
+updating displayed content from an input field, or
+triggering the correct state transition after an inter-
+action.
+This setting also reflects a broader shift from
+agent infrastructure to model training. Systems
+such as AWorld (Xie et al., 2025) provide the har-
+nesses needed to execute agents in realistic envi-
+ronments, observe their behavior, and evaluate task
+outcomes. In this work, we treat such harnesses
+not only as evaluation infrastructure, but also as
+sources of environment-mediated training signals.
+Interactive web application generation is a natural
+testbed for this view, because user-visible behaviors
+can be executed, checked, and often traced back
+to localized implementation choices. Once an en-
+vironment exposes interaction traces, requirement-
+level outcomes, and diagnostic evidence, the cen-
+tral question becomes how to convert these struc-
+tured signals into effective model updates.
+Standard GRPO, however, discards much of this
+structure (DeepSeek-AI et al., 2025). As illus-
+trated in Figure 2, it collapses multiple functional
+outcomes into a single sequence-level reward and
+propagates the resulting group-relative advantage
+uniformly across all generated tokens, although
+only a subset of the code may be responsible for
+a particular success or failure. This creates a mis-
+match between the granularity of user-facing feed-
+back and the granularity of policy optimization: the
+model observes whether an application works, but
+receives little signal about which implementation
+choices caused it to work or fail.
+We address this mismatch with Rubric-to-Code
+Credit Assignment (RCCA), a reinforcement learn-
+ing framework that turns user-facing functional
+rubrics into localized optimization signals over
+generated code.
+RCCA is built around task-
+specific rubrics, where each rubric describes a con-
+crete functional requirement that can be evaluated
+through interaction. These rubrics serve two roles.
+First, they guide the construction of RL training
+tasks with explicit and verifiable behavioral objec-
+tives. Second, they provide the evaluation units
+from which application-level quality can be decom-
+posed into requirement-level outcomes.
+To make these outcomes useful for GRPO,
+Figure 2: Motivation of RCCA. Standard GRPO col-
+lapses rubric-level outcomes into scalar rewards and
+applies each advantage uniformly to all tokens. RCCA
+preserves rubric feedback, localizes responsible code
+spans, and converts them into targeted token weights.
+RCCA combines sample-level reward discrimina-
+tion with code-level credit assignment.
+At the
+sample level, we design a hierarchical reward that
+evaluates generated applications through progres-
+sively more semantic stages: output-format validity,
+source-code validity, runtime validity, and rubric-
+level functional correctness. This hierarchy sepa-
+rates invalid artifacts, broken programs, runtime
+failures, and partially correct applications, giving
+group-relative optimization a clearer reward struc-
+ture than a single holistic score.
+At the token level, RCCA further uses textual
+feedback from the evaluator to identify which code
+regions are responsible for observed failures or suc-
+cesses. The evaluator not only determines whether
+each rubric is satisfied, but also attributes the cor-
+responding functional outcome to concrete imple-
+mentation regions such as event handlers, state up-
+dates, DOM fragments, and CSS selectors. RCCA
+then aligns these attributed code spans with gen-
+erated tokens and uses them to weight the GRPO
+objective. As a result, tokens in code regions re-
+sponsible for functional outcomes receive stronger
+optimization signals, while unrelated regions are
+down-weighted. In this way, RCCA restores the
+missing link between requirement-level feedback
+and token-level policy updates.
+2
+
+Using the proposed rubric-driven data construc-
+tion pipeline and RCCA objective, we train Ling-
+RCCA-Flash for interactive web application gener-
+ation. As summarized in Figure 1, it achieves 41.25
+on MiniAppBench, improving Ling-3.0-Flash by
+32.20 points and slightly surpassing Claude Opus
+4.5. It also reaches 76.19 on ArtifactsBench, im-
+proving the SFT model by 4.48 points and surpass-
+ing the official GPT-5 leaderboard score by 3.64
+points. These cross-benchmark gains suggest trans-
+ferable implementation behavior beyond a single
+benchmark.
+Our contributions are summarized as follows:
+• We construct a high-quality RL dataset for inter-
+active web application generation using a rubric-
+driven synthesis pipeline, grounding each train-
+ing task in explicit user-facing functional require-
+ments.
+• We design a hierarchical reward for interactive
+applications that improves sample-level reward
+discrimination by separating format, source-code,
+runtime, and functional failures.
+• We propose Rubric-to-Code Credit Assign-
+ment (RCCA), which converts rubric-level func-
+tional feedback into localized token-level opti-
+mization signals for GRPO through evaluator-
+generated textual attribution.
+• Using the proposed data and RCCA, we train
+Ling-RCCA-Flash, which achieves 41.25 on
+MiniAppBench and 76.19 on ArtifactsBench,
+demonstrating both target-benchmark gains and
+cross-benchmark transfer.
+2
+Related Work
+2.1
+Benchmarks for Interactive Web
+Application Generation
+Traditional code generation benchmarks evaluate
+functional correctness through programming prob-
+lems, unit tests, or repository-level edits (Chen
+et al., 2021; Austin et al., 2021; Hendrycks et al.,
+2021; Li et al., 2022; Jimenez et al., 2024; Aider
+AI, 2025; Gauthier and Aider AI, 2024). While ef-
+fective for measuring isolated coding ability, these
+benchmarks do not fully capture the quality of user-
+facing software, where correctness depends not
+only on code validity but also on visual presenta-
+tion and interactive behavior.
+Recent benchmarks have therefore moved to-
+ward web application generation. WebSight and
+Design2Code focus mainly on static UI genera-
+tion (Laurençon et al., 2024; Si et al., 2025), while
+WebDev Arena, ArtifactsBench, MiniAppBench,
+and DashArena evaluate richer interactive outputs
+through human preference, visual quality, func-
+tional requirements, or dynamic interaction (Arena
+Team, 2025; Zhang et al., 2025, 2026b; Wang and
+Deng, 2026). These works highlight that inter-
+active applications should be evaluated as end-to-
+end user-facing artifacts rather than isolated pro-
+grams. Our work builds on this shift but focuses
+on a different question: how to convert structured,
+requirement-level evaluation into effective training-
+time reinforcement learning signals. In particular,
+we use functional rubrics not only to measure ap-
+plication quality, but also to construct RL tasks,
+decompose application-level outcomes, and sup-
+port code-localized credit assignment.
+2.2
+Fine-Grained Feedback for Language
+Model Reinforcement Learning
+GRPO improves PPO-style RLHF by estimating
+a group-relative baseline from multiple sampled
+responses to the same prompt, avoiding a sepa-
+rate value model (Schulman et al., 2017; Ouyang
+et al., 2022; Shao et al., 2024; DeepSeek-AI et al.,
+2025). However, in interactive web application
+generation, standard GRPO suffers from a granu-
+larity mismatch. Multiple user-facing functional
+requirements are collapsed into a single sequence-
+level reward, and the resulting advantage is ap-
+plied uniformly to all generated tokens. As a re-
+sult, GRPO may distinguish which sampled appli-
+cation performs better, but it provides little signal
+about which code regions are responsible for spe-
+cific functional successes or failures.
+Prior work has explored finer supervision
+through process, segment-level, or token-level feed-
+back (Lightman et al., 2024; Wang et al., 2024; Guo
+et al., 2025; Zhang et al., 2026a; He et al., 2026),
+mainly in reasoning and verifiable tasks. Natural
+language feedback has also been used for critique,
+revision, policy improvement, and span-level opti-
+mization (Akyürek et al., 2023; Chen et al., 2024;
+Shinn et al., 2023; Wang et al., 2025). RCCA dif-
+fers by treating evaluator-generated textual feed-
+back as a bridge between rubric-level functional
+outcomes and token-level policy optimization. In
+interactive HTML/CSS/JavaScript generation, such
+feedback can often be grounded in concrete imple-
+mentation regions and local dependencies. RCCA
+aligns these attributed code regions with generated
+tokens and uses them to weight the GRPO objec-
+3
+
+tive, turning user-facing functional feedback into
+code-localized credit assignment.
+3
+Method
+3.1
+Problem Formulation and Overview
+We consider interactive web application genera-
+tion, where a model receives a natural language
+request x and generates a complete HTML, CSS,
+and JavaScript application y; Figure 3 provides an
+overview. Each task is associated with a set of
+rubrics
+R = {r1, . . . , rM},
+where each rubric specifies a concrete user-facing
+requirement, such as an expected initial state or an
+interaction-triggered behavior. The rubrics serve
+as the basic units for evaluating requirement satis-
+faction and attributing outcomes to the generated
+code.
+Standard GRPO assigns each sampled response
+a sequence-level reward and applies the resulting
+group-relative advantage uniformly to all gener-
+ated tokens. This coarse treatment loses useful
+supervision at both the sample and token levels. At
+the sample level, applications with different failure
+modes may receive similar rewards, weakening dis-
+crimination within the group. At the token level,
+the same advantage is applied to the entire response,
+even when a failure is caused by only a localized
+code region.
+RCCA addresses both limitations. At the sample
+level, a hierarchical reward distinguishes output-
+format validity, source-code validity, runtime valid-
+ity, and rubric-level requirement satisfaction, sep-
+arating sampled responses more clearly. At the
+token level, evaluator-generated diagnostics iden-
+tify code regions associated with detected failures
+and assign stronger optimization signals to the cor-
+responding tokens. The following sections describe
+the rubric-driven training data, hierarchical reward,
+code localization procedure, and RCCA training
+objective.
+3.2
+Rubric-Driven Training Data
+Construction
+To enable fine-grained evaluation of interactive ap-
+plications, we construct each training example as
+a pair (x, R), where x is a natural language re-
+quest and R = {r1, . . . , rM} is a set of user-facing
+rubrics describing the expected application state
+and behavior. Each rubric corresponds to an inde-
+pendently checkable requirement.
+We divide the rubrics into two categories ac-
+cording to whether they describe the application’s
+initial state or its behavior under user interaction.
+Initial-state rubrics specify properties that should
+hold immediately after page load, such as required
+interface elements, default content, or initial val-
+ues. Dynamic rubrics specify behaviors that should
+hold after user interaction, such as opening a panel
+after a click, updating displayed content from an
+input field, or performing the correct state transi-
+tion. Initial-state requirements can therefore be
+verified directly after page load, whereas dynamic
+requirements require executing the corresponding
+interaction path.
+The same rubric set is used throughout train-
+ing to evaluate sampled responses, compute the
+hierarchical reward, and provide requirement-level
+feedback for code localization. This keeps the su-
+pervision used for task construction aligned with
+the signals used during reinforcement learning and
+allows failures to be traced from user-facing re-
+quirements back to implementation regions.
+This design makes each training example both
+executable and decomposable, allowing failures to
+be traced from user-facing requirements back to
+implementation regions.
+3.3
+Hierarchical Reward
+Directly aggregating rubric outcomes is insufficient
+for GRPO because generated applications can fail
+at qualitatively different stages. A response may
+violate the output format, contain source-code er-
+rors, fail during execution, or remain executable but
+violate only a subset of user-facing requirements.
+Treating these cases similarly weakens reward dis-
+crimination within the sampled group. We there-
+fore evaluate each response through four stages: (1)
+output-format validity, (2) source-code validity, (3)
+runtime validity, and (4) rubric-level requirement
+satisfaction.
+Given a response y, we first extract the final
+HTML application and validate its output format.
+We then inspect the HTML, CSS, and JavaScript
+for source-level errors that may prevent correct
+loading, followed by runtime validation of key in-
+teraction paths, such as state updates and event
+chains. Only applications that pass these validity
+checks proceed to rubric-level evaluation.
+4
+
+Figure 3: Overview of RCCA. RCCA assigns credit from rubric-level functional feedback to code regions and
+optimizes miniapp generation with targeted reinforcement learning signals.
+We implement this hierarchy as a gated reward:
+R(y, R) =
+
+
+
+
+
+
+
+
+
+
+
+0,
+F(y) = 0,
+0,
+S(y) = 0,
+0.1,
+E(y) = 0,
+Rrubric,
+otherwise,
+where F, S, and E indicate whether y passes for-
+mat, source-code, and runtime validation, respec-
+tively, and Rrubric ∈[0.2, 1.0]. The validity gates
+place fundamentally invalid responses below appli-
+cations that reach rubric-level evaluation, providing
+clearer separation for group-relative optimization.
+For applications that pass the validity gates, the
+evaluator checks each rubric independently and
+identifies violated requirements. Simply counting
+violations is insufficient: applications that fail the
+same number of rubrics may differ substantially
+depending on which requirements fail and how
+severely. We therefore associate each rubric with an
+importance level—core functionality, behavioral
+correctness, or rendering quality—and assign each
+violation a severity according to the extent of the
+failure.
+The rubric-level reward is computed as
+Rrubric = max
+
+0.2, 1 −
+X
+rj∈V
+p(ℓj, qj)
+
+,
+where V denotes the set of violated rubrics, ℓj is the
+importance level of rubric rj, and qj is the severity
+of its violation. The penalty p(ℓj, qj) increases
+with both rubric importance and violation severity.
+For severe violations of essential requirements,
+we additionally impose score ceilings to prevent
+them from being offset by satisfying less important
+requirements.
+3.4
+Rubric-to-Code Localization
+For each generated application, the evaluator pro-
+duces a scalar reward together with diagnostic feed-
+back. The former is computed by the hierarchical
+procedure above and determines the response-level
+advantage in GRPO. The diagnostic feedback con-
+sists of a set of issues
+D(y) = {d1, . . . , dK},
+where each issue arises from source-code valida-
+tion, runtime validation, or rubric-level require-
+ment checking. Rubric-level issues are additionally
+linked to the corresponding reference rubric. Each
+issue describes the observed failure and provides
+evidence about the relevant implementation, such
+as code excerpts, functions, event handlers, state
+variables, DOM regions, or interaction paths.
+We use this evidence to locate the code associ-
+ated with each detected error. Because an inter-
+active behavior may depend on multiple related
+5
+
+code regions, the directly identified evidence may
+cover only part of the implementation. We there-
+fore expand the initial locations using source-level
+relations, including enclosing functions, event bind-
+ings, state reads and writes, and function calls. This
+produces a set of localized source spans Sk for each
+diagnostic issue dk.
+Finally, we align the localized source spans with
+the generated token sequence. For each diagnostic
+issue dk, we distinguish between code regions di-
+rectly related to the detected error and additional
+regions that are contextually related through the
+surrounding implementation. Let Sdir
+k
+and Sctx
+k
+de-
+note these two sets of source spans, respectively.
+These localized regions are converted into token-
+level diagnostic weights in the RCCA objective
+described next.
+3.5
+RCCA Training Objective
+To preserve the response-level preference estab-
+lished by the hierarchical reward and avoid distort-
+ing it during token-level credit assignment, RCCA
+applies asymmetric token weighting according to
+the sign of the advantage. For negative-advantage
+responses, the update is concentrated on code re-
+gions associated with detected errors; for positive-
+advantage responses, these regions are not fur-
+ther reinforced, while unaffected code receives a
+slightly stronger positive update.
+Based on the localized regions above, we map
+character-level spans to completion tokens using
+the tokenizer offset mapping. Let Tdir and Tctx
+denote the tokens whose character spans overlap
+Sdir and Sctx, respectively. Tokens in Tdir receive a
+diagnostic weight ¯wi,t of 3.0, tokens in Tctx receive
+¯wi,t = 1.5, and all other tokens retain the default
+weight of 1.0; the diagnostic weight ¯wi,t is capped
+at 4.0. The effective loss weight is then defined as
+wi,t =
+
+
+
+
+
+¯wi,t,
+Ai < 0,
+1,
+Ai ≥0 and t ∈Tdir ∪Tctx,
+c,
+Ai ≥0 and t /∈Tdir ∪Tctx,
+where c = 1.2. This concentrates negative updates
+on diagnosed error regions while avoiding addi-
+tional reinforcement of these regions in positive
+updates.
+We incorporate wi,t into GRPO without alter-
+ing its group-relative advantage or clipping mecha-
+nism. This converts textual diagnostics into token-
+level gradient weights, directing optimization to-
+ward code regions associated with the diagnostic
+feedback.
+LRCCA = −1
+G
+G
+X
+i=1
+1
+Ti
+Ti
+X
+t=1
+ℓi,t,
+ℓi,t = min
+
+ρi,twi,tAi, ρclip
+i,t wi,tAi
+
+,
+ρclip
+i,t = clip(ρi,t, 1 −ϵ, 1 + ϵ).
+where G denotes the number of sampled responses
+in each GRPO group, Ti is the length of the i-th
+generated response, and ρi,t is the standard pol-
+icy probability ratio. Thus, the hierarchical reward
+determines the response-level preference, while
+RCCA redistributes the resulting optimization sig-
+nal within each response.
+4
+Experiment
+4.1
+Experimental Setup
+We apply RCCA to Ling-3.0-Flash, a 124B-
+parameter hybrid-linear MoE with 5.1B activated
+parameters per token (Inclusion AI, 2026). Start-
+ing from this base model, we first perform super-
+vised fine-tuning (SFT) to obtain initial artifact-
+generation capability, and then conduct RCCA-
+based reinforcement learning on top of the SFT
+model.
+We compare these three stages: Ling-3.0-Flash,
+its SFT variant, and Ling-RCCA-Flash after RCCA,
+and evaluate them on MiniAppBench (Zhang
+et al., 2026b), our primary benchmark for inter-
+active web application generation, and Artifacts-
+Bench (Zhang et al., 2025), a broader visual and
+interactive artifact benchmark used to test cross-
+benchmark generalization.
+4.2
+Main Results on MiniAppBench
+As shown in Table 1, Ling-RCCA-Flash achieves
+an average pass rate of 41.25% on MiniApp-
+Bench, slightly above Claude-Opus-4.5 at 41.14%
+and competitive with the strongest evaluated open-
+source models. The full training trajectory shows
+a clear gain: Ling-3.0-Flash obtains 9.05%, SFT
+raises the score to 26.85%, and RCCA further im-
+proves it by 14.40 points. Ling-RCCA-Flash also
+performs strongly across categories, especially on
+hard tasks (37.60%), Humanities (54.29%), Visu-
+alization (63.46%), and Lifestyle (70.00%).
+4.3
+Generalization to ArtifactsBench
+We further evaluate Ling-RCCA-Flash on Arti-
+factsBench, an external benchmark covering a
+6
+
+Table 1: Main results on MiniAppBench. Pass rates are reported by difficulty and domain, together with average
+pass rate, token consumption, and inference time when available.
+Model
+Pass Rate (%)
+Avg. (%)
+Tokens
+Time(s)
+Difficulty
+Domain
+Easy
+Mid
+Hard
+Games Science
+Tools
+Humanities
+Viz.
+Lifestyle
+Open-Source Large Language Models
+Qwen3-32B
+1.59
+0.55
+0.00
+0.00
+0.57
+0.00
+0.00
+2.04
+3.70
+0.66
+3,470.68
+22.16
+Qwen3-235B-A22B
+6.43
+2.35
+0.00
+0.93
+0.60
+4.00
+4.88
+7.27
+10.34
+2.88
+4,068.27
+49.55
+Qwen3-Coder-480B-A35B-Instruct
+6.06
+0.00
+0.00
+0.00
+0.00
+0.00
+0.00
+9.43
+11.11
+1.83
+2,324.83
+25.04
+Kimi-K2-Instruct
+14.17
+5.03
+0.00
+3.77
+3.11
+4.08
+4.88
+17.65
+18.52
+6.19
+3,435.97
+46.76
+GLM-5.1
+41.50 31.40 28.50
+23.70
+27.70
+32.10
+48.60
+59.60
+33.30
+33.50
+–
+–
+Closed-Source Large Language Models
+Hunyuan-Turbos-Latest
+6.32
+0.87
+0.00
+0.00
+0.00
+3.03
+0.00
+13.51
+3.57
+2.32
+3,727.55
+132.67
+Mimo-V2-Flash
+28.68
+8.33
+2.22
+13.46
+6.02
+10.87
+11.63
+23.53
+36.36
+12.48
+5,109.82
+37.98
+Grok-4.1-Fast-Reasoning
+29.66 12.12
+2.19
+8.41
+6.58
+20.00
+17.50
+32.65
+25.93
+13.77
+9,010.00
+75.62
+MiniMax-M2.1
+31.46 15.62
+7.08
+16.25
+12.50
+23.33
+20.00
+27.27
+19.23
+17.12
+8,881.57
+118.32
+Gemini-3-Flash
+32.76 16.89
+4.10
+14.95
+10.60
+17.95
+18.18
+30.61
+41.38
+17.62
+6,563.28
+50.56
+Gemini-3-Pro-Preview
+61.98 20.83
+1.71
+26.74
+19.11
+13.64
+28.57
+52.00
+55.56
+27.52
+5,815.14
+80.80
+Claude-Sonnet-4.5
+68.22 14.86
+1.79
+16.13
+22.30
+29.27
+23.81
+47.73
+44.83
+26.36
+8,586.84
+91.43
+Claude-Opus-4.5
+59.09 41.18 22.33
+37.18
+34.59
+47.50
+35.71
+57.45
+56.52
+41.14
+13,152.75
+166.66
+GPT-5.1
+74.71 21.37
+3.49
+24.14
+18.10
+33.33
+45.83
+57.78
+64.71
+32.00
+11,256.15
+154.09
+Ours
+Ling-3.0-Flash
+12.94
+8.99
+5.49
+5.79
+5.41
+6.14
+6.91
+27.26
+19.14
+9.05
+–
+–
+Ling-3.0-Flash + SFT
+37.41 22.45 22.44
+24.17
+16.04
+31.58
+25.53
+50.00
+53.12
+26.85
+–
+–
+Ling-RCCA-Flash
+53.39 35.03 37.60
+39.80
+29.49
+24.14
+54.29
+63.46
+70.00
+41.25
+–
+–
+Table 2: ArtifactsBench leaderboard comparison. We
+insert our evaluated models into the official leaderboard
+according to AVG score; highlighted rows denote our
+models.
+Rank
+Model
+AVG ↑
+1
+Ling-RCCA-Flash
+76.19
+2
+GPT-5
+72.55
+3
+Ling-3.0-Flash + SFT
+71.71
+4
+MiniMax-M2
+66.80
+5
+Claude Opus 4.1
+59.76
+6
+Ling-1T
+59.31
+7
+Gemini 2.5 Pro
+57.74
+8
+Claude Sonnet 4
+57.28
+9
+GPT-OSS-120B
+56.91
+10
+Qwen3-235B-A22B-Thinking
+55.01
+11
+o3-2025-04-16
+54.04
+12
+GLM-4.5
+51.33
+broader range of visual and interactive application-
+generation tasks.
+As shown in Table 2, Ling-RCCA-Flash reaches
+76.19, improving the pre-RL model by 4.48 points
+and establishing a new top score under the official
+ArtifactsBench leaderboard setting. It surpasses
+the top official leaderboard entry, GPT-5 at 72.55,
+by 3.64 points.
+The consistent improvement on this broader
+benchmark indicates that the benefit of RCCA
+extends beyond the target MiniAppBench evalu-
+ation. By assigning optimization signals to code
+regions associated with concrete execution and
+requirement-level feedback, RCCA encourages
+learning at the level of implementation behavior
+rather than benchmark-specific output patterns,
+leading to gains that transfer across related interac-
+tive and visual generation tasks.
+5
+Conclusion
+We presented Ling-RCCA-Flash, a reinforcement
+learning approach for interactive web application
+generation based on Rubric-to-Code Credit As-
+signment. RCCA addresses the granularity mis-
+match in standard GRPO by combining hierarchi-
+cal application-level rewards with token weights
+derived from rubric-level diagnostic feedback.
+Ling-RCCA-Flash achieves 41.25 on MiniApp-
+Bench and a state-of-the-art result on Artifacts-
+Bench. These results suggest that applying our
+hierarchical reward design and assigning credit to
+responsible implementation regions can improve
+transferable application-generation behavior across
+interactive and visual artifact tasks.
+More broadly, our results point to a path from
+agent infrastructure toward model training. By ex-
+posing interaction traces, requirement-level out-
+comes, and localized diagnostics, AWorld-style har-
+nesses produce training signals that RCCA converts
+into optimization targets for model improvement.
+7
+
+Limitations
+Ling-RCCA-Flash focuses on interactive HTML/C-
+SS/JavaScript application generation and is evalu-
+ated on MiniAppBench and ArtifactsBench. The
+current evaluation does not fully cover large multi-
+page applications, backend services, persistent stor-
+age, authentication flows, or production deploy-
+ment constraints. RCCA also relies on evaluator-
+generated rubric judgments and textual attribu-
+tions; incorrect diagnostics may assign credit to
+the wrong implementation spans, especially when
+failures arise from interactions among distant code
+regions.
+Ethics Statement
+In this work, we propose Ling-RCCA-Flash for
+generating interactive web applications from natu-
+ral language requests. We adhere to the ACL Code
+of Ethics and highlight the following:
+• Data Privacy: The training and evaluation
+data are constructed from benchmark tasks
+and synthesized rubrics rather than private
+user data, and we avoid intentionally includ-
+ing personally identifiable information.
+• Responsible Application Generation: Gen-
+erated applications may contain functional,
+security, or accessibility defects. Ling-RCCA-
+Flash is intended for prototyping and research
+evaluation, and generated code should be in-
+spected before deployment.
+Acknowledgements
+The authors thank colleagues at Inclusion AI and
+Ant Group for helpful discussions and infrastruc-
+ture support. We acknowledge the use of generative
+AI tools for polishing the linguistic quality and re-
+fining the prose of this manuscript. All technical
+claims and final content remain the sole responsi-
+bility of the authors.
+References
+Aider AI. 2025.
+Aider LLM leaderboards.
+https:
+//aider.chat/docs/leaderboards/.
+Accessed:
+2026-08-20.
+Afra Feyza Akyürek, Ekin Akyürek, Aman Madaan,
+Ashwin Kalyan, Peter Clark, Derry Wijaya, and Niket
+Tandon. 2023. RL4F: Generating natural language
+feedback with reinforcement learning for repairing
+model outputs. In Proceedings of the 61st Annual
+Meeting of the Association for Computational Lin-
+guistics.
+Arena Team. 2025. WebDev Arena: A live LLM leader-
+board for web app development. https://arena.
+ai/blog/webdev-arena. Accessed: 2026-08-20.
+Jacob Austin, Augustus Odena, Maxwell Nye, Maarten
+Bosma, Henryk Michalewski, David Dohan, Ellen
+Jiang, Carrie Cai, Michael Terry, Quoc Le, and
+Charles Sutton. 2021. Program synthesis with large
+language models. arXiv preprint arXiv:2108.07732.
+Angelica Chen, Jérémy Scheurer, Jon Ander Campos,
+Tomasz Korbak, Jun Shern Chan, Samuel R. Bow-
+man, Kyunghyun Cho, and Ethan Perez. 2024. Learn-
+ing from natural language feedback. Transactions on
+Machine Learning Research.
+Mark Chen, Jerry Tworek, Heewoo Jun, Qiming Yuan,
+Henrique Ponde de Oliveira Pinto, Jared Kaplan,
+Harri Edwards, Yuri Burda, Nicholas Joseph, Greg
+Brockman, and 1 others. 2021.
+Evaluating large
+language models trained on code. arXiv preprint
+arXiv:2107.03374.
+DeepSeek-AI, Daya Guo, Dejian Yang, Haowei Zhang,
+Junxiao Song, Ruoyu Zhang, Runxin Xu, Qihao
+Zhu, Shirong Ma, Peiyi Wang, and 1 others. 2025.
+DeepSeek-R1: Incentivizing reasoning capability in
+LLMs via reinforcement learning. arXiv preprint
+arXiv:2501.12948.
+Paul Gauthier and Aider AI. 2024.
+Aider poly-
+glot benchmark. https://github.com/Aider-AI/
+polyglot-benchmark. Accessed: 2026-08-20.
+Yiran Guo, Lijie Xu, Jie Liu, Dan Ye, and Shuang
+Qiu. 2025.
+Segment policy optimization: Effec-
+tive segment-level credit assignment in reinforcement
+learning for large language models. arXiv preprint
+arXiv:2505.23564.
+Yuhang He, Haodong Wu, Siyi Liu, Hongyu Ge, Hange
+Zhou, Keyi Wu, Zhuo Zheng, Qihong Lin, Zixin
+Zhong, and Yongqi Zhang. 2026. Rethinking token-
+level credit assignment in RLVR: A polarity-entropy
+analysis. arXiv preprint arXiv:2604.11056.
+Dan Hendrycks, Steven Basart, Saurav Kadavath, Man-
+tas Mazeika, Akul Arora, Ethan Guo, Collin Burns,
+Samir Puranik, Horace He, Dawn Song, and Jacob
+Steinhardt. 2021. Measuring coding challenge com-
+petence with APPS. In Advances in Neural Informa-
+tion Processing Systems Datasets and Benchmarks
+Track.
+Inclusion AI. 2026. Ling-3.0-flash: More useful work
+per token.
+https://developer.ant-ling.com/
+en/blogs/ling-3.0-flash-release.
+Carlos E. Jimenez, John Yang, Alexander Wettig,
+Shunyu Yao, Kexin Pei, Ofir Press, and Karthik R.
+Narasimhan. 2024. SWE-bench: Can language mod-
+els resolve real-world GitHub issues?
+In Interna-
+tional Conference on Learning Representations.
+8
+
+Hugo Laurençon, Léo Tronchon, and Victor Sanh. 2024.
+Unlocking the conversion of web screenshots into
+HTML code with the WebSight dataset.
+arXiv
+preprint arXiv:2403.09029.
+Yujia Li, David Choi, Junyoung Chung, Nate Kushman,
+Julian Schrittwieser, Rémi Leblond, Tom Eccles,
+James Keeling, Felix Gimeno, Agustin Dal Lago, and
+1 others. 2022. Competition-level code generation
+with AlphaCode. Science, 378(6624):1092–1097.
+Hunter Lightman, Vineet Kosaraju, Yura Burda, Harri
+Edwards, Bowen Baker, Teddy Lee, Jan Leike, John
+Schulman, Ilya Sutskever, and Karl Cobbe. 2024.
+Let’s verify step by step. In International Conference
+on Learning Representations.
+Chenxu Liu, Yingjie Fu, Wei Yang, Ying Zhang, and
+Tao Xie. 2026. WebCoderBench: Benchmarking
+web application generation with comprehensive and
+interpretable evaluation metrics.
+In Proceedings
+of the 64th Annual Meeting of the Association for
+Computational Linguistics (Volume 1: Long Papers),
+pages 11632–11666, San Diego, California, United
+States. Association for Computational Linguistics.
+Long Ouyang, Jeff Wu, Xu Jiang, Diogo Almeida, Car-
+roll L. Wainwright, Pamela Mishkin, Chong Zhang,
+Sandhini Agarwal, Katarina Slama, Alex Ray, and
+1 others. 2022. Training language models to follow
+instructions with human feedback. In Advances in
+Neural Information Processing Systems, volume 35,
+pages 27730–27744.
+John Schulman, Filip Wolski, Prafulla Dhariwal,
+Alec Radford, and Oleg Klimov. 2017.
+Proxi-
+mal policy optimization algorithms. arXiv preprint
+arXiv:1707.06347.
+Zhihong Shao, Peiyi Wang, Qihao Zhu, Runxin Xu,
+Junxiao Song, Mingchuan Zhang, Y. K. Li, Y. Wu,
+and Daya Guo. 2024. DeepSeekMath: Pushing the
+limits of mathematical reasoning in open language
+models. arXiv preprint arXiv:2402.03300.
+Noah Shinn, Federico Cassano, Edward Berman, Ash-
+win Gopinath, Karthik Narasimhan, and Shunyu Yao.
+2023. Reflexion: Language agents with verbal rein-
+forcement learning. In Advances in Neural Informa-
+tion Processing Systems.
+Chenglei Si, Yanzhe Zhang, Zhengyuan Yang, Ruibo
+Liu, and Diyi Yang. 2025. Design2Code: Bench-
+marking multimodal code generation for automated
+front-end engineering. In Proceedings of the 2025
+Conference of the Nations of the Americas Chap-
+ter of the Association for Computational Linguistics:
+Human Language Technologies, pages 3956–3974.
+Association for Computational Linguistics.
+Hanyang Wang, Lu Wang, Chaoyun Zhang, Tianjun
+Mao, Si Qin, Qingwei Lin, Saravan Rajmohan, and
+Dongmei Zhang. 2025. Text2Grad: Reinforcement
+learning from natural language feedback.
+arXiv
+preprint arXiv:2505.22338.
+Peiyi Wang, Lei Li, Zhihong Shao, Runxin Xu, Damai
+Dai, Yifei Li, Deli Chen, Yu Wu, and Zhifang Sui.
+2024. Math-Shepherd: Verify and reinforce LLMs
+step-by-step without human annotations. In Proceed-
+ings of the 62nd Annual Meeting of the Association
+for Computational Linguistics.
+Xiaotong Wang and Dazhen Deng. 2026. DashArena:
+Benchmarking LLMs on interactive analytic dash-
+board generation. arXiv preprint arXiv:2608.10567.
+Zhitian Xie, Qintong Wu, Chengyue Yu, Chenyi
+Zhuang, and Jinjie Gu. 2025.
+Profile-aware ma-
+neuvering: A dynamic multi-agent system for ro-
+bust gaia problem solving by aworld.
+Preprint,
+arXiv:2508.09889.
+Chenchen Zhang, Yuhang Li, Can Xu, Jiaheng Liu,
+Ao Liu, Shihui Hu, Dengpeng Wu, Guanhua Huang,
+Kejiao Li, Qi Yi, and 1 others. 2025. ArtifactsBench:
+Bridging the visual-interactive gap in LLM code gen-
+eration evaluation. arXiv preprint arXiv:2507.04952.
+Kaiyi Zhang, Wei Wu, and Yankai Lin. 2026a. DelTA:
+Discriminative token credit assignment for reinforce-
+ment learning from verifiable rewards. arXiv preprint
+arXiv:2605.21467.
+Zuhao Zhang, Chengyue Yu, Yuante Li, Chenyi Zhuang,
+Linjian Mo, and Shuai Li. 2026b. Miniappbench:
+Evaluating the shift from text to interactive html
+responses in llm-powered assistants.
+Preprint,
+arXiv:2603.09652.
+9

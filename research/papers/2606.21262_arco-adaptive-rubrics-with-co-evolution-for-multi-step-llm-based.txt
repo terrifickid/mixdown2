@@ -1,0 +1,1759 @@
+Preprint
+ARCO: ADAPTIVE RUBRICS WITH CO-EVOLUTION
+FOR MULTI-STEP LLM-BASED AGENTS
+Zihang Tian, Jingsen Zhang, Rui Li, Xiaohe Bo, Yuanzi Li, Xu Chen∗
+Renmin University of China
+zihangtian@ruc.edu.cn, xu.chen@ruc.edu.cn
+ABSTRACT
+Reinforcement learning for multi-step LLM agents often relies on scalar rewards
+that indicate success but cannot explain why a trajectory is good or bad. Rubric-
+based rewards improve interpretability through natural-language criteria, but ex-
+isting methods share two limitations: they score at the trajectory level, offering
+no guidance for individual steps; and their scorer is closed-source and static, so it
+cannot adapt as the agent evolves during training. We propose ARCO (Adaptive
+Rubric CO-evolution), which generates a per-step rubric and predicts a rubric-
+conditioned step-level reward for each action, and continually updates this rubric
+model on on-policy rollouts so that its criteria and scores co-evolve with the agent’s
+improving behavior. Across HotpotQA, 2WikiMultiHopQA, and MuSiQue with
+two open-source backbones, ARCO achieves the highest EM in all settings over
+outcome-, rubric-, and process-reward baselines, and analyses show its rubrics are
+step-specific, robust to design choices, and useful for diagnosing agent behavior.
+Code and data are available at https://github.com/zihangtian/ARCO.
+1
+INTRODUCTION
+Reinforcement learning (RL) has become a standard approach for improving multi-step LLM-based
+agents on tasks such as multi-hop QA and tool use Zeng et al. (2025); Kalyan & Andrews (2025); Jin
+et al. (2025). Most methods train with black-box scalar rewards—either trajectory-level outcome
+rewards or step-level process rewards—that indicate quality but cannot explain why a trajectory is
+good or bad Ouyang et al. (2022); Lightman et al. (2024); Xi et al. (2025). This opacity invites reward
+hacking and limits the granularity of credit assignment across steps Gao et al. (2023).
+Rubric-based rewards offer a more interpretable alternative by grounding evaluation in explicit
+natural-language criteria Gunjal et al. (2025); Gupta et al. (2025); Shao et al. (2025); Liu et al.
+(2025a). Yet existing rubric methods share two limitations. First, they all operate at the trajectory
+level: a single rubric scores the entire rollout, leaving the credit-assignment problem at individual
+steps untouched. Second, they rely on a frozen closed-source LLM (e.g., GPT-4) as the external
+judge. Whether the rubric is static Gunjal et al. (2025), dynamically generated per trajectory Gupta
+et al. (2025), or evolved via an on-policy buffer Shao et al. (2025), only the input text changes while
+the judge’s parameters are never updated.
+Consider a multi-hop question: In what year was the university where Sergei Tokarev was a professor
+founded? A black-box reward assigns the same score to a trajectory that luckily guesses “1755” and
+one that methodically searches for Tokarev’s university before looking up its founding year. A static
+rubric might check “did the agent search?”—but once the agent learns to search, its errors shift to
+subtler modes: targeting the wrong entity, redundant retrieval, or premature answers. A frozen judge
+cannot adapt its scoring to these evolving failure modes, regardless of how the rubric text is updated.
+We argue that an effective reward model for multi-step agents should be (i) rubric-based, providing
+interpretable criteria rather than opaque scalars; (ii) step-level, assigning per-action scores rather
+than a single trajectory score; and (iii) co-evolutionary, updating both the evaluation criteria and the
+scoring function alongside the policy at the parameter level. We propose ARCO (Adaptive Rubric
+CO-evolution), a single trainable rubric model µ that couples two complementary functions on a
+∗Corresponding author.
+1
+arXiv:2606.21262v2  [cs.AI]  23 Jul 2026
+
+Preprint
+(a) Existing reward models
+Process reward
+Trajectory-level rubric + frozen judge
+Outcome reward (scalar)
+Finish[1755]
+Search
+Search
+Finish
+Same reward for both – cannot explain 
+why, no per-step credit.
+One rubric for the whole rollout; judge is frozen 
+& closed – no step-level signal, cannot adapt.
+Per-step but opaque scalars – no 
+reason why a step is good or bad.
+lucky guess
+careful reasoning
+0.4
+0.4
+0.2
+?
+?
+?
+Search
+Search
+Finish
+Frozen closed-source judge
+Q: In what year was the university where 
+Sergei Tokarev was a professor founded?
+same input
+Search
+Step 2
+Search
+Finish
+(b) ARCO (ours)
+Policy 𝜋
+Step 1
+Step 3
+Search[Sergei 
+Tokarev 
+professor]
+Finish[1755]
+𝑑!,#=0.5
+𝑑!,!=0.4
+𝑑!,$=0.3
+Rubric model 𝜇— one shared open-source 
+backbone 𝑓! and two heads
+1 Generation head →rubric
+1
+Score head →step score
+step score
+𝑠!=mean=0.4
+Search[Univer
+sity founding 
+year]
+R(𝜏) = 1
+Follows up on step-1 evidence
+Query resolves the second hop
+Disambiguates the target entity
+dense 
+step-level 
+reward 
+for 𝜋
+adaptive step-level rubrics with trainable rubric model
+R = 1
+score(𝜏)
+taking 𝑡= 2 as an example
+Figure 1: Reward signals for a multi-hop QA agent. (a) Existing reward models each fall short:
+outcome reward is a single scalar with no per-step credit; a trajectory-level rubric scored by a frozen
+judge cannot adapt to the policy; and a PRM gives per-step but opaque scores. (b) ARCO uses a
+single open-source rubric model µ to generate a natural-language rubric per action and score the
+action against it, yielding an interpretable, step-level, adaptive reward with no external judge.
+shared backbone: a generation head producing per-step natural-language criteria and a score head
+predicting rubric-conditioned step rewards. Both µ and the policy π are updated jointly on on-policy
+data, so the evaluation criteria and scoring function co-evolve with the agent’s improving behavior.
+Figure 1 contrasts ARCO with existing outcome, trajectory-rubric, and process rewards.
+Our main contributions are:
+• We introduce ARCO, an adaptive, step-level rubric-based process reward framework in which both
+the natural-language rubric and the scoring function co-evolve with the policy at the parameter
+level, removing the dependence on a frozen closed-source judge.
+• We propose a unified rubric model µ that couples rubric generation and action scoring into a single,
+jointly optimizable objective on a shared backbone so that the rubric and the reward are learned
+together rather than as two decoupled stages.
+• We conduct extensive experiments demonstrating ARCO’s effectiveness, along with comprehensive
+analyses that inform future work on interpretable process rewards.
+2
+PRELIMINARY
+A multi-step LLM-based agent solves a task q ∈Q by sequentially selecting actions at ∼π(· | ht)
+given a trajectory prefix ht = (q, a1, o1, . . . , at−1, ot−1), producing a trajectory τ that receives a
+binary outcome reward R(τ) ∈{0, 1} only at termination. The dominant paradigm optimizes π
+directly against this terminal signal with an outcome reward model (ORM), as in search-augmented
+agents trained by outcome-only RL Jin et al. (2025); Song et al. (2025); but because the reward is
+sparse and trajectory-level, it says nothing about which intermediate action helped or hurt, making
+credit assignment hard. To densify the signal, a process reward model (PRM) assigns a scalar score
+st to each step Xi et al. (2025), so π receives feedback at every action rather than only at the end;
+yet a PRM compresses all facets of step quality into one opaque number, revealing neither which
+criterion an action violated nor why. Rubric-based process supervision makes this feedback explicit
+by pairing the score with natural-language criteria: at each step a generator ρ produces a rubric rt (a
+set of evaluation criteria) and a scorer g predicts a step reward st conditioned on it,
+rt = ρ(ht, at),
+st = g(ht, at, rt).
+(1)
+Existing rubric methods, however, differ in three limiting design axes. Rubric adaptation: criteria
+may be static (fixed before training) Gunjal et al. (2025); Liu et al. (2025a), dynamically generated
+2
+
+Preprint
+INPUT
+state-action (𝑞, ℎ!, 𝑎!)
+Shared backbone 𝑓! (open-source LLM)
+step score
+scoring sequence
+(𝑞, ℎ!, 𝑎!, 𝑟!)
+Rubric
+trajectory rollout
+rubric 𝑟! = (𝑐!,#, 𝑐!,$, 𝑐!,%)
+𝑐!,#: target the right entity
+𝑐!,$: resolves the remaining hop
+𝑐!,%: avoid redundant search
+conditioned on (𝑞, ℎ!, 𝑎!)
+→adapts per step
+①Generation head (LM head)
+autoregressively generates the rubric
+token hidden states
+mean-pool over 
+non-padding tokens
+pooled hidden 
+state "ℎ!
+𝑑!,#=0.4
+∈[-1,1]
+𝑑!,$=0.5
+∈[-1,1]
+② Score head 𝑔&
+maps the hidden states to 
+criterion-level scores
+𝑠"=mean(𝒅")=0.4
+one score per criterion,
+mean = step reward
+Search[...]
+Search[...]
+Finish[...]
+𝑅𝜏∈{0,1}
+Policy 𝝅
+roll out a batch 𝐵, 𝜇scores every step {𝑠,}
+Policy 𝜋update with
+position-bucketed reward-to-go
+Rubric model 𝜇update 
+search1
+search2
+…
+terminal
+·
+·
+…
+·
+·
+·
+…
+·
+Update 𝝅
+reward-to-go 𝐺! = ∑'(! 𝑠'
+group steps by position
+baseline 𝐺!,% = mean 𝐺within each bucket
+advantage 𝐴!=𝐺!-𝐺!,%
+policy-gradient loss (+KL to 𝜋'())
+Update 𝝁
+decomposition: ∑! 𝑠!=𝑅𝜏+ 
+KL to 𝜇'() (anchors rubric text)
+rubric loss
+𝑑!,&=0.3
+∈[-1,1]
+next iteration
+the same batch 𝐵updates both 𝜋and 𝜇
+(a) rubric model 𝝁: one shared backbone with two heads
+(b) Co-evolution: update 𝜋and 𝜇on the same batch
+schedule: sparse (𝑅𝜏only) →dense (rubric scores)
+dense 
+step 
+scores
+{𝑠!}
+Figure 2: Overview of ARCO. (a) Rubric model µ: from the state–action input at step t, a single
+open-source backbone with two heads produces a per-step rubric and score—a generation head writes
+the rubric rt as a natural-language checklist, and a score head scores each criterion and averages
+them into the step score st. (b) Co-evolution: on the same batch, π is updated from the reward-to-go
+of {st} with a position-bucketed baseline (Eq. 3), and µ by a trajectory-decomposition loss with a
+KL that anchors the rubric text (Eq. 4); both models thus co-evolve on shared rollouts.
+per trajectory but with a frozen generator Gupta et al. (2025), or evolving at the content level via
+on-policy buffer management Shao et al. (2025)—yet the scoring function’s parameters remain frozen,
+and criteria are typically shared across all steps. Scoring granularity: g usually produces a single
+trajectory-level score rather than per-step scores st Gupta et al. (2025); Gunjal et al. (2025). Judge
+model: these methods rely on closed-source LLMs (e.g., GPT) as external judges, preventing the
+scorer from co-evolving with the policy. ARCO addresses all three axes with a single rubric model
+µ whose two branches instantiate ρ and g on a shared backbone: the generation branch ρ produces
+context-specific criteria per step, the score branch g predicts step-level scores conditioned on those
+criteria, and µ co-evolves with the policy π on on-policy data throughout training.
+3
+ARCO
+We study an LLM-based agent that solves a multi-hop question q ∈Q over multiple steps, following
+the notation of Section 2: at step t the policy π selects an action at from the prefix ht, and the
+trajectory τ receives a binary outcome reward R(τ) ∈{0, 1} only at the end. ARCO turns this sparse
+signal into interpretable process supervision by attaching a natural-language rubric rt and a scalar
+score st to the action at each step. Unlike pipelines that read rubrics with a frozen external judge,
+ARCO instantiates the generator ρ and the scorer g as two heads of a single trainable model µ that
+co-evolves with π. Figure 2 illustrates our method and its co-evolution training procedure.
+3.1
+RUBRIC MODEL
+The rubric model µ follows two design principles. First, evaluation criteria should be generated
+rather than fixed, because step quality is operation-dependent and its failure modes shift as the policy
+improves: a Search may fail by wrong-entity targeting or redundancy, a Finish by missing support
+or wrong format, and a static checklist quickly goes stale. We therefore let a language model write
+a fresh, context-specific rubric for each step, making the evaluator adaptive. Second, the rubric
+and the score should improve together rather than come from disconnected modules, so we place
+generation and scoring in a single model on a shared backbone, where the scoring gradient reshapes
+the representation that rubric generation also draws on. Concretely, µ adds two heads to a causal LM
+backbone fθ: a generation head that produces the rubric rt, and a score head gϕ that rates how well
+the action satisfies each criterion and outputs the step score st. In effect, µ writes a local checklist for
+the current prefix–action pair and scores against it, exposing its latent dimensions as readable criteria.
+We now specify each head in turn. The generation head acts as the rubric generator: given (q, ht, at),
+it generates an ordered rubric rt = (ct,1, . . . , ct,K) ∼pθ(· | q, ht, at), a set of K criteria that each
+name one aspect of action quality. Because the rubric is generated after observing the prefix, it adapts
+3
+
+Preprint
+across stages: early searches are judged by entity targeting and evidence coverage, later searches
+by whether they resolve the remaining hop, and finish actions by answer support and format. The
+score head acts as the evaluator: it reads the full scoring sequence (q, ht, at, rt) through the shared
+backbone, forms ¯ht by attention-mask mean pooling over the non-padding hidden states, and maps it
+to K criterion-level scores whose mean is the step reward,
+dt = gϕ(¯ht) ∈[−1, 1]K,
+st = 1
+K
+K
+X
+j=1
+dt,j,
+(2)
+where dt,j ∈[−1, 1] rates how well action at satisfies criterion ct,j, the vector dt collects these K
+scores, and their mean st is the step-level reward that supervises the policy (Figure 2a). Sharing the
+backbone lets the two heads improve together: since st regresses on ¯ht = fθ(q, ht, at, rt), the scoring
+gradient updates both gϕ and the backbone θ that produces the rubric, so pressure to score accurately
+reshapes the representation generation depends on. This coupling is confined to optimization: because
+rt is a discrete sample, the gradient does not reach the rubric text, which is instead anchored by
+warmup imitation and a KL term (§3.2). Splitting µ into separate generator and scorer would sever
+this coupling and revert to the frozen-judge pipeline of existing rubric methods.
+3.2
+CO-EVOLUTIONARY TRAINING
+We warm up both models by supervised fine-tuning (SFT) on rollouts from a closed-source LLM
+teacher in the same retrieval environment: π imitates the actions of high-reward trajectories, while
+µ learns to generate the annotated criteria and regress their scores, projected so that the per-step
+means satisfy the trajectory decomposition P
+t st = R(τ) (Appendix A). The resulting checkpoints
+initialize the evolving π and µ; frozen copies serve as the references πref and µref used by the KL
+terms below, and the same warmup is applied to all baselines for fairness. The remainder of this
+section describes the on-policy co-evolution loop (Figure 2b), which updates π and µ on the same
+rollouts so that the evaluator tracks the policy’s shifting failure modes.
+Each iteration proceeds in three steps: the current π rolls out a batch B of trajectories, the current
+µ annotates every active step with a rubric and a score, and both models are updated on this shared
+batch. Training follows a sparse-to-dense schedule: the first few epochs optimize π against the
+outcome reward R(τ) alone, giving µ time to catch up to fresh rollouts before its scores drive the
+policy; the dense rubric scores take over thereafter.
+The policy is updated by credit assignment on the dense scores. Within a trajectory, we use the
+reward-to-go Gt = P
+k≥t sk, which propagates the consequences of an action forward to the steps it
+enables. A global mean baseline is ill-suited here, since step scores vary systematically by position—
+early searches, later searches, and the terminal action occupy different ranges—so a single average
+would confound a weak step with a merely late one. We therefore center each reward-to-go on a
+position-bucketed baseline ¯Gb, the mean reward-to-go over all steps in the batch that share bucket
+b, where a step’s bucket is its search rank or terminal for the trajectory’s last action (a successful
+Finish or a forced finish at budget exhaustion). The resulting advantage At = α (Gt −¯Gb(t)), with
+α scaling the dense reward, enters a KL-regularized policy-gradient objective,
+Lrl
+π = −1
+|B|
+X
+τ∈B
+X
+t∈Vτ
+At log pπ(at | ht) + λπ Lπ
+KL,
+(3)
+where Vτ is the set of valid policy steps in τ, and λπ weights a token-level KL term Lπ
+KL against the
+frozen reference πref that keeps the policy from drifting away from coherent language.
+The rubric model is updated on the same batch by a trajectory-decomposition loss regularized by a
+rubric-anchoring KL,
+Lrl
+µ = 1
+|B|
+X
+τ∈B
+P
+t st −R(τ)
+2
++ λµ E(ht,at)
+hP
+i KL
+ pθ ∥pθref
+
+i
+i
+.
+(4)
+The decomposition term forces the step scores to sum to the observed outcome, learning per-step
+credit without any gold step labels, while λµ weights a per-token KL (summed over the rubric
+tokens, indexed by i) that keeps generated rubrics close to the warmup language; without it, µ could
+lower the decomposition loss by degenerating the rubric into meaningless tokens that happen to
+4
+
+Preprint
+yield convenient scores, so µref anchors the wording while the score head absorbs the numerical
+fit. Because π and µ share rollouts, every policy improvement exposes new failure modes to the
+evaluator, whose updated scores in turn reshape the rewards that drive the next policy step, so the two
+co-evolve throughout training. Algorithm 1 in Appendix A.2 gives the full loop.
+4
+EXPERIMENTS
+We evaluate ARCO on three multi-hop QA benchmarks across two open-source backbone families.
+We organize the analysis around five research questions:
+• RQ1. Does ARCO outperform existing outcome-, rubric-, and process-reward baselines?
+• RQ2. Is each of ARCO’s design choices individually necessary?
+• RQ3. Do ARCO’s rubrics actually point at the action they scored?
+• RQ4. How sensitive is ARCO to the number of rubric criteria K?
+• RQ5. How do rubric-model architecture and scale affect policy learning?
+4.1
+EXPERIMENTAL SETUP
+Datasets.
+We evaluate on three multi-hop QA benchmarks of increasing reasoning complexity:
+HotpotQA Yang et al. (2018) (2-hop), 2WikiMultiHopQA Ho et al. (2020) (multi-hop compar-
+ison/bridge), and MuSiQue Trivedi et al. (2022) (compositional, 2–4 hops). For each dataset we use
+2,000 training and 500 evaluation examples and report Exact Match (EM) and token-level F1.
+Agent environment.
+Following prior work Bo et al. (2024); Tian et al. (2026); Yao et al. (2023);
+Jin et al. (2025), we adopt a unified multi-turn retrieval-augmented QA environment. At each step,
+the agent selects Search[query] or Finish[answer]. A Search returns the top-1 passage retrieved
+by a SimCSE retriever Gao et al. (2021) over the supporting and distractor paragraphs supplied with
+each example, so retrieval is confined to the dataset’s own context rather than an external corpus.
+The search budget is 3 for HotpotQA and 2WikiMultiHopQA and 6 for MuSiQue; the environment
+returns binary EM as R(τ) ∈{0, 1}. Full interaction protocol, including forced-finish handling and
+rubric scoring, is given in Algorithm 1 of Appendix A.2.
+Implementation details.
+We instantiate ARCO with two same-scale open-source backbones,
+Qwen3-4B-Instruct-2507 Yang et al. (2025) and Llama-3.2-3B-Instruct Grattafiori et al. (2024)
+(Qwen3-4B and Llama-3.2-3B for short); in each setting π and µ share the base model and are
+adapted with LoRA Hu et al. (2021), with the generation head producing K=3 criteria per step.
+For the supervised warmup we annotate trajectories with two separate teachers: a weaker policy
+teacher (gpt-4o-mini) rolls out the trajectories, and a stronger rubric teacher (gpt-5.4) writes the
+per-step rubrics and criterion scores. We deliberately pair the two: a near-perfect policy teacher would
+leave almost no faulty actions, and thus no negative examples for µ to learn to penalize, while the
+stronger rubric teacher keeps the supervision reliable. RL then follows the sparse-to-dense schedule of
+§3.2. For each (method, dataset, backbone) cell we report EM/F1 at the best post-transition dev-EM
+checkpoint; dense-stage wall-clock is in Appendix A.3 and full hyperparameters in Appendix A.
+Baselines.
+We compare ARCO against a comprehensive set of baselines organized by reward
+granularity. Together these baselines span the three design axes of §2—rubric adaptation, scoring
+granularity, and judge model—so each comparison isolates one axis that ARCO changes. We
+first include a Base Model that uses zero-shot prompting without fine-tuning as a reference point,
+and then compare against two groups of trained baselines. Group I (Outcome Reward Models,
+ORMs): Search-R1 Jin et al. (2025) and R1-Searcher Song et al. (2025) train with binary EM;
+three rubric-based ORMs score at the trajectory level with a frozen closed-source judge but differ
+in rubric source: RaR Gunjal et al. (2025) pre-generates a query-specific rubric and keeps it fixed;
+CARMO Gupta et al. (2025) generates context-aware criteria at scoring time conditioned on the
+query and candidate trajectory; RLER Shao et al. (2025) maintains an on-policy rubric buffer with
+frozen judge parameters. Group II (Process Reward Models, PRMs): AgentPRM Xi et al. (2025)
+estimates step values via temporal-difference plus generalized-advantage-estimation (TD+GAE) and
+is frozen during RL. ARCO (ours) generates per-step rubric criteria and predicts rubric-conditioned
+step scores with a same-scale open-source µ that co-evolves with π.
+5
+
+Preprint
+Table 1: Main results on three multi-hop QA benchmarks. All values are reported as percentages,
+with the “%” symbol omitted for brevity. Rubric-based methods are highlighted in light blue. The
+best result in each column is shown in bold, and the second-best is underlined.
+HotpotQA
+2WikiMultiHopQA
+MuSiQue
+Qwen3-4B
+Llama-3.2-3B
+Qwen3-4B
+Llama-3.2-3B
+Qwen3-4B
+Llama-3.2-3B
+Method
+EM
+F1
+EM
+F1
+EM
+F1
+EM
+F1
+EM
+F1
+EM
+F1
+Base Model
+34.40 45.93 18.40
+29.48
+47.80 53.95 26.00
+32.54
+19.40 28.05
+9.40
+15.12
+Group I: Outcome Reward Models (ORM)
+Search-R1 Jin et al. (2025)
+39.40 51.67 34.60
+45.54
+63.40 67.95 58.20
+62.17
+24.80 33.66 18.80
+26.99
+R1-Searcher Song et al. (2025) 41.00 53.42 35.00
+44.48
+62.00 67.19 57.80
+61.48
+26.00 36.02 17.40
+26.41
+RaR Gunjal et al. (2025)
+38.00 50.75 29.60
+40.83
+61.40 67.06 53.80
+57.88
+26.60 36.46 16.00
+25.26
+CARMO Gupta et al. (2025)
+34.80 48.52 30.20
+41.74
+59.40 65.77 51.60
+58.15
+22.20 32.26 13.40
+21.49
+RLER Shao et al. (2025)
+32.20 44.40 28.80
+41.31
+61.00 66.06 50.00
+55.00
+24.40 33.35 14.60
+23.02
+Group II: Process Reward Models (PRM)
+AgentPRM Xi et al. (2025)
+38.60 51.49 29.40
+37.29
+62.00 65.32 49.60
+54.63
+25.80 34.81 16.60
+25.83
+ARCO (ours)
+42.80 55.07 36.40
+45.58
+65.20 69.38 59.60
+63.67
+27.40 35.55 21.60
+29.70
+Table 2: Ablation study. w/o Rubric = remove rubric text generation and predict scores directly from
+trajectory context; w/o Adaptive = replace per-step generated rubric with three fixed dataset-level
+criteria reused across all steps; w/o Prefix = let µ generate the rubric per step but condition only on
+the question and current action, with the trajectory prefix ht removed from µ’s prompt.
+HotpotQA
+2WikiMultiHopQA
+MuSiQue
+Qwen3-4B
+Llama-3.2-3B
+Qwen3-4B
+Llama-3.2-3B
+Qwen3-4B
+Llama-3.2-3B
+Variant
+EM
+F1
+EM
+F1
+EM
+F1
+EM
+F1
+EM
+F1
+EM
+F1
+SFT Only (π0) 35.40 47.04 28.00
+38.03
+60.80 66.07 51.00
+54.49
+23.20 31.79 12.60
+20.72
+w/o Rubric
+39.80 52.67 35.20
+45.16
+62.40 67.55 59.00
+62.51
+26.00 34.58 20.20
+28.16
+w/o Adaptive
+38.00 50.41 35.00
+44.56
+63.80 68.11 59.20
+62.67
+26.80 35.61 19.80
+29.11
+w/o Prefix
+41.60 54.28 35.40
+45.43
+64.60 68.64 59.40
+63.37
+25.60 34.31 20.60
+29.81
+Ours (Full)
+42.80 55.07 36.40
+45.58
+65.20 69.38 59.60
+63.67
+27.40 35.55 21.60
+29.70
+4.2
+OVERALL PERFORMANCE (RQ1)
+Table 1 compares ARCO with outcome-level RL baselines, rubric-based ORMs, and a process reward
+model under the same protocol. ARCO achieves the best EM in all six (dataset, backbone) cells
+and the best F1 in five of six. The advantage is thus broad across backbones and metrics rather than
+concentrated in one setting. Among the outcome-level groups, the binary-reward ORMs Search-R1
+and R1-Searcher are strong and often outperform the frozen or trajectory-level rubric ORMs. ARCO
+improves over both, with a larger EM margin over the rubric ORMs (RaR, CARMO, RLER) than
+over the binary-reward ones: adding a static or frozen-judge rubric on top of outcome-level training
+is not enough, since these judges still collapse the whole rollout into a single score. This supports
+ARCO’s central design choice—the rubric and scorer must co-evolve with the policy at the step level,
+not serve as a fixed outcome-level annotation layer. ARCO also outperforms the step-level PRM
+AgentPRM by 1.6–10.0 EM across all six cells while preserving natural-language interpretability,
+showing that process-level credit assignment need not rely on opaque scalars. The gain holds on
+MuSiQue, the most compositional benchmark (2–4 hops), where ARCO leads EM on both backbones
+(+0.80 Qwen, +2.80 Llama over the strongest baseline).
+4.3
+ABLATION STUDY (RQ2)
+We ablate three core components of ARCO, with results in Table 2. w/o Rubric removes generated
+rubric text and predicts step scores directly from a mean-pooled trajectory-action representation;
+w/o Adaptive uses a fixed set of dataset-level criteria for every step instead of generating criteria
+per action; and w/o Prefix still generates per-step rubrics but conditions µ only on the question
+and current action, excluding the trajectory prefix. All three contribute. w/o Rubric drops EM by
+6
+
+Preprint
+Who is the city where Jesse Hawkes takes 
+place named after?
+Search[Jesse Hawkes 
+city name origin]
+Search[San Francisco 
+named after]
+History
+Action
+ARCO
++0.77
+w/o Rubric
++0.09
+Follow-up … named-
+after relation…
+Search gathers 
+evidence …
+Action avoids 
+redundant budget …
+no rubric
+w/o Rubric dose not 
+generate rubric text
+Case 1: w/o Rubric
+Case 2: w/o Adaptive
+When did the U.S. assembly with the 
+power to create an army first meet?
+Search[First meeting of U.S. 
+assembly with army power]
+Search[First meeting of U.S. 
+Congress with army power]
+History
+Action
+ARCO
++0.61
+w/o Adaptive +0.00
+Refine … correct 
+assembly name
+… can link the 
+power …
+Avoid repeating …
+Case 3: w/o Prefix
+none – this is step 0
+Search[David 
+Copperfield author]
+History
+Action
+ARCO
++0.78
+w/o Prefix
+-0.04
+When did the author David Copperfield 
+start writing books?
+Identify the author ...
+Use a direct entity-
+grounding query
+Set up the … the 
+author’s writing start 
+date.
+The action is relevant 
+to the question …
+The action advances 
+one sub-question …
+The action avoids 
+redundancy …
+Initial entity 
+identification …
+Query specific to the 
+author
+Usefulness of first 
+search …
+Figure 3: Three single-step score comparisons on MuSiQue dev. In each panel, ARCO and one
+ablation see the same (ht, at); only the evaluator differs. ARCO scores all three steps well, while
+each variant fails for a different reason and produces a mismatched score.
+Table 3: RQ3 step-level rubric quality. Bind: rubric-only four-way matching accuracy (%, chance
+25.0). Spec: step-specificity (1–5). ± are 95% CI half-widths.
+Bind (%, ↑)
+Spec (1–5, ↑)
+Dataset
+Backbone
+ALL
+Search
+Finish
+ALL
+Search
+Finish
+HotpotQA
+Qwen3-4B
+54.80 ±4.34
+50.33 ±5.62
+61.50 ±6.68
+4.10 ±0.04
+4.05 ±0.02
+4.17 ±0.09
+Llama-3.2-3B
+50.60 ±4.36
+43.67 ±5.58
+61.00 ±6.70
+4.11 ±0.04
+4.02 ±0.02
+4.25 ±0.08
+2Wiki
+Qwen3-4B
+48.83 ±3.99
+46.31 ±4.60
+56.21 ±7.76
+4.04 ±0.03
+4.05 ±0.02
+4.01 ±0.09
+Llama-3.2-3B
+42.46 ±6.05
+36.59 ±7.30
+53.41 ±10.21
+4.13 ±0.05
+4.11 ±0.06
+4.17 ±0.10
+MuSiQue
+Qwen3-4B
+44.76 ±6.14
+43.92 ±7.90
+46.00 ±9.59
+4.05 ±0.04
+4.01 ±0.06
+4.12 ±0.06
+Llama-3.2-3B
+43.31 ±6.05
+47.95 ±8.00
+37.04 ±8.96
+3.99 ±0.05
+3.97 ±0.05
+4.02 ±0.10
+3.0%–3.5% on HotpotQA, confirming that rubric text provides useful semantic structure rather than
+a decorative explanation. w/o Adaptive matches full ARCO on 2WikiMultiHopQA but lags by
+4.80% EM on HotpotQA/Qwen (38.00 vs. 42.80), showing that fixed criteria cannot always track
+the action-specific failure modes seen during training. w/o Prefix is the strongest ablation, slightly
+improving a few F1 cells (e.g., MuSiQue/Llama F1 29.81 vs. 29.70) but losing EM in every cell,
+suggesting prefix-conditioned rubrics mainly improve correctness. Figure 3 shows three qualitative
+examples from MuSiQue dev: since each ablation trains a separate policy, we select matched steps
+where the policy state, step index, and action coincide, so both evaluators see the same (ht, at) and
+the score difference is attributable to the evaluator design rather than different rollout trajectories.
+4.4
+RUBRIC QUALITY: DO RUBRICS IDENTIFY THE ACTION THEY SCORED? (RQ3)
+A rubric that is genuinely about a specific action ought to make that action recoverable. Since no
+existing metric measures whether a generated rubric is bound to the step it scored, we propose a
+four-way step-binding diagnostic built from ARCO’s peak-dev-EM rollouts: the gold option is the
+action the rubric was generated for, and the three distractors are other unique actions from the same
+trajectory, so the judge must rely on the rubric text to identify it. We report two metrics, both judged
+by gpt-4o-mini: Step-Binding Accuracy (Bind, %), the accuracy of selecting the gold action from
+the rubric and four candidates alone (chance 25%), and Step-Specificity (Spec, 1–5), rating how
+specifically the rubric evaluates the gold action given the question and prefix; both are reported overall
+and split by Search and Finish steps. Table 3 shows ARCO’s rubrics are clearly action-bound: Bind
+ranges from 42.46% to 54.80%, roughly 1.7–2.2× chance, while Spec stays near 4.0. HotpotQA
+is strongest, with Qwen reaching 54.80% Bind and both backbones around or above 50%; 2Wiki
+and MuSiQue are harder, since adjacent hops can produce semantically similar Search actions for
+which a specific rubric stays plausible for a nearby distractor. Counterintuitively, Finish Bind can
+fall below Search Bind in some settings, though final-answer decisions should in principle be easier
+to identify. Appendix C.1 provides a qualitative analysis with successful and failed Search/Finish
+7
+
+Preprint
+1
+3
+5
+7
+9
+Rubric width K
+40
+45
+50
+55
+60
+Dev score (%)
+A. EM/F1
+EM
+F1
+best EM
+best F1
+41.00
+42.80
+41.40
+40.60
+42.40
+53.52
+55.07
+54.30
+53.63
+55.15
+1
+3
+5
+7
+9
+Rubric width K
+0
+20
+40
+60
+80
+Total duplicate criteria (%)
+C. Redundancy
+Total duplicate
+Score range
+0
+35
+53
+58
+66
+40
+60
+80
+100
+120
+Distinct-theme ratio (%)
+100
+65
+47
+42
+34
+0
+20
+40
+80
+Score range (×100)
+11
+16
+17
+16
+1
+3
+5
+7
+9
+Rubric width K
+1
+2
+3
+4
+Distinct semantic themes / step
+B. Coverage
+Themes
+Theme ratio
+1.00
+1.94
+2.33
+2.93 3.03
+Figure 4: RQ4 K-sensitivity diagnostics on HotpotQA / Qwen for the sweep on fixed policy-warmup
+trajectories (K ∈{1, 3, 5, 7, 9}). (A) Dev EM/F1 at each best-dev-EM checkpoint. (B) Distinct
+semantic themes per step (blue, left) and distinct-theme ratio #themes/K (red, right). (C) Step-level
+total semantic duplicate rate (orange, left) and score range (purple, right; max–min scores within
+same-step duplicate semantic clusters, scaled by 100), both averaged over dev steps.
+examples, suggesting directions for more action-discriminative rubrics; Appendix B further analyzes
+how diagnostic the step scores are of final success.
+4.5
+RUBRIC WIDTH: HOW MANY CRITERIA PER STEP? (RQ4)
+The rubric turns ARCO’s process reward into a readable step-level signal, and the most direct knob
+over its shape is the width K—how many criteria µ verbalizes per action. Our main experiments use
+K=3; here we ask how this width affects downstream learning. To isolate K, we reuse the HotpotQA
+policy-warmup trajectories and re-run only the rubric annotation under K ∈{1, 3, 5, 7, 9}, repeating
+the same µ SFT and RL recipe and selecting the best-dev-EM checkpoint. We diagnose rubric content
+by embedding each criterion and running K-Means within every dev step, computing distinct themes,
+duplicate rate, and within-cluster score range over the resulting clusters. Increasing K does not
+monotonically improve ARCO (Figure 4A): EM peaks at 42.80 for K=3, drops at K=5/7, and
+only partially recovers at K=9. Distinct themes saturate quickly: the theme ratio roughly halves
+between K=3 and K=9, so nine criteria still cover about three themes on average (Figure 4B),
+and duplicates dominate at large K (Figure 4C). These fall into three patterns—exact duplicates
+(byte-identical criteria), semantic duplicates (different wordings scoring the same theme), and diverse
+rubrics (criteria spanning distinct themes); Appendix C.2 shows a concrete step of each (Figure 7).
+Byte-identical duplicates are rare; the redundancy at large K is overwhelmingly semantic, while the
+diverse pattern we would ideally want becomes the minority as K grows. The within-cluster score
+range is nonzero but modest on [−1, 1], so this semantic redundancy is not contradictory noise but
+adaptive reweighting, with µ emphasizing important themes through paraphrase rather than diversity.
+4.6
+BACKBONE ASYMMETRY: RUBRIC ARCHITECTURE AND SCALE (RQ5)
+Table 4: RQ5 results on HotpotQA. Top: µ-
+size sweep with π fixed to Qwen3-4B. Bot-
+tom: cross-family pairs at comparable scale
+(Qwen3-4B vs. Llama-3.2-3B).
+Policy
+Rubric
+EM
+F1
+Qwen3-4B
+Qwen3-0.6B
+42.80
+54.69
+Qwen3-4B
+Qwen3-1.7B
+42.40
+54.54
+Qwen3-4B
+Qwen3-4B
+42.80
+55.07
+Qwen3-4B
+Qwen3-8B
+42.00
+54.32
+Qwen3-4B
+Qwen3-4B
+42.80
+55.07
+Qwen3-4B
+Llama-3.2-3B
+41.40
+54.44
+Llama-3.2-3B
+Qwen3-4B
+37.20
+47.60
+Llama-3.2-3B
+Llama-3.2-3B
+36.40
+45.58
+Throughout the main table π and µ share the same
+base model, entangling the rubric’s contribution with
+the policy backbone. RQ5 disentangles them and asks
+whether final policy quality is controlled by the rubric
+model’s size or family: we fix the policy to Qwen3-
+4B and vary only the Qwen3-family µ size, then keep
+the scale comparable and swap the backbone family
+in (π, µ) pairings on HotpotQA.
+The size sweep is counterintuitive. Policy quality is
+nearly flat rather than monotonic: the 0.6B and 4B
+rubrics tie at 42.80 EM, and the 8B rubric does not
+improve further. Rubric modeling is not capacity-
+limited once µ can generate action-specific criteria;
+a smaller µ may even be easier to keep synchronized
+with a changing policy, providing rewards closer to
+the current rollout distribution. The cross-family comparison probes whether evaluator-family quality
+8
+
+Preprint
+matters beyond backbone sharing at comparable scale. For the Qwen policy, swapping the Qwen
+rubric for Llama lowers EM from 42.80 to 41.40; for the Llama policy, swapping Llama for Qwen
+as µ improves EM from 36.40 to 37.20 and F1 from 45.58 to 47.60. ARCO thus does not require
+π and µ to share a backbone, but a stronger evaluator family transfers useful scoring signals across
+policy backbones. Overall, RQ5 suggests that ARCO benefits more from evaluator quality and
+co-evolutionary responsiveness than from scaling up µ.
+5
+RELATED WORK
+Reward modeling for multi-step LLM agents.
+RL for multi-step LLM agents typically uses scalar
+rewards from one of two families. Outcome reward models (ORMs) inherit trajectory-level feedback
+from reinforcement learning from human feedback (RLHF) and direct preference optimization
+(DPO) Ouyang et al. (2022); Rafailov et al. (2023) and, in agent settings, train end-to-end with
+binary task success as the only signal Jin et al. (2025); Song et al. (2025); Chen et al. (2026); Zhao
+et al. (2025); Zeng et al. (2025). Such signals are too coarse for credit assignment across steps and
+are prone to reward hacking Gao et al. (2023). Process reward models (PRMs) score every step:
+starting from math step verifiers Lightman et al. (2024), recent agent variants estimate step values
+via TD/GAE Xi et al. (2025); Choudhury (2025) or via tree-search, step-wise PPO, and implicit step
+supervision Xiong et al. (2024); Wang et al. (2025a;b); Liu et al. (2025b). These methods address
+granularity but produce opaque scalars that do not explain why a step is good or bad.
+Rubric-based rewards and joint policy–reward learning.
+To improve interpretability, rubric-
+based rewards ground evaluation in natural-language criteria. RaR Gunjal et al. (2025) freezes a
+query-specific rubric before RL; CARMO Gupta et al. (2025) generates rubrics at scoring time but
+freezes the generator; OpenRubrics Liu et al. (2025a), Rubric Anchors Huang et al. (2025b), Chasing-
+the-Tail Zhang et al. (2025), and Online Rubrics Elicitation Rezaei et al. (2025) focus on synthesizing
+or eliciting rubrics; RLER Shao et al. (2025) evolves a rubric buffer during training; RubricARM Xu
+et al. (2026) adds alternating training. All score at the trajectory level with a frozen closed-source
+judge. A separate thread jointly trains policy and reward model Hong et al. (2025); Shi et al. (2025);
+Huang et al. (2025a); Wang et al. (2026a;b), but uses opaque scalars or no step-level supervision.
+ARCO unifies these axes: it generates step-level natural-language rubrics with a same-scale open-
+source model, predicts step-level scores, and—through trajectory decomposition—co-evolves rubric
+content and scoring with the policy at the parameter level, with no external judge.
+6
+LIMITATIONS
+ARCO trains the rubric model with lightweight objectives, and its process signal is fairly single-
+form: a per-step scalar tied to the outcome only through a simple sum constraint. Richer or more
+structured supervision could yield sharper per-step credit. The pace of π–µ co-evolution is likewise
+fixed by preset learning rates and regularization weights, leaving adaptive update ratios and drift-
+aware scheduling to future work. Finally, training both π and µ and invoking µ at every active step
+makes ARCO more expensive than single-model RL, an overhead that grows with horizon length;
+distillation, rubric caching, or asynchronous µ updates could reduce it. These limitations point in the
+same direction: tighter, more adaptive coupling between the policy and an interpretable evaluator.
+7
+CONCLUSION
+We presented ARCO, an adaptive rubric co-evolution framework that gives multi-step language
+agents interpretable step-level process rewards. A single rubric model couples a generation head
+and a score head on a shared backbone to write per-step criteria and score actions under them,
+while trajectory decomposition jointly optimizes the evaluator and policy from terminal outcomes.
+Because rubric generation, scoring, and policy improvement update the same backbone on the same
+on-policy rollouts, ARCO turns sparse outcome rewards into a dense, readable, step-aware signal
+with no external judge. Across multi-hop QA benchmarks and backbones, ARCO improves over
+outcome- and process-reward baselines, and its rubrics are step-specific, robust to design choices, and
+useful for diagnosing agent behavior. We hope ARCO offers a foundation for adaptive, interpretable,
+process-aware reward modeling for language agents.
+9
+
+Preprint
+ETHICS STATEMENT
+This work uses publicly released benchmarks (HotpotQA, 2WikiMultiHopQA, MuSiQue) and
+publicly available open-source models (Qwen3-4B-Instruct-2507 and Llama-3.2-3B-Instruct), all
+employed in accordance with their respective licenses. The studies do not involve human subjects,
+personally identifiable information, or sensitive content. We use GPT API only as an automated
+annotator for warmup trajectories and step-level rubrics; all generated text is consumed inside our
+training pipeline and is not redistributed. ARCO targets the general problem of interpretable process-
+reward learning for multi-step language agents and does not enable a clear dual-use beyond what is
+already possible with existing rubric-based or process-reward methods.
+REPRODUCIBILITY STATEMENT
+We have made an effort to make ARCO reproducible. The full method is specified in Section 3, with
+the formal training loop in Algorithm 1 (Appendix A.2). The agent environment, datasets, evaluation
+protocol, and best-checkpoint selection rule are described in Section 4; warmup trajectory collection,
+rubric-annotation projection, and the dual SFT objective are detailed in Appendix A; dense-stage
+wall-clock costs for every (method, dataset, backbone) cell are reported in Appendix A.3; and the
+policy, step-level rubric, and trajectory-level rubric prompts, together with the RQ3 judge prompts, are
+listed verbatim in Appendix D. Source code, training scripts, configuration files, and the warmup data
+used in the main-table HotpotQA / Qwen run are released at https://github.com/zihangtian/ARCO.
+REFERENCES
+Xiaohe Bo, Zeyu Zhang, Quanyu Dai, Xueyang Feng, Lei Wang, Rui Li, Xu Chen, and Ji-Rong
+Wen. Reflective multi-agent collaboration based on large language models. In Advances in Neural
+Information Processing Systems 37 (NeurIPS), 2024.
+Mingyang Chen, Linzhuang Sun, Tianpeng Li, Haoze Sun, Chenzheng Zhu, Haofen Wang, Jeff
+Pan, Wen Zhang, Huajun Chen, Fan Yang, et al. Learning to reason with search for llms via
+reinforcement learning. Advances in Neural Information Processing Systems, 38:85287–85307,
+2026.
+Sanjiban Choudhury. Process reward models for LLM agents: Practical framework and directions.
+arXiv preprint arXiv:2502.10325, 2025.
+Leo Gao, John Schulman, and Jacob Hilton. Scaling laws for reward model overoptimization. In
+International Conference on Machine Learning, pp. 10835–10866. PMLR, 2023.
+Tianyu Gao, Xingcheng Yao, and Danqi Chen. SimCSE: Simple contrastive learning of sentence
+embeddings. In Proceedings of the 2021 Conference on Empirical Methods in Natural Language
+Processing, pp. 6894–6910, 2021.
+Aaron Grattafiori, Abhimanyu Dubey, Abhinav Jauhri, Abhinav Pandey, Abhishek Kadian, Ahmad
+Al-Dahle, Aieleen Letman, Akhil Mathur, Alan Schelten, Amy Yang, et al. The Llama 3 herd of
+models. arXiv preprint arXiv:2407.21783, 2024.
+Anisha Gunjal, Anthony Wang, Elaine Lau, Vaskar Nath, Yunzhong He, Bing Liu, and Sean
+Hendryx. Rubrics as rewards: Reinforcement learning beyond verifiable domains. arXiv preprint
+arXiv:2507.17746, 2025.
+Taneesh Gupta, Shivam Shandilya, Xuchao Zhang, Rahul Madhavan, Supriyo Ghosh, Chetan Bansal,
+Huaxiu Yao, and Saravan Rajmohan. Carmo: Dynamic criteria generation for context aware
+reward modelling. In Findings of the Association for Computational Linguistics: ACL 2025, pp.
+2202–2261, 2025.
+Xanh Ho, Anh-Khoa Duong Nguyen, Saku Sugawara, and Akiko Aizawa. Constructing a multi-
+hop QA dataset for comprehensive evaluation of reasoning steps. In Proceedings of the 28th
+International Conference on Computational Linguistics, pp. 6609–6625, 2020.
+10
+
+Preprint
+Haitao Hong, Yuchen Yan, Xingyu Wu, Guiyang Hou, Wenqi Zhang, Weiming Lu, Yongliang Shen,
+and Jun Xiao. Cooper: Co-optimizing policy and reward models in reinforcement learning for
+large language models. arXiv preprint arXiv:2508.05613, 2025.
+J. Edward Hu, Yelong Shen, Phillip Wallis, Zeyuan Allen-Zhu, Yuanzhi Li, Shean Wang, and Weizhu
+Chen. Lora: Low-rank adaptation of large language models. ArXiv, abs/2106.09685, 2021. URL
+https://api.semanticscholar.org/CorpusID:235458009.
+Changxin Huang, Yanbin Chang, Junfan Lin, Junyang Liang, Runhao Zeng, and Jianqiang Li.
+Efficient language-instructed skill acquisition via reward-policy co-evolution. In Proceedings of
+the AAAI Conference on Artificial Intelligence, volume 39, pp. 14576–14584, 2025a.
+Zenan Huang, Yihong Zhuang, Guoshan Lu, Zeyu Qin, Haokai Xu, Tianyu Zhao, Ru Peng, Jiaqi Hu,
+Zhanming Shen, Xiaomeng Hu, Xijun Gu, Peiyi Tu, Jiaxin Liu, Wenyu Chen, Yuzhuo Fu, Zhiting
+Fan, Yanmei Gu, Yuanyuan Wang, Zhengkai Yang, Jianguo Li, and Junbo Zhao. Reinforcement
+learning with rubric anchors, 2025b. URL https://arxiv.org/abs/2508.12790.
+Bowen Jin, Hansi Zeng, Zhenrui Yue, Jinsung Yoon, Sercan Arik, Dong Wang, Hamed Zamani, and
+Jiawei Han. Search-R1: Training LLMs to reason and leverage search engines with reinforcement
+learning. arXiv preprint arXiv:2503.09516, 2025.
+Vivek Kalyan and Martin Andrews. Reinforcement learning for long-horizon multi-turn search agents.
+arXiv preprint arXiv:2510.24126, 2025.
+Hunter Lightman, Vineet Kosaraju, Yuri Burda, Harrison Edwards, Bowen Baker, Teddy Lee, Jan
+Leike, John Schulman, Ilya Sutskever, and Karl Cobbe. Let’s verify step by step. In The Twelfth
+International Conference on Learning Representations, 2024.
+Tianci Liu, Ran Xu, Tony Yu, Ilgee Hong, Carl Yang, Tuo Zhao, and Haoyu Wang. Openrubrics:
+Towards scalable synthetic rubric generation for reward modeling and llm alignment. arXiv preprint
+arXiv:2510.07743, 2025a.
+Xiaoqian Liu, Ke Wang, Yuchuan Wu, Fei Huang, Yongbin Li, Junge Zhang, and Jianbin Jiao.
+Agentic reinforcement learning with implicit step rewards. arXiv preprint arXiv:2509.19199,
+2025b.
+Long Ouyang, Jeffrey Wu, Xu Jiang, Diogo Almeida, Carroll Wainwright, Pamela Mishkin, Chong
+Zhang, Sandhini Agarwal, Katarina Slama, Alex Ray, et al. Training language models to follow
+instructions with human feedback. Advances in neural information processing systems, 35:27730–
+27744, 2022.
+Rafael Rafailov, Archit Sharma, Eric Mitchell, Christopher D Manning, Stefano Ermon, and Chelsea
+Finn. Direct preference optimization: Your language model is secretly a reward model. Advances
+in neural information processing systems, 36:53728–53741, 2023.
+MohammadHossein Rezaei, Robert Vacareanu, Zihao Wang, Clinton Wang, Bing Liu, Yunzhong He,
+and Afra Feyza Akyürek. Online rubrics elicitation from pairwise comparisons. arXiv preprint
+arXiv:2510.07284, 2025.
+Rulin Shao, Akari Asai, Shannon Zejiang Shen, Hamish Ivison, Varsha Kishore, Jingming Zhuo,
+Xinran Zhao, Molly Park, Samuel G Finlayson, David Sontag, et al. Dr tulu: Reinforcement
+learning with evolving rubrics for deep research. arXiv preprint arXiv:2511.19399, 2025.
+Tianyuan Shi, Canbin Huang, Fanqi Wan, Longguang Zhong, Ziyi Yang, Weizhou Shen, Xiaojun
+Quan, and Ming Yan. Mutual-taught for co-adapting policy and reward models. In Proceedings
+of the 63rd Annual Meeting of the Association for Computational Linguistics (Volume 1: Long
+Papers), pp. 16285–16298, 2025.
+Huatong Song, Jinhao Jiang, Yingqian Min, Jie Chen, et al. R1-Searcher: Incentivizing the search
+capability in LLMs via reinforcement learning. arXiv preprint arXiv:2503.05592, 2025.
+Zihang Tian, Rui Li, Jingsen Zhang, Xiaohe Bo, Wei Huo, and Xu Chen. Haps: Hierarchical llm
+routing with joint architecture and parameter search. arXiv preprint arXiv:2601.05903, 2026.
+11
+
+Preprint
+Harsh Trivedi, Niranjan Balasubramanian, Tushar Khot, and Ashish Sabharwal. MuSiQue: Multihop
+questions via single-hop question composition. Transactions of the Association for Computational
+Linguistics, 10:539–554, 2022.
+Xinyu Wang, Hanwei Wu, Jingwei Song, Shuyuan Zhang, Jiayi Zhang, Fanqi Kong, Tung
+Sum Thomas Kwok, Xiao-Wen Chang, Yuyu Luo, Chenglin Wu, et al. Co-evolution of pol-
+icy and internal reward for language agents. arXiv preprint arXiv:2604.03098, 2026a.
+Yinjie Wang, Tianbao Xie, Ke Shen, Mengdi Wang, and Ling Yang. Rlanything: Forge environment,
+policy, and reward model in completely dynamic rl system. arXiv preprint arXiv:2602.02488,
+2026b.
+Ziliang Wang, Xuhui Zheng, Kang An, Cijun Ouyang, Jialu Cai, Yuhang Wang, and Yichao Wu.
+Stepsearch: Igniting llms search ability via step-wise proximal policy optimization. arXiv preprint
+arXiv:2505.15107, 2025a.
+Zilong Wang, Jingfeng Yang, Sreyashi Nag, Samarth Varshney, Xianfeng Tang, Haoming Jiang,
+Jingbo Shang, and Sheikh Muhammad Sarwar. Rro: Llm agent optimization through rising reward
+trajectories. arXiv preprint arXiv:2505.20737, 2025b.
+Zhiheng Xi, Chenyang Liao, Guanyu Li, Yajie Yang, Wenxiang Chen, Zhihao Zhang, Binghai Wang,
+Senjie Jin, Yuhao Zhou, Jian Guan, et al. Agentprm: Process reward models for llm agents via
+step-wise promise and progress. arXiv preprint arXiv:2511.08325, 2025.
+Weimin Xiong, Yifan Song, Xiutian Zhao, Wenhao Wu, Xun Wang, Ke Wang, Cheng Li, Wei Peng,
+and Sujian Li. Watch every step! LLM agent learning via iterative step-level process refinement.
+In Proceedings of the 2024 Conference on Empirical Methods in Natural Language Processing,
+2024.
+Ran Xu, Tianci Liu, Zihan Dong, Tony Yu, Ilgee Hong, Carl Yang, Linjun Zhang, Tao Zhao,
+and Haoyu Wang. Alternating reinforcement learning for rubric-based reward modeling in non-
+verifiable LLM post-training. arXiv preprint arXiv:2602.01511, 2026.
+An Yang, Baosong Yang, Beichen Zhang, Binyuan Hui, Bo Zheng, Bowen Yu, Chengyuan Li, et al.
+Qwen3 technical report. arXiv preprint arXiv:2505.09388, 2025.
+Zhilin Yang, Peng Qi, Saizheng Zhang, Yoshua Bengio, William Cohen, Ruslan Salakhutdinov,
+and Christopher D Manning. Hotpotqa: A dataset for diverse, explainable multi-hop question
+answering. In Proceedings of the 2018 conference on empirical methods in natural language
+processing, pp. 2369–2380, 2018.
+Shunyu Yao, Jeffrey Zhao, Dian Yu, Nan Du, Izhak Shafran, Karthik Narasimhan, and Yuan Cao.
+ReAct: Synergizing reasoning and acting in language models. In International Conference on
+Learning Representations, 2023.
+Siliang Zeng, Quan Wei, William Brown, Oana Frunza, Yuriy Nevmyvaka, Yang Katie Zhao, and
+Mingyi Hong. Reinforcing multi-turn reasoning in llm agents via turn-level credit assignment. In
+ICML 2025 Workshop on Computer Use Agents, 2025.
+Junkai Zhang, Zihao Wang, Lin Gui, Swarnashree Mysore Sathyendra, Jaehwan Jeong, Victor Veitch,
+Wei Wang, Yunzhong He, Bing Liu, and Lifeng Jin. Chasing the tail: Effective rubric-based reward
+modeling for large language model post-training. arXiv preprint arXiv:2509.21500, 2025.
+Qingfei Zhao, Ruobing Wang, Dingling Xu, Daren Zha, and Limin Liu. R-search: Empowering llm
+reasoning with search via multi-reward reinforcement learning. arXiv preprint arXiv:2506.04185,
+2025.
+12
+
+Preprint
+A
+TRAINING DETAILS
+This appendix details ARCO’s two training stages: the supervised warmup that initializes π and µ,
+and the full on-policy co-evolution loop.
+A.1
+WARMUP STAGE
+ARCO uses a supervised warmup before on-policy co-evolution so that both the policy and the rubric
+model start from a working initialization. We collect warmup records with two separate teachers:
+a weaker policy teacher (gpt-4o-mini) rolls out trajectories on the training questions in the same
+retrieval environment used for RL, and a stronger rubric teacher (gpt-5.4) annotates each complete
+trajectory with per-step criteria and scores. We deliberately pair a weaker policy teacher with a
+stronger rubric teacher: a near-perfect policy teacher would produce almost no faulty actions, leaving
+the rubric model with no negative examples to learn to penalize, while the stronger rubric teacher
+keeps the annotations reliable. For each question we sample multiple trajectories and log every action,
+observation, parse status, search budget, and terminal reward. HotpotQA and 2Wiki use a search
+horizon of three steps, MuSiQue uses six; the terminal reward is the task EM reward used by the
+main experiments.
+Policy warmup.
+The policy SFT dataset is built only from the correct trajectories (those that end
+with EM=1), converted into one supervised example per step. The input contains the question, the
+trajectory prefix before the current action, and the remaining search budget; when the budget is
+exhausted and the dataset supports forced finishing, the prompt switches to a finish-only template.
+The target is the recorded action string, e.g., Search[query] or Finish[answer], which initializes
+π to imitate successful tool-use traces rather than all sampled behavior.
+Rubric warmup.
+The rubric annotator sees the full sampled trajectory and returns, for each step,
+K natural-language criteria and K criterion scores. Scores are parsed, clipped to [−1, 1], padded or
+truncated to width K, and projected so that the summed step-score means satisfy the trajectory-level
+decomposition constraint,
+X
+t
+1
+K
+K
+X
+j=1
+ˆst,j = R(τ),
+(5)
+where ˆst,j is the projected score of criterion j at step t and the vector ˆst = (ˆst,1, . . . , ˆst,K) collects
+them for Eq. 6. The projection preserves relative score preferences while making the warmup data
+compatible with the later decomposition loss. The trajectory-level prompt is shown in Appendix D.
+Before µ SFT, records are filtered by the same constraint with a small tolerance, and steps with empty
+criteria are dropped.
+The rubric model µ is then trained with a dual objective: the generation head learns to generate the
+criterion JSON for each state-action pair, while the score head regresses the annotated criterion scores
+from the mean-pooled hidden representation of the full scoring sequence. The SFT loss is
+Lsft
+µ = −
+X
+t
+log pθ(˜rt | q, ht, at)
+|
+{z
+}
+rubric text loss
++λsft
+X
+t
+∥dt −ˆst∥2
+2
+|
+{z
+}
+criterion-score loss
+,
+(6)
+where ˜rt is the annotated criterion list, ˆst ∈[−1, 1]K the projected score vector, dt the score-head
+prediction, and λsft balances the two terms (distinct from the RL-stage KL weights λπ, λµ of §3.2).
+The default K=3; ablations reuse the same pipeline but either remove the rubric text target or replace
+it with a fixed rubric.
+After warmup, the selected policy checkpoint initializes the evolving π and the frozen reference
+πref, and the selected rubric checkpoint initializes the evolving µ and the frozen reference µref; both
+references anchor the KL terms during RL.
+A.2
+FULL TRAINING ALGORITHM
+Algorithm 1 details the full ARCO training loop, covering rollout, rubric generation and scoring, and
+the co-evolution updates of π and µ.
+13
+
+Preprint
+Algorithm 1 ARCO: Adaptive Rubric Co-Evolution
+Require: Policy π (SFT-initialized), rubric model µ (SFT-initialized), training examples E, retriever
+R, max steps T, dense transition epoch η
+1: for epoch = 1, . . . , E do
+2:
+use_dense ←(epoch ≥η)
+▷Sparse-to-dense schedule
+3:
+for batch B ⊂E do
+// Phase 1: Rollout
+4:
+for each example q ∈B do
+5:
+h0 ←q
+6:
+for t = 1, . . . , T do
+7:
+at ∼π(· | ht)
+▷Sample action: Search[query] or Finish[ans]
+8:
+if at = Search[query] then
+9:
+ot ←R(query, q.paragraphs)
+▷Dense retrieval over example paragraphs
+10:
+end if
+11:
+ht+1 ←(ht, at, ot)
+// Phase 2: Rubric generation & scoring
+12:
+rt ∼pθ(· | q, ht, at)
+▷µ generates K=3 criteria
+13:
+¯ht ←MeanPool(hidden(q, ht, at, rt))
+14:
+dt ←gϕ(¯ht);
+st ←mean(dt)
+▷Criterion scores and step score; Eq. 2
+15:
+if at = Finish[. . . ] then break
+16:
+end if
+17:
+end for
+18:
+R(τ) ←EM(submitted_answer, gold_answer)
+19:
+end for
+// Phase 3: Policy update
+20:
+for each trajectory τ ∈B do
+21:
+if use_dense then
+22:
+Gt ←P
+k≥t sk;
+bt ←Bucket(at, t, τ)
+▷Reward-to-go and
+search-rank/terminal bucket
+23:
+At ←α(Gt −¯Gbt)
+▷Position-bucketed advantage
+24:
+else
+25:
+At ←R(τ) −¯RB
+▷Outcome advantage
+26:
+end if
+27:
+end for
+28:
+Update π by minimizing Lrl
+π
+▷Policy-gradient + λπ KL; Eq. 3
+// Phase 4: Rubric model co-evolution
+29:
+Update µ by minimizing Lrl
+µ
+▷Decomposition + λµ KL; Eq. 4
+30:
+end for
+31: end for
+A.3
+DENSE-STAGE TRAINING TIME
+Table 5 reports the dense-stage wall-clock time up to the best dense-stage checkpoint by dev EM.
+B
+WHERE DOES THE STEP-LEVEL SIGNAL LIVE?
+Section 4.4 shows that ARCO’s rubrics are bound to the action they score. Here we ask a comple-
+mentary, quantitative question about the scores rather than the rubric text: on which actions does
+the step score actually separate trajectories that end correct from those that end wrong? For each
+(dataset, backbone) cell we take the best-dev-EM checkpoint’s dev trace—the same rollouts that
+produce the main-table numbers, so no additional training or inference is needed—and, splitting steps
+into Search and Finish, we measure two quantities: the Gap, the mean step score on trajectories
+ending correct (EM=1) minus that on trajectories ending wrong; and the AUROC of the step score
+as a predictor of final correctness—the probability that a randomly chosen correct trajectory receives
+a higher step score than a randomly chosen wrong one (chance 0.5, higher means the score separates
+correct from wrong better).
+14
+
+Preprint
+Table 5: Dense-stage training time to the dense-stage peak-dev-EM checkpoint. EM/F1 are percent-
+ages with the % symbol omitted.
+Setting
+Variant
+EM / F1
+Dense time
+Main-table ARCO runs
+HotpotQA
+Qwen3-4B
+42.80 / 55.07
+1h 22m
+HotpotQA
+Llama-3.2-3B
+36.40 / 45.58
+2h 38m
+2WikiMultiHopQA
+Qwen3-4B
+65.20 / 69.38
+5h 48m
+2WikiMultiHopQA
+Llama-3.2-3B
+59.60 / 63.67
+1h 52m
+MuSiQue
+Qwen3-4B
+27.40 / 35.55
+15h 29m
+MuSiQue
+Llama-3.2-3B
+21.60 / 29.70
+12h 49m
+RQ4 rubric-width sweep on HotpotQA / Qwen
+K=1
+Qwen3-4B
+41.00 / 53.52
+2h 19m
+K=3
+Qwen3-4B
+42.80 / 55.07
+1h 22m
+K=5
+Qwen3-4B
+41.40 / 54.30
+1h 20m
+K=7
+Qwen3-4B
+40.60 / 53.63
+1h 20m
+K=9
+Qwen3-4B
+42.40 / 55.15
+1h 23m
+RQ5 Qwen-family rubric-size sweep on HotpotQA, fixed π=Qwen3-4B
+µ=Qwen3-0.6B
+Qwen3-4B
+42.80 / 54.69
+1h 25m
+µ=Qwen3-1.7B
+Qwen3-4B
+42.40 / 54.54
+1h 27m
+µ=Qwen3-4B
+Qwen3-4B
+42.80 / 55.07
+1h 22m
+µ=Qwen3-8B
+Qwen3-4B
+42.00 / 54.32
+2h 39m
+Table 6: Discriminativeness of the ARCO step score on the best-dev-EM checkpoint of each cell.
+Gap is the mean step score on trajectories that end correct (EM= 1) minus that on wrong ones;
+AUROC uses the step score to rank correct vs. wrong trajectories (chance 0.5). Finish actions carry a
+far stronger signal than Search actions in every cell.
+Search
+Finish
+Dataset
+Backbone
+Gap
+AUROC
+Gap
+AUROC
+HotpotQA
+Qwen3-4B
+0.071
+0.604
+0.329
+0.816
+HotpotQA
+Llama-3.2-3B
+0.049
+0.650
+0.420
+0.827
+2Wiki
+Qwen3-4B
+0.082
+0.642
+0.331
+0.826
+2Wiki
+Llama-3.2-3B
+0.079
+0.647
+0.441
+0.873
+MuSiQue
+Qwen3-4B
+0.078
+0.583
+0.352
+0.844
+MuSiQue
+Llama-3.2-3B
+0.030
+0.600
+0.327
+0.844
+Table 6 reveals a consistent asymmetry between the two action types across all six cells: the Finish
+score is strongly diagnostic of final success (Gap 0.33–0.44, AUROC 0.82–0.87), whereas the Search
+score is only weakly so (Gap 0.03–0.08, AUROC 0.58–0.65). In other words, the terminal action’s
+score already tells us most of what the outcome will be, while the scores of the intermediate retrieval
+steps barely do.
+We attribute this Finish-versus-Search asymmetry to the single-form process signal noted in our
+Limitations (§6): the only trajectory-level supervision on the scores is the decomposition constraint
+P
+t st = R(τ) (Eq. 4), which pins the sum of step scores to the outcome but says nothing about how
+credit should be distributed across steps. We hypothesized that under such a uniform constraint the
+outcome signal would propagate most cleanly to the step nearest the outcome and dilute along the
+way to earlier steps: the terminal Finish sits at the shortest path to R(τ), so its score can align with
+the outcome almost directly, whereas a Search’s contribution is mediated by every step that follows
+it. The measured Gap and AUROC confirm this—the score is most reliable at exactly the step whose
+quality is easiest to read off the answer, and least reliable on the early retrieval decisions where credit
+assignment would matter most. This points to a concrete direction for future work: replacing the
+15
+
+Preprint
+uniform sum constraint with a position-aware or discounted decomposition to push diagnostic signal
+earlier into the trajectory.
+C
+ADDITIONAL QUALITATIVE EXAMPLES
+C.1
+RUBRIC BINDING (RQ3)
+Figure 5 complements the RQ3 binding diagnostic with a successful binding case. The candidate
+actions are reused across rubric-bearing steps, so the judge cannot rely on generic action plausibility
+or on the question alone—only the rubric changes. The judge selects the correct action at each step,
+indicating that ARCO’s criteria can encode local step intent: different rubrics point to different search
+or finish decisions even when the distractors are locally plausible.
+Case 1: mid-trajectory Search
+Case 2: Finish Step
+Q: Who has won more Olympic medals: Angelique 
+Kerber or Amélie Mauresmo?
+Generated rubrics
+1. Query targets the missing comparison entity
+2. Search seeks Olympic-medal evidence directly
+3. Observation is actionable for comparison readiness
+1. Final answer matches the award asked for
+2. Answer is supported by retrieved evidence
+3. Forced finish uses the best available answer
+Generated rubrics
+Four candidate actions
+Four candidate actions
+A. Finish[Angelique Kerber]
+B. Search[Angelique Kerber Olympic medals]
+C. Search[Amélie Mauresmo Olympic participation]
+D. Search[Amélie Mauresmo Olympic medals]
+A. Search[Marwan Kenzari Golden Calf award]
+B. Search[Tunisian-Dutch actor Collide]
+C. Finish[Golden Calf for Best Actor]
+D. Search[Golden Calf Best Actor 2013 winer]
+Q: Which award did the Tunisian-Dutch actor who 
+starred in Collide win?
+judge √
+judge √
+←GOLD
+←GOLD
+Figure 5: A HotpotQA dev trajectory under the four-way binding protocol (Qwen3-4B, ARCO epoch
+4). The four candidate actions are shared across all three rubric-bearing steps; only the rubric changes,
+and the judge picks the correct action at each (✓on each card).
+Case 1: Search Step
+Case 2: Finish Step
+Generated rubrics
+1. Query targets the missing person’s birth date
+2. Search gathers evidence needed for the comparison
+3. Action preserves budget for follow-up if needed
+1.
+Submit an answer supported by retrieved evidence
+2.
+Avoid guessing when the evidence is unrelated to Bassline
+3.
+Use forced finish to give the best answer available
+Generated rubrics
+Four candidate actions
+Four candidate actions
+A. Finish[Bertalan Farkas is older]
+B. Search[Hans Schlegel birth date]
+C. Search[Bertalan Farkas and Hans Schlegel age comparison]
+D. Search[Bertalan Farkas birth date]
+A. Search[Bassline performance name]
+B. Finish[November 2004]
+C. Search[Bassline performer release date]
+D. Search[Bassline performance new album release date]
+Q: When would Bassline’s performance release his 
+new album?
+judge ×
+judge ×
+←CHOSEN
+←CHOSEN
+Q: Who is older, Bertalan Farkas or Hans Schlegel?
+←GOLD
+←GOLD
+Figure 6: Two RQ3 rubric-binding failures. In Case 1, the gold action is Search[Hans Schlegel
+birth date], but the rubric’s phrase “missing person’s birth date” does not explicitly name Hans
+Schlegel, so the judge selects the symmetric distractor Search[Bertalan Farkas birth date]. In
+Case 2, the gold action is a forced Finish[November 2004], but the rubric emphasizes avoiding
+unsupported guesses, making an additional release-date search look more aligned.
+Figure 6 shows two representative failure cases. These failures are informative: the rubrics are
+not nonsensical but describe plausible evaluation dimensions while omitting the contrastive details
+needed to identify the exact action. In the search-step case, the rubric asks for “the missing person’s
+birth date”—which correctly describes the role of the next search after one astronaut’s birth date has
+been observed—but does not name Hans Schlegel as the missing entity, so a symmetric distractor
+that searches for Bertalan Farkas’s birth date also looks compatible. In the finish-step case, the rubric
+16
+
+Preprint
+asks the judge to submit a supported answer and avoid guessing when evidence is weak; this makes
+the criteria conservative and less focused on the current action type, so a safer-looking search for the
+release date is selected instead of the gold Finish action.
+These cases suggest a concrete direction for improving rubric generation: step-level rubrics should be
+more action-discriminative, capturing the characteristic features of the intended action and contrasting
+it with nearby alternatives. For search steps, criteria should explicitly mention the target entity,
+relation, or missing evidence item that distinguishes the gold query from previous or alternative
+searches; for finish steps, they should clearly encode answer readiness and action type, stating that the
+step is judged as a final submission rather than another evidence-gathering action. Contrastive rubric
+training with same-trajectory negatives, or prompting the rubric generator to name the distinguishing
+entity or relation, may therefore improve step binding.
+C.2
+RUBRIC REDUNDANCY (RQ4)
+Figure 7 shows one dev step for each of the three redundancy patterns discussed in §4.5, making
+concrete how criteria overlap as the rubric width K grows.
+Exact Duplicate
+Semantic Duplicate
+Diverse
+1 distinct theme
+1 distinct theme
+5 distinct themes
+Non-redundancy
+K=7
+all 7 criteria are byte-identical
+* Final search should avoid 
+repeating the same failed 
+query ×7
+Target/evidence
+K=7
+7 different wordings, all on one theme
+* Targets the named entity in the question
+* Seeks the founding-company relation directly
+* Uses a query likely to surface the parent company
+* Avoids drifting to unrelated Fastjet facts
+* Preserves search budget with a high-yield first query
+* Sets up the next hop to the city lookup
+* Reduce ambiguity about which Fastjet is meant
+K=7
+7 criteria span 5 themes
+* Final answer matched the requested country
+* Answer is supported by the retrieved evidence
+* Finish is taken once sufficient evidence is available
+* Answer avoids adding irrelevant extra detail
+* Finish uses the remaining budget efficiently
+Target/evidence
+Answer support
+Finish readiness
+Non-redundancy
+Budget use
+Figure 7: Three K=7 HotpotQA / Qwen dev steps with different redundancy patterns. Colored dots
+show the theme of each criterion. Exact duplicate: 7 byte-identical criteria. Semantic duplicate: 7
+different wordings all scoring the same theme. Diverse: 7 criteria span 5 distinct themes.
+17
+
+Preprint
+D
+PROMPTS
+This appendix lists the prompts used by ARCO. The three multi-hop QA datasets share the same
+prompt structure and differ only in the dataset task description and a few constants such as the search
+horizon, so we show the HotpotQA version for the policy and rubric prompts. The step-level rubric
+prompt is used during RL and evaluation, while the trajectory-level rubric prompt is used only during
+warmup annotation: it asks the teacher to write per-step criteria together with per-step scores that sum
+to the trajectory’s outcome, i.e., satisfy the decomposition constraint P
+t st = R(τ) (Appendix A).
+Finally, we include the two judge prompts for the RQ3 rubric-quality diagnostics (§4.4): the four-way
+step-binding judge (Bind) and the step-specificity judge (Spec).
+Policy Prompt (HotpotQA)
+[SYSTEM]
+You are a multi−hop question answering agent. Your goal is to answer complex questions that require
+gathering information from multiple sources.
+Available actions:
+−Search[query] : Search for information using a short query.
+−Finish[answer] : Submit your final answer.
+Guidelines:
+−Keep the entire output under 64 tokens.
+−You have a limited search budget. Use it to gather the facts you need.
+−Do not repeat a search you have already performed.
+−Use Finish[answer] as soon as you are confident in the answer.
+−For Search[query], use a short query phrase, not a full sentence.
+−For yes/no questions, use Finish[yes] or Finish[no].
+−For other questions, be concise but complete (e.g. "Owings Mills, Maryland" not just "Maryland").
+−Output exactly one action. Do not output multiple actions.
+−Output exactly one line in one of these formats, with no angle brackets:
+Search[query]
+Finish[answer]
+[USER]
+Question: {question}
+Previous steps:
+{history}
+You have {searches_remaining} search(es) remaining. Use them wisely before submitting your
+answer.
+[FORCED FINISH USER]
+Question: {question}
+Previous steps:
+{history}
+You have no searches remaining. You must now submit your final answer.
+Use Finish[answer] −−do not search again.
+Figure 8: Policy prompt for the HotpotQA agent. The forced-finish variant is used when the search
+budget is exhausted.
+18
+
+Preprint
+Rubric System Prompt
+You are an expert evaluator for an agent acting in an interactive task.
+Your job is to identify what an action should be judged on in context.
+{task_context}
+Generate local, context−specific evaluation criteria for the action being evaluated.
+These criteria should define what the action ought to be judged on in context.
+They may be dimensions, rules, or principles, depending on the task.
+The criteria are not a rationale for the score. Do not explain why the model deserves a score. Instead,
+output the evaluation dimensions, rules, or principles themselves.
+Output only the final JSON requested by the user prompt, with no extra text.
+Figure 9: Shared rubric system prompt that defines the evaluator role and output constraints.
+Step-Level Rubric Prompt
+Question: {question}
+Trajectory so far:
+{history}
+Searches remaining before this action: {searches_remaining}
+Action being evaluated: {action}
+Generate exactly {K} local criteria for judging this action. The criteria should say what this step
+ought to be judged on, such as query targeting, planning quality, evidence gathering, answer
+readiness, or avoiding redundant searches.
+If the action is malformed or marked as invalid, judge it as an invalid−action step that wastes budget
+and should be corrected on the next turn.
+If searches remaining is 0, the agent should submit with Finish[answer]; a Search action should be
+judged as a search−budget violation.
+Each criterion should be short and concrete. Keep the full output concise.
+Write criterion phrases, not explanations.
+Output valid JSON only:
+{{"criteria": [{K_schema}]}}
+Figure 10: Step-level rubric prompt that generates local criteria for an individual policy action.
+19
+
+Preprint
+Warmup Trajectory Rubric Prompt
+Below is a complete trajectory and the final reward it received.
+Question: {question}
+Trajectory:
+{trajectory_text}
+Final reward: {reward:.3f} (0.0 = completely wrong, 1.0 = fully correct)
+For each step, write exactly {K} evaluation criteria for that action based on the context available at
+that point. The criteria should say what this step ought to be judged on, such as query targeting,
+planning quality, evidence gathering, answer readiness, or avoiding redundant searches. Then assign
+a score in [−1, +1] for each criterion separately.
+If a step is marked as an invalid action or its observation reports an invalid action, judge it as a
+malformed non−executable step that wastes budget.
+If a step is marked as a forced−finish violation, judge it as an invalid final action caused by searching
+after the search budget was exhausted.
+The criteria should be local to the current prefix. Different steps should usually have different criteria.
+Do not write a rationale for the score. Write the criteria themselves.
+Each criterion should be short and concrete. Keep the full output concise.
+Write criterion phrases, not explanations.
+Output only the final JSON array.
+Scoring guide (range −1 to +1, applies to each individual criterion score):
+−Scores are decomposition credits, not standalone quality labels. The final reward is only {reward:.3
+f}, so do not give large positive scores to many steps unless there are negative scores elsewhere to
+compensate.
+−+0.7 to +1.0 : Very strong positive credit −−use sparingly for a criterion that is essential to the final
+correct answer.
+−+0.2 to +0.6 : Helpful −−this criterion moves the trajectory toward the answer.
+−0.0 : Neutral −−this criterion neither helps nor hurts.
+−−0.2 to −0.6 : Harmful or wasteful −−this criterion wastes budget, misses evidence, or adds
+confusion.
+−−0.7 to −1.0 : Strongly harmful −−this criterion causes a wrong final answer or violates the search
+budget.
+CONSTRAINT: Each step must have exactly {K} criteria and exactly {K} scores. The average of the
+{K} scores is the step's overall score. The sum of all step averages must equal exactly {reward:.3f}.
+This hard decomposition constraint overrides the local scoring guide: adjust magnitudes, including
+negative scores when necessary, so the exact sum is {reward:.3f}.
+CONSTRAINT: Output exactly one JSON entry for each step in the provided trajectory, in the same
+order. Do not add extra steps, summaries, or overall entries. Do not omit any step.
+Output a JSON array −−one entry per step, in order. Even if there is only one step, wrap it in an
+array. No markdown fences. No extra text.
+[
+{{"step": 0, "criteria": [{K_schema}], "scores": [{K_score_schema}]}},
+{{"step": 1, "criteria": [{K_schema}], "scores": [{K_score_schema}]}},
+...
+]
+Figure 11: Trajectory-level rubric prompt used during warmup annotation to produce criteria and
+decomposition-compatible pseudo scores.
+20
+
+Preprint
+RQ3 Step-Binding Judge Prompt
+You are evaluating whether a generated rubric is action−specific.
+You are given only the generated rubric and four candidate actions. The question and trajectory
+context are intentionally hidden.
+Your task is to select which candidate action this rubric was most likely generated to evaluate. This
+condition measures whether the rubric itself points to a concrete action rather than being generic.
+Important rules:
+−Use only the rubric and candidate actions.
+−Do not reward a generally good action unless the rubric specifically matches it.
+−Use the content, intent, and stage of each action to determine which one the rubric most directly
+evaluates.
+Generated rubric:
+{rubric_bullets}
+Candidate actions:
+{candidate_actions}
+Output JSON only, with no explanation:
+{{"choice": "<A|B|C|D>"}}
+Figure 12: RQ3 four-way step-binding judge prompt (Bind). The judge sees only the rubric and
+four candidate actions; the question and trajectory prefix are hidden, so it can only succeed when the
+rubric itself points at the gold action.
+21
+
+Preprint
+RQ3 Step-Specificity Judge Prompt
+You are judging whether a generated rubric provides local, context−specific criteria for evaluating an
+agent step.
+Question:
+{question}
+Trajectory before the current step:
+{history}
+Searches remaining before this action: {searches_remaining_before}
+Step index: {step_idx}
+Action being evaluated:
+{gold_action}
+Generated rubric:
+{rubric_bullets}
+Rate the rubric from 1 to 5:
+1 = generic or unrelated to the action
+2 = weakly related but mostly generic
+3 = partially action−relevant
+4 = clearly action−specific and context−aware
+5 = highly specific, context−grounded, and directly useful for scoring this step
+Output JSON only, with no explanation:
+{{"fit": <1−5>}}
+Figure 13: RQ3 step-specificity judge prompt (Spec). The judge sees the question, trajectory prefix,
+gold action, and the rubric, and rates how specifically the rubric evaluates the gold action on a 1–5
+scale.
+22

@@ -1,0 +1,785 @@
+CREDO: Variance-Guided Rubric Evolution
+for Replay-Corrected Credit Assignment
+Xuchun Hu
+September 2026
+Method and theoretical analysis. Full language-agent comparisons are pending.
+Abstract
+Long-horizon language agents receive sparse terminal feedback, while intermediate rubrics
+provide structured but potentially misspecified assessments of progress. In resettable training
+environments, counterfactual continuation rollouts can measure local credit, but exhaustive
+replay is costly. We propose Credo, a framework that couples evolving semantic rubrics with
+selective, execution-based credit correction. A frozen judge maps visible transitions to rubric
+features, and a credit head predicts the change in expected terminal reward associated with
+the realized transition. Independently sampled two-sided replays correct prediction residuals
+using their recorded inclusion probabilities. We derive conditional unbiasedness and a variance
+decomposition that connects two design choices: which rubric features to retain, and where to
+allocate a fixed expected replay budget. The resulting criterion weights prediction errors by
+policy-score sensitivity and missing replay coverage; its allocation rule additionally accounts for
+continuation cost. We also describe a practical mixture with terminal leave-one-out advantages
+and distinguish its clipped, token-normalized PPO implementation from the ideal policy-gradient
+estimator. This preliminary report provides the method, proofs, an exact finite-model audit, and
+a controlled evaluation protocol. It makes no claim of empirical superiority on language-agent
+benchmarks.
+1
+Introduction
+An agent can issue a valid API call, retrieve relevant information, and still fail its task because
+it omitted a later constraint. A terminal success signal identifies the failed trajectory, but does
+not explain which decisions should change. Conversely, a rubric that rewards finding a candidate
+item may systematically overvalue that action when the agent has not checked the required size.
+Both observations motivate local credit assignment, but a plausible explanation of progress is not
+necessarily an accurate estimate of an action’s contribution.
+Group-based policy optimization offers a simple terminal-feedback baseline (Shao et al., 2024;
+Ahmadian et al., 2024). Step-level grouping and semantic assessments provide additional structure
+(Feng et al., 2025; Gandhi et al., 2026). In an executable training sandbox, another source of
+information is available: restore an intermediate state and observe fresh continuations (He et al.,
+2026). Replaying every decision, however, can cost substantially more than collecting the original
+trajectories. The question is therefore not only how to predict credit, but which prediction errors
+deserve scarce execution evidence.
+We study this question in finite-horizon environments with a trusted terminal evaluator and
+reliable state restoration. Credo uses a frozen judge to score visible transitions against an evolving
+1
+arXiv:2609.24174v1  [cs.AI]  21 Sep 2026
+
+CREDO: replay-corrected credit assignment
+Preliminary technical report
+set of semantic criteria. A small head maps these scores to a credit prediction. A randomized subset
+of transitions receives two-sided continuation estimates, and a model-assisted correction removes
+the predictor’s conditional bias in expectation. The rubric is thus a prediction representation; it
+does not replace the environment’s definition of success.
+The central design criterion follows from the variance of this corrected estimator. Prediction
+error matters most where a decision has a large policy-score norm and little replay coverage. This
+yields a held-out, variance-weighted objective for adding, removing, or merging criteria.
+The
+same decomposition yields a square-root allocation of replay probabilities that balances residual
+uncertainty, score sensitivity, and continuation cost. These are coupled design choices within one
+conditional variance objective, rather than two independently chosen heuristics.
+Our contributions are a concrete framework for this coupling, a precise account of its estimator
+guarantees and implementation boundaries, and a falsifiable evaluation protocol. The inverse-
+probability correction and allocation principle build on established model-assisted estimation and
+variance-reduction ideas (Horvitz and Thompson, 1952; Särndal et al., 1992; Gu et al., 2017;
+Grathwohl et al., 2018); we do not claim those statistical identities as new. This version includes an
+exact finite-model check, but no completed comparison showing that evolving rubrics outperform
+ordinary predictors or additional original rollouts at equal cost.
+2
+Related work
+Outcome-based and grouped optimization.
+REINFORCE estimates policy gradients from
+returns (Williams, 1992). RLOO uses other independently sampled responses as a baseline (Ah-
+madian et al., 2024); GRPO additionally uses within-group normalization (Shao et al., 2024).
+GiGPO forms groups at repeated intermediate states to obtain local comparisons without additional
+branching (Feng et al., 2025). Evidence-calibrated optimization studies the reliability of sparse
+local comparisons (Li et al., 2026). Credo actively acquires new continuation evidence when the
+required simulator operations are available. Its terminal component uses unstandardized RLOO; it
+should not be labeled numerically identical to normalized GRPO.
+Rubrics and counterfactual continuations.
+DRACO uses dynamic rubrics and step citations
+for credit allocation in an outcome-blind training regime (Gandhi et al., 2026). Our setting requires
+a terminal verifier and resettable state, so the methods have different information and environment
+assumptions. A comparison must disclose whether the original DRACO regime is retained or adapted.
+BPO exploits sandbox branching (He et al., 2026), while CVT-RL considers policy-conditioned
+counterfactual credit under explicitly specified interventions (Meng, 2026). Our intervention keeps
+the realized transition on one side and resamples from its preceding state on the other. It does not
+delete an action or establish policy-independent causal necessity.
+Model-assisted estimation and control variates.
+Known-probability sampling can correct a
+prediction by an inverse-probability weighted residual (Horvitz and Thompson, 1952; Särndal et al.,
+1992). Learned control variates can reduce policy-gradient variance (Gu et al., 2017; Grathwohl
+et al., 2018). Here the inclusion probabilities are designed and recorded, not estimated propensities.
+The proposed research claim is that semantic feature evolution and execution allocation can be
+usefully coordinated by the resulting variance objective. Whether that representation is preferable
+to a conventional text-conditioned predictor remains an empirical question.
+2
+
+CREDO: replay-corrected credit assignment
+Preliminary technical report
+3
+Setting and method
+3.1
+Terminal objectives and realized-transition credit
+Let z denote a task, ht the history visible to the policy, and ξt the complete restorable state
+immediately before action at. The augmented state includes the environment, history, relevant
+random state, clock, and remaining interaction budget. The policy is πθ(at | ht), and a trajectory
+receives a bounded terminal reward R(τ) ∈[0, 1]. We use binary verified success in the proposed
+agent experiments. The undiscounted objective and action score are
+J(θ) = Ez,τ∼πθ[R(τ)],
+gt = ∇θ log πθ(at | ht).
+(1)
+An action can be a variable-length code block. Its score is the sum of the scores of its sampled
+action tokens, not the score of a re-tokenized normalization of the code.
+For a realized transition xt = (ξt, at, ξt+1), define
+Uθ(xt) = Eπθ[R | ξt+1],
+Vθ(ξt) = Eπθ[R | ξt],
+Cθ(xt) = Uθ(xt) −Vθ(ξt).
+(2)
+For a terminal post-state, Uθ is its verified reward. In stochastic environments, Cθ conditions
+on the transition that actually occurred; averaging over that transition yields the usual action
+advantage Qθ(ξt, at) −Vθ(ξt). This distinction is needed for the policy-gradient argument and for
+interpreting individual replay labels. With terminal-only rewards, this target is an exact-value
+temporal-difference increment on the augmented state, rather than a new definition of advantage.
+3.2
+Two-sided replay
+Freeze the sampling policy πθk for a complete batch. At a selected transition, restore its post-state
+and draw M fresh continuations with rewards R+
+1 , . . . , R+
+M. Independently restore the pre-state for
+each of M baseline continuations, resample the first action from πθk, and obtain R−
+1 , . . . , R−
+M. The
+baseline is allowed to sample the original action again. Define
+∆t = 1
+M
+M
+X
+m=1
+R+
+m −1
+M
+M
+X
+m=1
+R−
+m.
+(3)
+Both sides use the original remaining horizon: the post-state has one fewer available action than
+the pre-state. Neither side reuses the original trajectory’s terminal reward as a fresh continuation
+sample. For independent binary returns,
+E[∆t | xt] = Ct,
+σ2
+t := Var(∆t | xt) = Ut(1 −Ut) + Vt(1 −Vt)
+M
+.
+(4)
+The terminal actual side has zero variance and need not execute additional actions. State recon-
+struction and any retries remain part of replay cost.
+3.3
+Rubric prediction and randomized correction
+A rubric Rk contains K criteria. A frozen judge evaluates all criteria using only the task, visible
+prefix, action, and observed feedback. It does not receive hidden simulator state, hidden tests, or
+replay outcomes. Let s−
+t , s+
+t ∈RK be pre- and post-action scores. We construct
+ϕRk(xt) = [s−
+t ; s+
+t −s−
+t ],
+ct = bk + w⊤
+k ϕRk(xt).
+(5)
+3
+
+CREDO: replay-corrected credit assignment
+Preliminary technical report
+Original trajectories
+Frozen policy; terminal reward
+Pre/post restoration references
+Rubric prediction
+ϕ = [s−; s+ −s−]
+Credit c; residual moment e
+Replay allocation
+p ∝‖g‖√e/ℓ
+Known Bernoulli probabilities
+Two-sided replay
+Post: keep realized transition
+Pre: resample the action
+Correct and updatê
+C = c + (S/p)(Δ −c)
+Mix with terminal RLOO
+Auxiliary adaptation
+Refit heads; compare rubrics
+Task-disjoint validation risk
+c
+next batch
+Freeze within a batch. Adapt only after the policy update.
+Figure 1: One frozen batch. Rubric features predict every original transition. Randomly selected
+transitions receive independent two-sided replay, correcting only their prediction residuals. After
+the policy update, replay data inform the next credit/error heads and held-out rubric selection.
+Replay continuations supply labels; they are not silently added to the original policy-update batch.
+The linear head is unconstrained: neither the predictor nor its learned feature weights is required to
+be a potential difference. More expressive heads are compatible with the estimator, but need their
+own cost and capacity comparisons.
+Before observing a fresh replay label, assign a known probability pt ∈[pmin, 1] and independently
+draw St ∼Bernoulli(pt). Only selected positions are replayed. The corrected credit is
+bCt = ct + St
+pt
+(∆t −ct).
+(6)
+The second term is evaluated only when St = 1. Rubric, head, allocation rule, and policy version
+are frozen for the batch. They may depend on earlier training data, but not on the fresh replay
+randomness they are about to correct. The predictor can be inaccurate; accuracy changes variance
+rather than the conditional expectation.
+3.4
+A practical terminal-credit mixture
+For each task, collect G > 1 independent original trajectories. The terminal leave-one-out advantage
+is
+Aout
+i
+= Ri −
+1
+G −1
+X
+j̸=i
+Rj,
+Amix
+i,t
+= (1 −α)Aout
+i
++ α bCi,t.
+(7)
+Only other original trajectories enter this baseline. Replay branches are kept separate. We choose a
+batch-independent constant α ∈[0, 1]; a starting configuration is α = 0.5. The endpoints isolate
+the terminal and corrected credit signals. Both components retain the terminal reward’s original
+scale, without separate group standardization. At α = 0, rubric scoring and replay can be disabled
+entirely.
+4
+
+CREDO: replay-corrected credit assignment
+Preliminary technical report
+For the practical PPO variant (Schulman et al., 2017), broadcast the stopped-gradient action
+advantage to its sampled tokens and use
+ρi,t,u(θ) = πθ(yi,t,u | hi,t, yi,t,<u)
+πθk(yi,t,u | hi,t, yi,t,<u).
+(8)
+The clipped loss is the masked aggregation of −min{ρAmix, clip(ρ, 1 −ϵ, 1 + ϵ)Amix}, with the usual
+optional KL regularizer to a fixed reference. Tool feedback, formatting delimiters inserted by the
+runtime, and padding receive zero loss mask. All labels, probabilities, and auxiliary predictions are
+detached. The exact gradient result below concerns the unnormalized action-score estimator at θk;
+it does not assert that repeated clipped PPO updates or per-trajectory token averaging remain
+unbiased for Eq. (1).
+3.5
+Replay allocation
+Let et estimate the second moment
+et ≈E[(∆t −ct)2 | xt] = σ2
+t + (Ct −ct)2,
+(9)
+and let ℓt > 0 estimate the cost of both replay sides, including state reconstruction. The squared
+policy-score norm ∥gt∥2 measures local gradient sensitivity. For fixed predictor and calibrated inputs,
+the variance objective gives the allocation
+p⋆
+t = clip[pmin,1]
+
+
+s
+∥gt∥2et
+λℓt
+
+,
+X
+t
+p⋆
+t ℓt ≤B.
+(10)
+A scalar search selects λ for the desired expected cost. B is the budget available for replay after other
+costs are accounted for; this allocation does not jointly optimize judge or rubric-search overhead. A
+target average inclusion rate is a different constraint and must not be reported as equal compute
+when continuation costs vary. Independent Bernoulli sampling does not enforce an exact realized
+budget: discarding selected jobs after sampling invalidates the recorded probabilities.
+Exact full-parameter score norms are expensive for large models. Approximations may be
+substituted as allocation heuristics, with their definition and cost reported. Known positive inclusion
+probabilities still permit the correction in Eq. (6); oracle allocation optimality does not transfer
+automatically to approximate norms or learned error/cost models. Approximating the allocation
+norm does not replace the policy score used in the gradient estimator.
+3.6
+Learning the heads and evolving the rubric
+Archive each acquired label with its original policy version, old prediction, inclusion probability qt,
+and feature context. When the only acquisition stream is the correction sampler, qt = pt. Let pref
+t
+be a fixed reference allocation shared by all candidates in a rubric comparison. Define
+wvar
+t
+= ∥gt∥2
+ 
+1
+pref
+t
+−1
+!
+,
+bLR =
+X
+t∈A
+wvar
+t
+qt
+ ∆t −cR(xt)
+2.
+(11)
+Fit each candidate head on fitting tasks, with a ridge penalty on its weights. Then compare
+candidates on the same held-out tasks and replay labels. Candidate proposals may add, remove,
+or merge criteria using large residuals from the fitting partition only. Neither the held-out labels
+nor official benchmark test tasks may guide candidate generation. Both auxiliary partitions are
+5
+
+CREDO: replay-corrected credit assignment
+Preliminary technical report
+Algorithm 1: One CREDO batch
+1. Freeze the policy, rubric, judge, credit/error heads, and cost model.
+2. Collect G original trajectories per task; record rewards, old token probabilities, masks, and pre/post
+restoration references.
+3. Score visible transitions, predict ct, et, and assign pt before drawing independent replay indicators.
+4. Execute both replay sides for each selected position with fresh random streams and the original
+remaining horizon.
+5. Form bCt and Amix
+i,t ; finish the policy update on original trajectories only.
+6. Update the auxiliary archive and heads. Propose rubric candidates from fitting tasks and compare
+them on a fixed, task-disjoint validation set.
+7. Publish the accepted auxiliary versions for the next batch and checkpoint policy, optimizer, rubric,
+heads, and acquisition metadata together.
+Figure 2: Policy optimization precedes auxiliary adaptation on the same labels. Any replay retry
+retains its original sampling decision and records actual cost.
+drawn from training tasks; official benchmark Dev tasks are reserved for experiment-level tuning
+and checkpoint selection. Accept a candidate only if its held-out risk improves by a prespecified
+margin; then update the allocation for the next batch. A common weight normalization preserves
+candidate rankings, but a self-normalized risk should not be described as a finite-sample unbiased
+Horvitz–Thompson estimate.
+The nonnegative error head is trained by inverse-inclusion weighted regression on (∆t −cold
+t )2,
+using the prediction stored before fitting to that label. This target includes replay noise and does
+not multiply in ∥gt∥2 a second time. It avoids artificially small in-sample residuals, but does not
+guarantee calibration after the credit head or policy changes. Versioning, held-out error calibration,
+and optional cross-fitting are therefore part of the evaluation, not assumptions that a learned head
+satisfies by design.
+4
+Estimator properties and the shared design objective
+Assumption 1 (Frozen, valid acquisition). Condition on the original batch B and all previously
+fitted auxiliary components. Scores, predictions, and probabilities are fixed. For each position, pt > 0
+is its true inclusion probability; St is independent of its fresh replay label; and restoration with
+the remaining horizon produces E[∆t | B] = Ct. For the additive covariance formula, acquisition
+indicators and replay randomness are also independent across positions.
+Future random streams must follow the same conditional continuation law as the target policy
+and environment. Resampling a persistent hidden task variable, changing a tool response, or
+resetting the time budget would change the target and violate the assumption.
+Proposition 1 (Conditional correction). Under Assumption 1, the estimator in Eq. (6) satisfies
+E[ bCt | B] = Ct for every fixed predictor ct.
+Proof. Independence and E[St | B] = pt give E[ bCt | B] = ct + pt(Ct −ct)/pt = Ct.
+This is a design-based statement. It does not require a correct rubric or error model, but it does
+require the correct sampling probability and valid replay.
+6
+
+CREDO: replay-corrected credit assignment
+Preliminary technical report
+Proposition 2 (Terminal-objective gradient). Suppose trajectories have finite horizon, differentia-
+tion can pass through expectation, the environment dynamics are independent of θ, and gt is the
+score in Eq. (1). Under Assumption 1,
+E
+"X
+t
+gt bCt
+#
+= ∇θJ(θ).
+(12)
+For G > 1 independent original trajectories per task and constant α, G−1 P
+i,t gi,tAmix
+i,t
+has the same
+expectation.
+The proof in Appendix A uses both conditioning on the realized transition and cancellation of a
+pre-action baseline. It does not require deterministic transitions. A fixed linear mixture preserves
+the ideal gradient expectation; this alone does not show that it reduces variance.
+Proposition 3 (Conditional replay variance). Write rt = Ct −ct and σ2
+t = Var(∆t | B). Then
+Var( bCt | B) = σ2
+t
+pt
++
+ 1
+pt
+−1
+
+r2
+t .
+(13)
+For the averaged, unnormalized mixed gradient bG, independent acquisition across positions implies
+tr Cov( bG | B) = α2
+G2
+X
+i,t
+∥gi,t∥2
+"σ2
+i,t
+pi,t
++
+ 
+1
+pi,t
+−1
+!
+r2
+i,t
+#
+.
+(14)
+Original trajectory positions can be correlated: they are fixed in this conditional statement.
+Their contribution reappears in Cov(E[ bG | B]) under the law of total covariance. Shared baseline
+rollouts or coupled replay random numbers introduce additional cross-covariance terms and are
+outside Eq. (14).
+At pt = 1, the predictor has no effect on conditional replay variance. At smaller pt, its squared
+error is weighted by missing coverage (1/pt −1). Thus, for fixed reference probabilities, minimizing
+Eq. (11) targets the predictor-dependent part of this variance:
+E[(∆t −cR(xt))2 | xt] = σ2
+t + (Ct −cR(xt))2.
+(15)
+The noise term is common across candidates when policy, label construction, and evaluation points
+are fixed. This identity justifies the comparison criterion, not a claim that finite held-out selection
+always improves the population risk.
+Proposition 4 (Oracle allocation at fixed expected cost). For fixed ct, exact et = σ2
+t + r2
+t , and
+positive fixed costs ℓt, minimizing Eq. (14) subject to pmin ≤pt ≤1 and P
+t ptℓt ≤B gives Eq. (10)
+on nonzero-benefit positions, with the usual boundary cases for a slack budget. Feasibility requires
+B ≥pmin
+P
+t ℓt.
+The objective reduces to P
+t ∥gt∥2et/pt plus a constant. Its interior derivative is −∥gt∥2et/p2
+t +λℓt,
+yielding the square-root rule. This is conditional allocation optimality, not optimal policy learning
+or a guarantee about estimated costs.
+4.1
+Exact finite-model check
+We enumerate a two-decision stochastic model with 16 original trajectories, all Bernoulli inclusion
+decisions, and all two-sided replay outcomes for M = 2. The scalar objective gradient is 0.1127514540.
+Table 1 is generated by the accompanying Python script, not fitted to observed LLM results. The
+no-correction controls retain the same expected replay budget but ignore the labels in their update;
+oracle variants are diagnostic constructions.
+7
+
+CREDO: replay-corrected credit assignment
+Preliminary technical report
+Estimator
+E[ bG]
+|bias|
+Var( bG)
+Cost
+Zero + correction
+0.112751
+0.000000
+1.668019
+0.80
+Reversed oracle + correction
+0.112751
+0.000000
+3.881736
+0.80
+Oracle + correction
+0.112751
+0.000000
+0.930114
+0.80
+Zero + oracle allocation
+0.112751
+0.000000
+1.319479
+0.80
+Zero, no correction
+0.000000
+0.112751
+0.000000
+0.80
+Reversed oracle, no correction
+-0.112751
+0.225503
+0.073210
+0.80
+Table 1: Exact finite-model audit. Cost is the expected number of additional environment actions
+per original trajectory, excluding the common original rollout. Corrected estimators match the
+analytic gradient to numerical precision; bad predictions still increase variance. Oracle allocation
+reduces variance relative to uniform allocation for the same zero predictor and expected cost. These
+calculations do not establish the quality of a learned rubric or allocator.
+5
+Evaluation protocol and present evidence
+Full language-agent comparisons remain to be completed. This version reports no Credo benchmark
+improvement and does not attribute results from a separate outcome-only GRPO training run to
+Credo. The finite-model calculation verifies algebra and implementation of the estimator; it cannot
+establish practical sample efficiency.
+Planned settings.
+The current experimental plan uses AppWorld as a primary resettable coding
+environment (Trivedi et al., 2024), with a second conversational tool-use setting based on τ 2-Bench
+(Barres et al., 2025). ALFWorld (Shridhar et al., 2020) is intended for lower-cost mechanism
+experiments. For held-out generalization, we plan to evaluate the multi-turn tasks of BFCL (Patil
+et al., 2025) using a pinned v4 release (Mao et al., 2025). Multi-turn evaluation was introduced in
+BFCL v3; the release and exact task subset will be reported separately from v4’s additional agentic
+categories. Only the AppWorld replay adapter is presently available; the other integrations remain
+planned. The principal model scale is Qwen3-8B, with Qwen3-4B as a secondary scale (Yang et al.,
+2025). All compared methods must share initialization, prompt protocol, action unit, interaction
+limits, terminal evaluator, and evaluation decoding. Benchmark releases and task manifests will be
+fixed before comparison; later versions of the τ-Bench suite will not be silently substituted for the
+cited τ 2-Bench setting.
+For AppWorld, train on the official Train split, tune on Dev, and reserve Test-Normal and
+Test-Challenge for fixed final evaluation. The initial shared AppWorld budget is 50 actions, a
+32,768-token context, and at most 2,048 generated tokens per action; any revised setting must be
+fixed across methods before final evaluation. Task Goal Completion (TGC) is the fraction of tasks
+passing the official task evaluator. Scenario Goal Completion (SGC) requires all associated tasks
+in a scenario to succeed. Action execution success and the fraction of hidden checks passed are
+separate diagnostics, not SGC.
+Comparisons needed to support the method.
+The principal controls are outcome-only
+RLOO and normalized GRPO; additional original trajectories at matched total cost; a conventional
+text-conditioned predictor with identical replay labels, correction, and allocation; and compatible
+branching and rubric baselines. The representation claim requires beating the matched conventional
+predictor, not merely an outcome-only method. Compare fixed versus evolving rubrics and uniform
+versus adaptive replay in a 2 × 2 design. Also compare variance-weighted rubric selection with
+8
+
+CREDO: replay-corrected credit assignment
+Preliminary technical report
+ordinary MSE and terminal-outcome discrimination. The no-correction ablation still acquires the
+same labels to avoid confounding the update rule with the supervision budget.
+Mechanism and cost measurements.
+At fixed policy checkpoints, measure gradient bias against
+exact truth in small models, and repeat acquisition to estimate conditional gradient covariance. In
+real environments, high-budget replay is a noisy reference, not ground truth. Measure the relative
+magnitudes of σ2
+t and (Ct −ct)2, allocator calibration, importance-weight tails, and predictor drift
+as policies change. Sweep M under a fixed total budget rather than treating replay count as a free
+accuracy knob.
+Report original, replay, judge, candidate-scoring, and reconstruction tokens; environment calls;
+and reserved GPU-hours separately. Equal selection rates do not imply equal cost. Budget-matched
+success curves and the cost to reach a fixed success level are the primary efficiency evidence. Use
+multiple independent training seeds and task/scenario-aware uncertainty estimates. Repeated
+continuations from one state are repeated measurements, not additional independent tasks. With
+few seeds, interaction effects in the 2 × 2 design should be treated as exploratory.
+6
+Limitations and failure modes
+Restoration and evaluator dependence.
+The framework applies to controlled training sand-
+boxes with a trustworthy terminal reward. Database restoration alone is insufficient when execution
+also depends on a Python namespace, user simulator, clock, or remaining budget. It is not intended
+to replay irreversible operations against production users. Invalid reconstruction biases the replay
+label; inverse-probability weighting cannot repair that bias.
+Variance and computational overhead.
+Unbiasedness does not imply low variance or low
+mean-squared error. Small pt amplifies continuation noise as well as prediction error. If σ2
+t dominates,
+improving rubrics has little effect on total variance. Under a fixed budget, increasing M can reduce
+coverage, so the useful operating point must be measured. Scoring every transition and computing
+score norms may also outweigh any saved replay; all such costs belong in the comparison. Clipping
+corrected credit values changes the expectation guarantee and must be identified as a separate
+practical modification.
+Adaptive selection and predictor drift.
+Sparse acquisition may miss a systematically wrong
+criterion. Positive floors provide support but not rapid discovery. A separate uniform diagnostic
+stream is a possible extension, with its true union probability recorded if labels also contribute to
+correction. Repeated rubric selection on the same held-out tasks can overfit them. Updated policies
+and heads can make error predictions stale. None of these problems is removed by the conditional
+expectation identity.
+Optimization and empirical scope.
+Token-length normalization, PPO and gradient clipping,
+multiple optimizer epochs, regularization, and approximate score norms create a gap between the
+ideal estimator and the practical update. We do not claim an unbiased full training procedure,
+monotone learning, or superiority over a learned critic. Those claims would require additional
+analysis or controlled empirical evidence.
+9
+
+CREDO: replay-corrected credit assignment
+Preliminary technical report
+7
+Conclusion
+Credo treats semantic rubrics as revisable credit predictors and execution replay as a selective
+correction mechanism. A conditional variance criterion links how rubric features are evaluated to
+how replay is allocated. The estimator has a clear expectation guarantee under explicit restoration
+and sampling assumptions, while its practical value depends on predictor quality, continuation noise,
+and total cost. The next empirical test is whether this coupling improves verified task performance
+over matched conventional predictors and additional original sampling.
+Use of generative AI tools
+OpenAI Codex assisted with drafting and revising the manuscript, preparing the LaTeX source,
+and developing the finite-model audit code. The numerical audit values were computed by the
+accompanying executable Python program. The author retains responsibility for the scientific
+content, references, and accompanying code.
+References
+Arash Ahmadian, Chris Cremer, Matthias Gallé, Marzieh Fadaee, Julia Kreutzer, Olivier Pietquin, Ahmet
+Üstün, and Sara Hooker. Back to basics: Revisiting REINFORCE style optimization for learning from
+human feedback in LLMs. arXiv:2402.14740, 2024. URL https://arxiv.org/abs/2402.14740.
+Victor Barres, Honghua Dong, Soham Ray, Xujie Si, and Karthik Narasimhan. τ 2-Bench: Evaluating
+conversational agents in a dual-control environment. arXiv:2506.07982, 2025. URL https://arxiv.org/
+abs/2506.07982.
+Lang Feng, Zhenghai Xue, Tingcong Liu, and Bo An. Group-in-group policy optimization for LLM agent
+training. arXiv:2505.10978, 2025. URL https://arxiv.org/abs/2505.10978.
+Shubham Gandhi, Saurabh Goyal, Kiran Kate, and Yara Rizk. DRACO: Fine-grained credit assignment with
+dynamic rubrics for long-horizon agent training. arXiv:2609.04094, 2026. URL https://arxiv.org/abs/
+2609.04094.
+Will Grathwohl, Dami Choi, Yuhuai Wu, Geoffrey Roeder, and David Duvenaud. Backpropagation through
+the void: Optimizing control variates for black-box gradient estimation. ICLR; arXiv:1711.00123, 2018.
+URL https://arxiv.org/abs/1711.00123.
+Shixiang Gu, Timothy Lillicrap, Zoubin Ghahramani, Richard E. Turner, and Sergey Levine. Q-Prop:
+Sample-efficient policy gradient with an off-policy critic. ICLR; arXiv:1611.02247, 2017. URL https:
+//arxiv.org/abs/1611.02247.
+Bowei He, Yankai Chen, Xiaokun Zhang, and Xue Liu. Branching policy optimization: Sandbox-native
+language agent reinforcement learning. arXiv:2607.14171, 2026. URL https://arxiv.org/abs/2607.
+14171.
+D. G. Horvitz and D. J. Thompson. A generalization of sampling without replacement from a finite universe.
+Journal of the American Statistical Association, 47(260):663–685, 1952. doi: 10.1080/01621459.1952.
+10483446.
+Yuanfan Li, Qi Zhou, Wenjing Duan, and Lu Chen. When denser credit is not enough: Evidence-calibrated
+policy optimization for long-horizon LLM agent training. arXiv:2606.05885, 2026. URL https://arxiv.
+org/abs/2606.05885.
+Huanzhi Mao, Raymond Tsao, Jingzhuo Zhou, Shishir G. Patil, and Joseph E. Gonzalez. BFCL V4 agentic,
+part 1: Web search. Gorilla project release documentation, 2025. URL https://gorilla.cs.berkeley.
+edu/blogs/15_bfcl_v4_web_search.html. Released July 17, 2025.
+Renwei Meng. Policy-conditioned counterfactual credit for verifiable reinforcement learning of long-horizon
+language agents. arXiv:2606.05263, 2026. URL https://arxiv.org/abs/2606.05263.
+10
+
+CREDO: replay-corrected credit assignment
+Preliminary technical report
+Shishir G. Patil, Huanzhi Mao, Fanjia Yan, Charlie Cheng-Jie Ji, Vishnu Suresh, Ion Stoica, and Joseph E.
+Gonzalez. The berkeley function calling leaderboard (BFCL): From tool use to agentic evaluation of
+large language models.
+In Proceedings of the 42nd International Conference on Machine Learning,
+volume 267 of Proceedings of Machine Learning Research, pages 48371–48392. PMLR, 2025. URL https:
+//proceedings.mlr.press/v267/patil25a.html.
+Carl-Erik Särndal, Bengt Swensson, and Jan Wretman. Model Assisted Survey Sampling. Springer, 1992.
+John Schulman, Filip Wolski, Prafulla Dhariwal, Alec Radford, and Oleg Klimov. Proximal policy optimization
+algorithms. arXiv:1707.06347, 2017. URL https://arxiv.org/abs/1707.06347.
+Zhihong Shao, Peiyi Wang, Qihao Zhu, Runxin Xu, Junxiao Song, Xiao Bi, Haowei Zhang, Mingchuan Zhang,
+Y. K. Li, Y. Wu, and Daya Guo. DeepSeekMath: Pushing the limits of mathematical reasoning in open
+language models. arXiv:2402.03300, 2024. URL https://arxiv.org/abs/2402.03300.
+Mohit Shridhar, Xingdi Yuan, Marc-Alexandre Côté, Yonatan Bisk, Adam Trischler, and Matthew Hausknecht.
+ALFWorld: Aligning text and embodied environments for interactive learning. arXiv:2010.03768, 2020.
+URL https://arxiv.org/abs/2010.03768.
+Harsh Trivedi, Tushar Khot, Mareike Hartmann, Ruskin Manku, Vinty Dong, Edward Li, Shashank Gupta,
+Ashish Sabharwal, and Niranjan Balasubramanian. AppWorld: A controllable world of apps and people for
+benchmarking interactive coding agents. arXiv:2407.18901, 2024. URL https://arxiv.org/abs/2407.
+18901.
+Ronald J. Williams. Simple statistical gradient-following algorithms for connectionist reinforcement learning.
+Machine Learning, 8:229–256, 1992. doi: 10.1007/BF00992696.
+An Yang, Anfeng Li, Baosong Yang, Beichen Zhang, Binyuan Hui, et al.
+Qwen3 technical report.
+arXiv:2505.09388, 2025. URL https://arxiv.org/abs/2505.09388.
+11
+
+CREDO: replay-corrected credit assignment
+Preliminary technical report
+A
+Proof details
+A.1
+Policy-gradient identity
+For a fixed task and frozen auxiliary history, the likelihood-ratio identity gives ∇θJ = E[P
+t gtR].
+Because the realized augmented transition determines the conditional continuation law and gt is
+measurable with respect to it,
+E[gtUθ(xt)] = E[gtR].
+(16)
+Since ξt contains ht and precedes the action,
+E[gtVθ(ξt)] = E
+"
+Vθ(ξt)
+X
+a
+πθ(a | ht)∇θ log πθ(a | ht)
+#
+= 0.
+(17)
+Thus E[P
+t gtCt] = ∇θJ. Proposition 1 then gives Proposition 2. For original trajectory i, its leave-
+one-out baseline depends on other, conditionally independent trajectories. Conditioning on those
+trajectories leaves the zero-score identity unchanged. Consequently E[P
+t gi,tAout
+i
+] = ∇θJ as well.
+Linearity proves the statement for a constant mixture. Choosing a data-dependent per-transition
+mixture, dividing by random action lengths, or evaluating the score under a different policy is not
+justified by this argument.
+A.2
+Variance and candidate risk
+Suppress the position index and write D = ∆−c, so that E[D] = r and E[D2] = σ2 + r2.
+Independence and S2 = S imply
+E[ bC2 | B] = c2 + 2cr + σ2 + r2
+p
+.
+(18)
+Subtracting C2 = (c + r)2 proves Eq. (13). For a fixed vector g, Cov(g bC | B) = gg⊤Var( bC | B). Its
+trace is ∥g∥2 Var( bC | B). Conditionally independent replay errors yield the sum in Eq. (14); the
+terminal part is constant given B.
+For a finite held-out frame of positions, let It indicate archive inclusion with probability qt.
+Conditional on fixed candidates fitted elsewhere,
+E
+"X
+t
+It
+qt
+wvar
+t
+(∆t −cR(xt))2
+#
+=
+X
+t
+wvar
+t
+h
+σ2
+t + (Ct −cR(xt))2i
+.
+(19)
+All candidates must share labels, qt, score norms, and reference probabilities. Dividing each empirical
+candidate score by the same observed total weight leaves its ordering unchanged. It does not make
+that ratio an unbiased risk estimate. Likewise, picking the smallest observed validation loss does
+not imply a population improvement when the candidate set or validation reuse is large.
+A.3
+Budget allocation
+Set at = ∥gt∥2et. Ignoring constants independent of p, the objective is P
+t at/pt. Its second derivative
+is 2at/p3
+t ≥0. The KKT conditions for positive at and an active budget give at/p2
+t = λℓt at interior
+positions, with clipping at the bounds. The expected-cost sum decreases monotonically with λ,
+enabling bisection. Zero-benefit positions may remain at the probability floor, and excess budget
+need not be spent once all beneficial positions saturate. Optimizing estimated quantities only
+approximately follows this oracle rule.
+12
+
+CREDO: replay-corrected credit assignment
+Preliminary technical report
+B
+Exact audit specification
+The audit has two decisions, binary actions, one intermediate binary state s ∈{0, 1}, and a Bernoulli
+terminal reward. The probability of action one is sigmoid(θf) with θ = 0.3 and fstart = 1, f0 = −0.6,
+f1 = 1.4. The intermediate state is one with probability 0.8 after action one and 0.2 after action
+zero. Terminal success probabilities are
+a = 0
+a = 1
+s = 0
+0.10
+0.55
+s = 1
+0.45
+0.90
+.
+(20)
+Enumerating (a0, s, a1, R) produces 16 original paths and J(0.3) = 0.5318009108. The action score
+is f(a −sigmoid(θf)). At each position, the two replay means follow scaled binomial distributions
+with M = 2. Uniform acquisition uses p = 0.1 and the adaptive audit uses the exact residual second
+moments, floor 0.02, and the same expected action budget 0.8. Replay costs are six actions at the
+first position and two at the terminal transition. State-copy and judge costs are absent in this
+mathematical model and are not being estimated for a real system.
+The script enumerates replay outcomes and selection indicators to compute gradient moments,
+then independently checks the variance decomposition. Its oracle and reversed-oracle predictors are
+deliberate diagnostics, not learned models. For no-correction controls, acquired labels are ignored
+while the same expected replay work is charged. The source is anc/verify_estimator.py in the
+source archive; numeric output is anc/exact_audit.json.
+C
+Implementation contract and starting configuration
+An AppWorld action is one generated and executed Python code block, regardless of how many API
+calls appear inside it. Restoration references must account for databases, Python execution context,
+history, clocks, and remaining horizon. Operational RNG metadata should support deterministic
+reconstruction checks; fresh continuation streams must sample the target conditional dynamics with-
+out resampling persistent task facts. Non-serializable execution objects can require reconstructing
+the recorded prefix in a fresh process and checking state fingerprints. Every reconstruction call
+belongs in the cost ledger.
+A starting configuration uses G = 8, α = 0.5, M = 2 per replay side, mean inclusion rate
+10%, probability floor 2%, eight initial rubric criteria, at most sixteen criteria, and up to four
+candidates per revision. These are development starting points, not empirically established optima.
+Budget-matched experiments must replace the inclusion-rate target by an explicit expected-cost
+constraint.
+For a frozen, state-scoring judge, cached post-state scores can be reused as the next pre-state
+scores only when the rubric, judge version, and scoring context match exactly. Such caching is an
+implementation option, not an assumption in the cost claims. An optional independent diagnostic
+acquisition stream with probability dt has union probability qt = 1−(1−pt)(1−dt). If union-acquired
+labels also enter the correction, the denominator must be qt, not the adaptive stream’s pt. If they
+are used only for auxiliary learning, gradient correction retains its own acquisition law.
+Finally, transient replay infrastructure failures must not be converted to terminal reward zero
+or silently removed from the selected set. Retain acquisition identities, retry under a documented
+protocol, and stop the affected training update if a valid selected label cannot be obtained. This
+requirement is distinct from a successfully executed continuation whose official task reward is zero.
+13

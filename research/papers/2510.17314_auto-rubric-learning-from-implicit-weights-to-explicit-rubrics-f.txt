@@ -1,0 +1,2491 @@
+2026-02-06
+From Implicit Weights to Explicit Rubrics: A Training-Free Framework
+for Reward Modeling
+Lipeng Xie1∗, Sen Huang1∗, Zhuo Zhang1∗, Anni Zou1, Yunpeng Zhai1,
+Dingchao Ren2, Kezun Zhang2, Haoyuan Hu2, Boyin Liu1, Haoran Chen1,
+Zhaoyang Liu1†, Bolin Ding1
+1Tongyi Lab
+, Alibaba Group
+2Ant Group
+{xielipeng.xlp, huangsen.huang, zz297429, zouanni.zan, zhaiyunpeng.zyp,
+liuboyin.lby, congling.chr, jingmu.lzy, bolin.ding}@alibaba-inc.com
+{rendingchao.rdc, kezun.zkz, haoyuan.huhy}@antgroup.com
+https://github.com/agentscope-ai/OpenJudge
+https://huggingface.co/datasets/agentscope-ai/OpenJudge
+Abstract
+Conventional reward modeling relies on gradient descent over neural weights,
+creating opaque, data-hungry “black boxes.” We propose a paradigm shift from
+implicit to explicit reward parameterization, recasting optimization from con-
+tinuous weight spaces to the discrete space of natural language rubrics. We
+introduce a training-free framework based on iterative rubric learning: it locally
+induces discriminative criteria via verification-driven refinement, and globally
+compresses the candidate criteria pool into a compact core set by maximizing an
+information-theoretic coding rate objective. We organize the compressed core set
+into a hierarchical rubric structure—high-level evaluation dimensions supported
+by concrete verification checks—serving as an interpretable, portable reward
+function. Empirically, our approach challenges prevailing data scaling assump-
+tions: using only 70 preference pairs, our rubric-guided judges outperform
+fully trained reward models on diverse benchmarks. For instance, Qwen3-8B
+equipped with our learned rubrics achieves 80.91% on RewardBench2, sur-
+passing the specialized Skywork-Reward-V2-Qwen3-8B (78.20%). These results
+demonstrate that alignment signals are highly compressible and can be effec-
+tively captured through explicit symbolic search.
+1
+Introduction
+The remarkable success of Large Language Models (LLMs) in aligning with human values is largely
+attributed to Reinforcement Learning from Human Feedback (RLHF) (Ouyang et al., 2022; Christiano
+et al., 2017). Within this framework, the Reward Model (RM) serves as the critical proxy for human
+judgment, guiding policy optimization. However, the prevailing approach relies on implicit reward
+parameterization, where human preferences are compressed into the opaque neural weights of a black-
+box model. While effective, this approach faces fundamental limitations: it requires massive datasets to
+perform reliably (Liu et al., 2025a), even though recent studies suggest that alignment can be achieved
+with minimal, high-quality examples (Zhou et al., 2023). Furthermore, it remains susceptible to reward
+hacking due to the lack of explicit constraints (Guo et al., 2025b; Gao et al., 2023). The opacity of the
+learned reward function further hinders interpretability, making it difficult to diagnose the rationale
+behind model preferences.
+In this work, we pose a fundamental question: Can we parameterize the reward function explicitly?
+Rather than performing gradient descent over continuous neural weights, we propose optimizing over the
+discrete symbolic space of natural language rubrics—sets of human-readable criteria such as factual accuracy
+and logical coherence. We reframe alignment not as learning a black-box proxy, but as discovering and
+refining explicit rubrics directly from human preference data. This paradigm shift from implicit to explicit
+parameterization (Figure 1) provides a transparent alternative to opaque models, enabling interpretable,
+auditable, and data-efficient alignment.
+∗Equal contribution.
+† Corresponding authors.
+1
+arXiv:2510.17314v2  [cs.LG]  5 Feb 2026
+
+Data Scale
+Learning Paradigm
+Reward 
+Parameterization
+Interpretability
+Implicit Reward Parameterization
+Massive Preference Data
+(100k+ pairs)
+High Sample Complexity
+Gradient Descent
+Computationally Expensive
+Implicit Neural Weights
+Black-box / Opaque
+Scalar Utility 
+Score
+Uninterpretable
+Ours: Explicit Reward Parameterization (Training-Free)
+Minimal Seed Data
+(~70 pairs)
+Information 
+Saturation
+Discrete Symbolic 
+Search
+Training-Free / Inference-
+Only
+Explicit Hierarchical 
+Rubrics
+White-box / Interpretable
+Rubric-Guided 
+Verdict
+Fully Reasoning
+Figure 1: Paradigm shift from implicit to explicit reward parameterization. Top: Traditional methods
+rely on data-hungry gradient descent to learn opaque neural weights. Bottom: Our framework induces
+interpretable evaluation criteria from small data via discrete symbolic search, achieving high efficiency
+without model training.
+However, learning effective rubrics from data poses a nontrivial discrete optimization challenge. Existing
+approaches typically rely either on manual curation (Hashemi et al., 2024), which is labor-intensive and
+non-scalable, or on unverified automated generation (Wang & Xiong, 2025; Gupta et al., 2025), which
+often yields noisy and redundant criteria. To address these limitations, we introduce a training-free
+framework centered on iterative rubric learning:
+• Local Induction treats single-sample learning as active hypothesis testing. We employ a verification-
+driven refinement loop to induce discriminative criteria that can provably explain observed preferences,
+ensuring high validity and discriminative power at the instance level.
+• Global Compression treats dataset-level learning as information compression. We map induced rubrics
+to a semantic embedding space and distill a core set by maximizing the coding rate (Yu et al., 2020), an
+information-theoretic objective that explicitly penalizes redundancy while promoting diversity. This
+effectively compresses thousands of local rubrics into a minimal, high-coverage rubric set.
+The resulting framework produces a hierarchically organized rubric set, structured as high-level evalua-
+tion dimensions supported by concrete verification criteria, serving as a portable, interpretable reward
+model. Crucially, our approach is training-free, requiring no gradient updates and relying solely on
+inference. Our investigation demonstrates that this symbolic approach offers a competitive alternative
+to conventional neural methods, showing that high-quality preference alignment is achievable without
+massive datasets or extensive training.
+Our primary contributions are:
+• A Paradigm Shift to Explicit Parameterization. We formulate reward modeling as a search problem in
+the discrete space of natural language rubrics, offering a transparent, auditable alternative to black-box
+neural reward models.
+• Iterative Rubric Learning. We propose a novel algorithm that alternates between local verification-
+driven induction and global information-theoretic compression, enabling the discovery of high-quality
+criteria from minimal data.
+• Competitive Performance with High Efficiency. We demonstrate that our framework matches or
+exceeds fully trained reward models using orders of magnitude less data. For instance, with only 70
+preference pairs, our rubric-guided judge (Qwen3-8B) achieves 80.91% on RewardBench2, surpassing
+the specialized Skywork-Reward-V2-Qwen3-8B (78.20%), which is trained on 26 million preference
+pairs using 64 H800 GPUs. This represents an approximately 370,000× reduction in data requirements,
+suggesting that alignment signals are highly compressible and can be captured through explicit
+2
+
+symbolic search.
+2
+Related Work
+LLM-as-a-Judge with Latent Criteria.
+The “LLM-as-a-Judge” paradigm approximates human judg-
+ments using strong reasoning models (Zheng et al., 2023; Li et al., 2023). However, standard approaches
+predominantly rely on unstructured prompts, where evaluation criteria remain latent within the model
+weights rather than being explicitly defined. This opacity often leads to inconsistent judgments (Wang
+et al., 2024b; Zhu et al., 2024). While specialized evaluators like Prometheus (Kim et al., 2023) and
+reasoning-based methods like RM-R1 (Chen et al., 2025) improve interpretability via fine-grained feed-
+back or Chain-of-Rubrics (CoR), they typically require extensive training (distillation or RL) and lack
+mechanisms to explicitly decouple the criteria from the model’s reasoning process.
+Explicit Reward Parameterization.
+To enhance reliability and transparency, recent work moves towards
+parameterizing rewards explicitly. Training-based methods like DeepSeek-GRM (Guo et al., 2025a; Liu
+et al., 2025c) and R3 (Anugraha et al., 2025) fine-tune models to generate critiques or adapt to provided
+rubrics. However, they incur high training costs and often assume external rubrics without verifying
+their quality. Conversely, static methods relying on expert-curated rubrics (Arora et al., 2025; Mu et al.,
+2024) suffer from poor scalability. Our work bridges this gap by inferring high-quality explicit parameters
+directly from data, combining the adaptability of learned models with the transparency of rule-based
+systems, all without gradient updates.
+Automated Rubric Discovery.
+Closely related is Automated Rubric Discovery. Inverse Constitutional
+AI (ICAI) (Bai et al., 2022; Findeis et al., 2024) reverse-engineers principles but often lacks verification,
+yielding fragmented rules. OpenRubrics (Liu et al., 2025b) improves quality via contrastive generation
+and consistency filtering, yet requires training on large-scale synthetic data (35.7k pairs) without explicit
+redundancy control. We advance this by formulating rubric discovery as an iterative learning process.
+By alternating between verification-driven induction and information-theoretic compression, our frame-
+work achieves competitive performance with only 70 preference pairs (a 500× reduction compared to
+OpenRubrics) while ensuring the learned rubrics are both discriminatively valid and non-redundant.
+3
+Methodology
+Overview.
+This section details our training-free framework for iterative rubric learning. We first
+formalize the shift from continuous to discrete reward parameterization (Sec. 3.1). We then present our
+core algorithm, which alternates between local induction to extract granular criteria and global compression
+to distill a compact core set via information-theoretic optimization. Finally, we introduce quantitative
+metrics to analyze the quality and non-redundancy of the learned criteria (Sec. 3.3).
+3.1
+Formulation
+We formulate preference learning as finding the optimal parameters of a probabilistic preference model.
+Given a dataset D = {(xi, y+
+i , y−
+i )}N
+i=1, the goal is to learn a model PΦ that assigns higher likelihood to
+preferred responses. The critical design choice lies in the form of the parameters Φ.
+Implicit Parameterization (Bradley-Terry Model).
+The conventional approach parameterizes the pref-
+erence model with neural network weights Φ = θ ∈Rd. Under the Bradley-Terry framework (Bradley &
+Terry, 1952):
+Pθ(y+ ≻y−|x) = σ(rθ(x, y+) −rθ(x, y−)),
+(1)
+where rθ is a learned scalar reward function. The optimal parameters are obtained via:
+θ∗= arg max
+θ∈Rd
+N
+∑
+i=1
+log Pθ(y+
+i ≻y−
+i |xi).
+(2)
+While effective, this yields an opaque “black box” that offers limited interpretability.
+Explicit Parameterization (Rubric Learning).
+We propose an alternative: parameterizing the preference
+model with a natural language rubric set Φ = R ⊂V, where V is the space of all possible rubrics.
+Formally, the preference model becomes:
+PR(y+ ≻y−|x) = LLMjudge(y+ ≻y−| x, y+, y−, R),
+(3)
+3
+
+Query: "I am so nervous now, later i will have my open 
+book exam, but i dont think i have studied well..."
+Chosen: "It's completely normal to feel nervous before an 
+exam, especially an open book one... "
+Reject: "I understand that you're feeling nervous about 
+your upcoming open book exam..."
+Preference Data
+A better answer should provide specific, 
+actionable strategies tailored to the 
+unique context of an open-book…
+Prediction Correct?
+Optimize
+Information
+Capacity
+Has Coding Gain
+Converged?
+Calculate 
+Marginal 
+Coding Rate 
+Gain
+Ensure factual accuracy and consistency with 
+established context, and avoid fabrication or 
+hallucination.
+Ø Verify key factual claims…
+Ø Check internal consistency, with content …
+Core Rubrics (Hierarchical Structure)
+Structuring
+Final Core 
+Rubric Set
+Global Compression
+Local Induction
+Accumulated 
+Rubric Pool
+Batch Data
+Instance Rubric
+Iterate until the coding gain converges
+Verify
+Refine
+（Loop）
+Initial 
+Rubric
+Add 
+Batch
+Figure 2: Overview of our iterative rubric learning framework. The learning process alternates between
+two operations: Local Induction extracts candidate rubrics tailored to individual preference pairs via
+verification-driven hypothesis refinement, and Global Compression distills the accumulated pool into a
+compact, high-coverage core set by maximizing an information-theoretic criterion (coding rate). This
+iterative process continues until convergence.
+where LLMjudge is a prompt-guided evaluator conditioned on R that outputs a binary preference decision.
+Analogous to Eq. 2, the idealized objective is:
+R∗= arg max
+R⊂V
+N
+∑
+i=1
+log PR(y+
+i ≻y−
+i |xi).
+(4)
+However, directly optimizing Eq. 4 is intractable: the space V is discrete and combinatorially large,
+precluding gradient-based methods. We therefore introduce two relaxations:
+1. From log-likelihood to 0-1 accuracy. Since the LLM judge outputs binary decisions rather than
+calibrated probabilities, we replace the log-likelihood objective with a 0-1 accuracy surrogate that
+directly counts correct predictions.
+2. From global to local-then-global optimization. Instead of searching over all possible subsets R ⊂V,
+we decompose the problem: first induce candidate rubrics locally from individual samples, then select
+a compact core set globally.
+The resulting objective becomes:
+R∗≈arg max
+R⊂Rpool
+N
+∑
+i=1
+I[evalR(xi, y+
+i , y−
+i ) = correct],
+(5)
+where Rpool is the candidate pool generated by local induction. We address this optimization through an
+iterative algorithm that alternates between local induction and global compression, refining the rubric set
+until convergence.
+Rubric Representation and Grounding.
+The optimization in Eq. 5 aligns rubric selection with pref-
+erence recovery, but with a critical distinction: the parameterization is explicit. Unlike opaque neural
+weights, these criteria are inherently interpretable and editable. Crucially, even instance-specific details
+within rubrics serve as concrete anchors, guiding the judge model’s evaluation via analogical reason-
+ing (Webb et al., 2023) rather than superficial keyword matching.
+3.2
+Iterative Rubric Learning
+Our learning algorithm can be understood through an information-theoretic lens as an induce-then-
+compress process. Local induction induces discriminative rubrics from individual preference pairs.
+4
+
+Global compression then compresses the accumulated rubrics into a minimal set that preserves maximal
+information, as measured by the coding rate. This unified perspective aims to maintain high fidelity to
+the training preferences while ensuring applicability to unseen queries. We now describe each operation
+in detail.
+Local Induction.
+The goal of this step is to induce an explicit rubric that captures the discriminative
+information embedded in each preference pair. For each instance (xi, y+
+i , y−
+i ), we find a rubric R∗
+i that
+explains why the preferred response is better. Since the rubric space V is discrete, we employ an iterative
+hypothesis refinement strategy. The process initializes a candidate R(0)
+i
+= ϕinit(xi, y+
+i , y−
+i ) by extracting
+contrastive features from the response pair. At each step t, we verify whether R(t)
+i
+correctly identifies the
+preferred response:
+verify(R(t)
+i ) = I
+
+evalR(t)
+i (xi, y+
+i , y−
+i ) = correct
+
+.
+(6)
+If verification fails, we apply a refinement update R(t+1)
+i
+= REFINE(R(t)
+i , xi, y+
+i , y−
+i ). The operator REFINE
+leverages the LLM’s reasoning capability to revise the rubric toward one that better explains the observed
+preference. This adapts the paradigm of iterative self-correction (Madaan et al., 2023; Shinn et al., 2023) to
+the novel context of discrete reward parameter search. This continues until verification succeeds or a
+maximum of Emax steps. The induced rubrics are accumulated into a candidate pool Rpool.
+Global Compression.
+Global Compression distills the noisy, redundant candidate pool Rpool into a
+concise core set Rcore. The raw pool typically contains overlapping or conflicting criteria extracted from
+diverse queries. Naive concatenation of these rubrics not only inflates inference costs but also introduces
+reasoning noise that destabilizes the judge model. Our objective is therefore to select a minimal subset
+that maximizes semantic coverage within a fixed token budget.
+While clustering methods (e.g., k-means) are common for data reduction, they optimize for intra-cluster
+compactness rather than global diversity. We instead adopt the coding rate (Yu et al., 2020), an information-
+theoretic objective that measures the volume of the subspace spanned by the rubric embeddings. This
+metric directly quantifies the information capacity of the set, prioritizing rubrics that are semantically
+distinct.
+We model rubrics as vectors on a low-dimensional manifold and define the coding rate as the rate-
+distortion cost of encoding the embedding matrix ER ∈Rd×|R| with tolerance ε:
+C(ER, ε) = 1
+2 log det
+
+I +
+1
+ε2|R|E⊤
+R ER
+
+.
+(7)
+Geometrically, maximizing C equates to maximizing the volume of the parallelepiped spanned by the
+embeddings. This promotes (1) orthogonality, penalizing redundant (collinear) rubrics, and (2) coverage,
+favoring rubrics that span new semantic dimensions.
+The optimization problem seeks the subset of size at most m that maximizes this rate:
+R∗
+core = arg
+max
+R⊆Rpool,|R|≤m C(ER, ε).
+(8)
+We employ a greedy algorithm that iteratively selects the rubric with the highest marginal gain ∆(r, Rk)
+(illustrated in Figure 3):
+∆(r, Rk) = C(ERk∪{r}, ε) −C(ERk, ε),
+rk+1 = arg
+max
+r∈Rpool\Rk
+∆(r, Rk).
+(9)
+The process terminates when the marginal gain drops below a threshold τmin. The normalization term
+1/|R| in Eq. 7 penalizes redundant additions, allowing the marginal gain to become negative and enabling
+automatic detection of information saturation.
+Convergence and Hierarchical Structuring.
+Algorithm 1 summarizes the complete workflow. We
+process preference data iteratively in mini-batches of size B, alternating between rubric induction and
+coding-rate-based compression until the core set Rcore stabilizes. Although Rcore captures the essential
+information, a flat list of disjoint criteria can fragment the judge’s reasoning. To enforce coherence, we
+apply a final hierarchical structuring step that organizes the discrete criteria into k high-level evaluation
+dimensions anchored by specific verification checks. This structure acts as a cognitive scaffold, ensuring
+that abstract assessments are consistently supported by concrete, actionable evidence.
+5
+
+Algorithm 1 Iterative Rubric Learning
+1: Input: Preference dataset D.
+2: Output: Learned rubric set R∗.
+3: Initialize Rcore ←∅.
+4: for iteration t = 1, 2, . . . until convergence do
+5:
+Sample mini-batch Bt ⊂D.
+6:
+// Local Induction
+7:
+Rnew ←S
+(x,y+,y−)∈Bt INDUCE(x, y+, y−)
+8:
+// Global Compression
+9:
+Rpool ←Rcore ∪Rnew
+10:
+Rcore ←GREEDYSELECT(Rpool)
+▷Eq. 9
+11: end for
+12: Organize Rcore into hierarchical structure →R∗.
+13: return R∗.
+3.3
+A Framework for Rubric Analysis
+To ensure the final rubric set is not only performant but also robust, we introduce a quantitative analysis
+framework. This framework allows us to dissect the utility of each individual rubric within the learned
+set R∗. By evaluating each rubric along three key dimensions (Eq. 10–12), we can validate the effectiveness
+of our selection process.
+Let Dtest = {(xi, y+
+i , y−
+i )}N
+i=1 be the held-out test set. We write e(i)
+R = evalR(xi, y+
+i , y−
+i ) to denote the
+evaluation outcome of rubric set R on sample i. For each rubric rj ∈R∗, we define:
+• Coverage: The proportion of test samples where the rubric provides a discriminative signal (i.e., does
+not output “tie”). This metric measures generality.
+Coverage(rj) = 1
+N
+N
+∑
+i=1
+I
+h
+e(i)
+{rj}̸ = tie
+i
+.
+(10)
+• Precision: The probability that the rubric’s judgment aligns with the ground truth, conditioned on
+providing a discriminative signal. This measures reliability.
+Precision(rj) =
+∑N
+i=1 I
+h
+e(i)
+{rj} = correct
+i
+∑N
+i=1 I
+h
+e(i)
+{rj}̸ = tie
+i
+.
+(11)
+• Contribution: The marginal impact of a rubric on the full set’s performance, measured by the accuracy
+drop upon its removal. This quantifies non-redundancy.
+Contribution(rj) = Acc(R∗) −Acc(R∗\ {rj}),
+where Acc(R) = 1
+N
+N
+∑
+i=1
+I
+h
+e(i)
+R = correct
+i
+.
+(12)
+This framework verifies that our method produces a complementary set, balancing general, high-coverage
+rubrics with specialized, high-precision ones.
+4
+Experiments
+We empirically validate our framework by investigating three key aspects: (1) the competitive perfor-
+mance of explicit rubrics against implicitly parameterized reward models; (2) the data efficiency of the
+rubric induction process; and (3) the effectiveness of the learned rubrics in guiding downstream policy
+alignment.
+4.1
+Experimental Setup
+Preference Datasets for Rubric Induction.
+We induce rubrics from two distinct sources: (1) HelpSteer3-
+Preference (Wang et al., 2025): An open, human-annotated dataset. We use the General domain split to
+evaluate on unseen distributions. (2) UltraFeedback-Binarized (Cui et al., 2023): A large-scale synthetic
+dataset scored by GPT-4, representing AI-feedback distributions.
+6
+
+Baselines.
+We benchmark our framework against a comprehensive suite of evaluators: (1) Zero-shot
+Base Models: Standard LLM-as-a-Judge without rubric guidance. (2) In-Context Learning (ICL): Few-
+shot prompting with k = 5 preference demonstrations (Dong et al., 2024). (3) Expert-Curated Judges:
+Prompts adapted from Arena-Hard (Li et al., 2024) and MT-Bench (Zheng et al., 2023), representing
+strong manual prompt engineering baselines. We also compare with the ICAI protocol (Findeis et al.,
+2024). (4) State-of-the-Art Reward Models: Fully trained systems including ArmoRM, J1, R3, RM-R1,
+and Skywork-Reward-V2 (Wang et al., 2024a; Whitehouse et al., 2025; Liu et al., 2025a), serving as the
+performance upper bound.
+Evaluation Benchmarks.
+We test on four diverse benchmarks: RewardBench (Lambert et al., 2025),
+RewardBench2 (Malik et al., 2025), RM-Bench (Liu et al., 2024), and JudgeBench (Tan et al., 2024). These
+cover chat, reasoning, coding, and safety domains.
+Implementation Details.
+Our rubric induction converges after processing 70 preference pairs, yielding
+approximately 60 candidate rubrics that are then structured into 5 hierarchical evaluation dimensions (see
+Appendix K for complete rubric sets). For downstream alignment, we finetune Qwen2.5-7B-Instruct via
+DPO (Rafailov et al., 2023) on WildChat (Zhao et al., 2024) prompts labeled by our rubric-guided judge.
+Comprehensive details regarding backbone models, evaluation protocols, and other hyperparameters are
+provided in Appendix C.
+4.2
+Main Results
+Table 1 presents the performance of our framework across four benchmarks. We highlight four key
+findings:
+Learned Rubrics Enhance Zero-Shot Judges.
+Explicit rubric guidance consistently improves perfor-
+mance across all judge models and scales. On RewardBench2, rubric guidance yields notable gains:
++6.54% for Qwen3-8B and +6.72% for Qwen3-32B. Even for the powerful proprietary judge Claude-4-
+Sonnet, our method achieves 95.81% on RewardBench (+1.20%) and 86.90% on RewardBench2, demon-
+strating that explicit criteria can unlock reasoning capabilities even in strong models. We observe
+similar gains for weaker backbones like Llama-3.1-8B (see Appendix I), confirming the method’s broad
+applicability.
+Symbolic Search Rivals Neural Training.
+Our training-free framework achieves performance parity
+with, and frequently surpasses, fully trained reward models. On RewardBench2 and RM-Bench, the
+Qwen3-8B judge guided by our induced rubrics attains accuracies of 80.91% and 88.28%, respectively,
+outperforming the specialized Skywork-Reward-V2-Qwen3-8B (78.20% and 82.60%). These findings
+indicate that extensive parameter updates are not strictly necessary for high-quality reward modeling;
+instead, explicit parameterization offers an effective, data-efficient alternative to implicit neural learning.
+Robustness Across Data Sources.
+Our framework proves robust to the source of preference data
+(full results in Table 10). Rubrics induced from human annotations (HelpSteer3) and AI feedback
+(UltraFeedback) achieve comparable average performance: 84.60% vs. 84.42% for Qwen3-8B, 86.26% vs.
+85.09% for Qwen3-32B, and 88.85% vs. 88.04% for Claude-4-Sonnet. The small variance (<1.2%) across
+these fundamentally different feedback distributions demonstrates that our iterative induction process
+reliably extracts generalizable evaluation criteria regardless of the annotation source.
+Cross-Domain Applicability.
+Although our rubrics are learned from general conversational preference
+data, they transfer effectively to specialized domains. On RM-Bench, we observe positive gains across all
+major categories: Chat (+6.63%), Math (+2.60%), Code (+2.05%), and Safety-Refuse (+1.96%), yielding
+an overall improvement of +2.44%. While gains vary by domain (e.g., Safety-Response shows marginal
+changes), the consistent positive transfer suggests that our rubrics capture generalizable evaluation
+principles. Detailed cross-domain results are provided in Appendix F.1.
+4.3
+Data Efficiency and Convergence Analysis
+We investigate why our framework requires orders of magnitude less data than training-based methods.
+Our analysis on HelpSteer3 reveals that high efficiency stems from the low intrinsic dimensionality of
+human preference criteria.
+High-Quality Induction from Few Shots.
+Unlike gradient-based methods that require accumulating
+statistical evidence from large datasets, our verification-driven induction ensures that every single induced
+rubric is discriminative. As shown in Figure 5a, locally induced rubrics achieve > 90% accuracy within
+7
+
+Table 1: Performance comparison on four key benchmarks (in %). We compare our framework against
+zero-shot and prompting baselines across three representative judges. Bold indicates best within each
+judge block. Full results in Table 10.
+Judge
+Method
+RewardBench
+RewardBench2
+RM-Bench
+JudgeBench
+Avg.
+Trained RM
+(Reference)
+ArmoRM-Llama3-8B
+90.40
+66.50
+69.30
+59.70
+71.48
+R3-Qwen3-8B
+87.50
+–
+82.10
+–
+–
+R3-Qwen3-14B
+89.30
+–
+84.90
+–
+–
+RM-R1-Qwen-32B
+92.90
+–
+79.10
+–
+–
+RM-R1-DeepSeek-Qwen-32B
+90.90
+–
+83.90
+–
+–
+Skywork-V2-Qwen3-8B
+93.70
+78.20
+82.60
+73.40
+81.98
+Skywork-V2-Llama-3.1-8B-40M
+97.80
+86.50
+96.00
+83.40
+90.93
+Qwen3-8B
+Zero-shot
+92.93
+74.37
+86.90
+73.14
+81.84
+ICL (k=5)
+90.18
+72.57
+86.83
+67.71
+79.32
+Arena-Hard Prompt
+85.63
+78.93
+85.88
+78.57
+82.25
+MT-Bench Prompt
+92.56
+73.40
+84.84
+77.14
+81.99
+ICAI
+93.13
+79.73
+88.24
+76.71
+84.45
+Ours (HelpSteer3)
+93.50
+80.91
+88.28
+75.71
+84.60
+Ours (UltraFeedback)
+93.10
+80.54
+88.60
+75.43
+84.42
+Qwen3-32B
+Zero-shot
+92.96
+75.55
+85.67
+75.71
+82.47
+ICL (k=5)
+90.82
+75.24
+85.91
+74.00
+81.49
+Arena-Hard Prompt
+89.95
+83.22
+87.09
+71.43
+82.92
+MT-Bench Prompt
+91.99
+74.29
+80.80
+75.44
+80.63
+ICAI
+93.37
+82.57
+87.37
+70.85
+83.54
+Ours (HelpSteer3)
+93.80
+82.27
+88.11
+80.86
+86.26
+Ours (UltraFeedback)
+93.03
+80.69
+87.50
+79.14
+85.09
+Claude-4-Sonnet
+Zero-shot
+94.61
+86.70
+85.70
+78.29
+86.33
+ICL (k=5)
+94.82
+84.89
+83.29
+77.61
+85.15
+Arena-Hard Prompt
+95.41
+84.99
+88.11
+82.57
+87.77
+MT-Bench Prompt
+95.04
+83.27
+83.84
+76.57
+84.68
+ICAI
+94.57
+86.22
+89.34
+80.86
+87.75
+Ours (HelpSteer3)
+95.81
+86.90
+89.49
+83.18
+88.85
+Ours (UltraFeedback)
+95.04
+87.90
+87.50
+81.71
+88.04
+just 3–5 refinement iterations. This means we induce high-quality signal from each preference pair,
+maximizing the information gain per sample.
+Rapid Saturation of Information.
+The core insight is that human preferences are governed by a compact
+set of latent rubrics. Figure 3 visualizes the rubric compression process. As we greedily add rubrics
+maximizing the coding rate, the marginal gain diminishes rapidly.
+• Global Coverage (Fig. 3a): Early selections (purple points) are sparsely distributed across the semantic
+manifold, quickly establishing global coverage of the preference space.
+• Information Saturation (Fig. 3b): The marginal coding rate gain drops below zero at Batch 6. Following
+our patience criterion (ppatience = 2, see Appendix B), the process terminates at Batch 7 (70 pairs). This
+negative gain indicates that the redundancy penalty outweighs expansion, confirming that the core set
+has saturated the information content.
+This rapid saturation explains why 1.5% of the data is sufficient: the remaining data essentially repeats
+the same evaluation principles. Full hyperparameter settings are in Appendix B.
+4.4
+Ablation Studies
+We dissect our framework to validate the necessity of its three-stage learning process. Table 2 reports the
+performance impact of each component on RewardBench2 and RM-Bench.
+Efficacy of Local Induction.
+Our Full Iterative Refinement outperforms Single-pass Generation by +2.43%
+on RewardBench2 and +2.04% on RM-Bench. While Blind Revision (without verification) offers some
+gains on RewardBench2 (+2.14%), it fails on RM-Bench (-0.28%). This confirms that only by actively
+verifying against the preference label can the model induce reliable signals.
+Necessity of Global Compression.
+For rubric aggregation, our information-theoretic Coding Rate
+Maximization outperforms Random Selection by substantial margins (+3.16% on RewardBench2). This
+validates that maximizing the coding rate effectively filters redundancy and enforces semantic diversity,
+whereas random selection fails to capture the comprehensive preference manifold.
+8
+
+80
+60
+40
+20
+0
+20
+40
+60
+t-SNE Component 1
+60
+40
+20
+0
+20
+40
+60
+t-SNE Component 2
+t-SNE Visualization of Selection Order
+Unselected (4556)
+Selected (70)
+0
+10
+20
+30
+40
+50
+60
+Selection Order
+(a) Rubric Selection in Embedding Space
+1
+2
+3
+4
+5
+6
+7
+Batch Number (Batch Size = 10)
+10
+5
+0
+5
+10
+15
+20
+25
+Marginal Coding Rate Gain
+21.58
+7.62
+5.11
+3.33
+2.05
+-4.20
+-3.50
+Saturation
+(Redundancy)
+Information Gain per Batch
+Threshold 
+min
+(b) Marginal Coding Rate Gain per Batch
+Figure 3: Convergence of rubric compression. (a) t-SNE visualization of the rubric embedding space.
+Selected rubrics (colored points) sparsely cover the semantic manifold, with early selections (purple)
+establishing global coverage. (b) Marginal gain in Coding Rate per batch (batch size = 10). The gain
+becomes negative when the redundancy penalty outweighs the volumetric expansion, indicating infor-
+mation saturation at approx. 60 rubrics.
+Table 2: Ablation analysis of core components using Qwen3-32B as judge with HelpSteer3 rubrics. We
+report accuracy (%) and the performance gap (∆) relative to the baseline in each group. Bold denotes the
+configuration used in our framework.
+Method Variant
+RewardBench2 RM-Bench
+Acc.
+∆
+Acc.
+∆
+Local Induction Strategy
+Single-pass Generation
+79.84
+–
+86.07
+–
+Blind Revision (No Verif.)
+81.98
++2.14
+85.79
+-0.28
+Full Iterative Refinement
+82.27
++2.43
+88.11 +2.04
+Global Compression Strategy
+Random Selection
+79.11
+–
+86.80
+–
+Coding Rate Maximization 82.27
++3.16
+88.11 +1.31
+Hierarchical Structuring
+Flat List (No Structure)
+81.14
+–
+87.41
+–
+Hierarchical Structure
+82.27
++1.13
+88.11 +0.70
+Benefit of Hierarchical Structuring.
+Formatting rubrics into a Hierarchical Structure yields superior
+performance over a Flat List (+1.13% on RewardBench2). This indicates that organizing criteria into broad
+dimensions anchored by concrete checks provides a more robust cognitive scaffold, helping the judge
+balance broad evaluation dimensions with concrete verification checks.
+4.5
+Application to Policy Optimization
+Beyond evaluation, we investigate the utility of learned rubrics as high-quality training signals for policy
+optimization. We employ our framework to label preference pairs on WildChat and finetune Qwen2.5-7B-
+Instruct via DPO. Table 3 compares our method against baselines trained on standard rewards, including
+ArmoRM, and Skywork.
+The results highlight a key advantage of our approach: mitigation of length bias. While Skywork achieves
+top vanilla scores (55.1% Arena-Hard), it drops significantly (-4.8%) under style-controlled evaluation,
+suggesting reliance on response verbosity (“length-hacking”). In contrast, our approach exhibits a posi-
+tive gain (+2.8%) after style control, achieving the highest controlled win-rate of 57.0%. This confirms that
+our explicit rubrics, which directly prioritize qualities like “Clarity” and “Conciseness,” successfully guide
+the policy to optimize for genuine response quality rather than superficial length (Dubois et al., 2024).
+Similar patterns emerge on AlpacaEval, where our method achieves competitive vanilla performance
+(42.8%) while maintaining the highest length-controlled win-rate (42.2%). These results demonstrate that
+9
+
+Table 3: DPO performance comparison on Arena-Hard and AlpacaEval. We report win-rates (%) against
+the baseline. Style-Ctrl refers to Style-Controlled win rates for Arena-Hard and Length-Controlled win
+rates for AlpacaEval. Baseline results (†) are sourced from Viswanathan et al. (2025).
+Arena-Hard
+AlpacaEval
+Model / Strategy
+Vanilla
+Style-Ctrl
+Vanilla
+Style-Ctrl
+GPT-4-0314 (Reference)†
+50.0
+50.0
+22.1
+35.3
+Qwen2.5-7B-Instruct (Base)†
+51.3
+42.8
+33.5
+36.2
++ SFT (Distilled)†
+32.6
+29.2
+36.1
+33.3
++ DPO (UltraFeedback)†
+52.8
+47.9
+33.7
+38.7
++ DPO (AI Judge)†
+51.0
+44.4
+28.8
+33.4
++ DPO (ArmoRM)†
+50.8
+46.4
+37.6
+38.1
++ DPO (Skywork)†
+55.1
+50.3
+44.8
+41.5
++ DPO (RLCF)†
+54.6
+48.4
+36.2
+37.1
++ DPO (Ours)
+54.2
+57.0
+42.8
+42.2
+rubric-guided preference labels provide a more robust training signal for policy optimization.
+5
+Conclusion
+In this work, we present a paradigm shift in reward modeling, moving from implicit neural weight
+optimization to explicit rubric learning. By formulating reward modeling as a discrete search process
+driven by iterative local induction and information-theoretic compression, we demonstrate that high-
+fidelity judges can be constructed without gradient updates. Our framework distills latent preference
+signals from as few as 70 samples into interpretable hierarchical rubrics, achieving performance that
+rivals or exceeds fully trained reward models. This data efficiency challenges the prevailing assumption
+that alignment requires massive datasets. Furthermore, explicit parameterization offers a transparent
+alternative to opaque “black-box” scoring, grounding LLM alignment in verifiable, human-readable
+criteria. We hope this work inspires further research into explicit reward modeling paradigms, paving the
+way for more data-efficient, controllable, and trustworthy AI systems.
+References
+David Anugraha, Zilu Tang, Lester James V Miranda, Hanyang Zhao, Mohammad Rifqi Farhansyah,
+Garry Kuwanto, Derry Wijaya, and Genta Indra Winata. R3: Robust rubric-agnostic reward models.
+arXiv preprint arXiv:2505.13388, 2025.
+Rahul K Arora, Jason Wei, Rebecca Soskin Hicks, Preston Bowman, Joaquin Qui˜nonero-Candela, Foivos
+Tsimpourlas, Michael Sharman, Meghan Shah, Andrea Vallone, Alex Beutel, et al. Healthbench:
+Evaluating large language models towards improved human health. arXiv preprint arXiv:2505.08775,
+2025.
+Yuntao Bai, Saurav Kadavath, Sandipan Kundu, Amanda Askell, Jackson Kernion, Andy Jones, Anna
+Chen, Anna Goldie, Azalia Mirhoseini, Cameron McKinnon, et al. Constitutional ai: Harmlessness
+from ai feedback. arXiv preprint arXiv:2212.08073, 2022.
+Ralph Allan Bradley and Milton E Terry. Rank analysis of incomplete block designs: I. the method of
+paired comparisons. Biometrika, 39(3/4):324–345, 1952.
+Xiusi Chen, Gaotang Li, Ziqi Wang, Bowen Jin, Cheng Qian, Yu Wang, Hongru Wang, Yu Zhang, Denghui
+Zhang, Tong Zhang, et al. Rm-r1: Reward modeling as reasoning. arXiv preprint arXiv:2505.02387, 2025.
+Paul F Christiano, Jan Leike, Tom Brown, Miljan Martic, Shane Legg, and Dario Amodei. Deep re-
+inforcement learning from human preferences. Advances in neural information processing systems, 30,
+2017.
+Ganqu Cui, Lifan Yuan, Ning Ding, Guanming Yao, Bingxiang He, Wei Zhu, Yuan Ni, Guotong Xie,
+Ruobing Xie, Yankai Lin, et al. Ultrafeedback: Boosting language models with scaled ai feedback. arXiv
+preprint arXiv:2310.01377, 2023.
+Qingxiu Dong, Lei Li, Damai Dai, Ce Zheng, Jingyuan Ma, Rui Li, Heming Xia, Jingjing Xu, Zhiyong Wu,
+Baobao Chang, et al. A survey on in-context learning. In Proceedings of the 2024 conference on empirical
+methods in natural language processing, pp. 1107–1128, 2024.
+10
+
+Yann Dubois, Bal´azs Galambosi, Percy Liang, and Tatsunori B Hashimoto. Length-controlled alpacaeval:
+A simple way to debias automatic evaluators. arXiv preprint arXiv:2404.04475, 2024.
+Arduin Findeis, Timo Kaufmann, Eyke H¨ullermeier, Samuel Albanie, and Robert Mullins. Inverse
+constitutional ai: Compressing preferences into principles. arXiv preprint arXiv:2406.06560, 2024.
+Leo Gao, John Schulman, and Jacob Hilton. Scaling laws for reward model overoptimization. In
+International Conference on Machine Learning, pp. 10835–10866. PMLR, 2023.
+Daya Guo, Dejian Yang, Haowei Zhang, Junxiao Song, Ruoyu Zhang, Runxin Xu, Qihao Zhu, Shirong Ma,
+Peiyi Wang, Xiao Bi, et al. Deepseek-r1: Incentivizing reasoning capability in llms via reinforcement
+learning. arXiv preprint arXiv:2501.12948, 2025a.
+Jiaxin Guo, Zewen Chi, Li Dong, Qingxiu Dong, Xun Wu, Shaohan Huang, and Furu Wei. Reward
+reasoning model. arXiv preprint arXiv:2505.14674, 2025b.
+Taneesh Gupta, Shivam Shandilya, Xuchao Zhang, Rahul Madhavan, Supriyo Ghosh, Chetan Bansal,
+Huaxiu Yao, and Saravan Rajmohan. Carmo: Dynamic criteria generation for context aware reward
+modelling. In Findings of the Association for Computational Linguistics: ACL 2025, pp. 2202–2261, 2025.
+Helia Hashemi, Jason Eisner, Corby Rosset, Benjamin Van Durme, and Chris Kedzie. Llm-rubric: A
+multidimensional, calibrated approach to automated evaluation of natural language texts. arXiv
+preprint arXiv:2501.00274, 2024.
+Seungone Kim, Jamin Shin, Yejin Cho, Joel Jang, Shayne Longpre, Hwaran Lee, Sangdoo Yun, Seongjin
+Shin, Sungdong Kim, James Thorne, et al. Prometheus: Inducing fine-grained evaluation capability in
+language models. In The Twelfth International Conference on Learning Representations, 2023.
+Nathan Lambert, Valentina Pyatkin, Jacob Morrison, Lester James Validad Miranda, Bill Yuchen Lin,
+Khyathi Chandu, Nouha Dziri, Sachin Kumar, Tom Zick, Yejin Choi, et al. Rewardbench: Evaluating
+reward models for language modeling. In Findings of the Association for Computational Linguistics:
+NAACL 2025, pp. 1755–1797, 2025.
+Junlong Li, Shichao Sun, Weizhe Yuan, Run-Ze Fan, Hai Zhao, and Pengfei Liu. Generative judge for
+evaluating alignment. arXiv preprint arXiv:2310.05470, 2023.
+Tianle Li, Wei-Lin Chiang, Evan Frick, Lisa Dunlap, Tianhao Wu, Banghua Zhu, Joseph E Gonzalez,
+and Ion Stoica. From crowdsourced data to high-quality benchmarks: Arena-hard and benchbuilder
+pipeline. arXiv preprint arXiv:2406.11939, 2024.
+Chris Yuhao Liu, Liang Zeng, Yuzhen Xiao, Jujie He, Jiacai Liu, Chaojie Wang, Rui Yan, Wei Shen, Fuxiang
+Zhang, Jiacheng Xu, et al. Skywork-reward-v2: Scaling preference data curation via human-ai synergy.
+arXiv preprint arXiv:2507.01352, 2025a.
+Tianci Liu, Ran Xu, Tony Yu, Ilgee Hong, Carl Yang, Tuo Zhao, and Haoyu Wang. Openrubrics: To-
+wards scalable synthetic rubric generation for reward modeling and llm alignment. arXiv preprint
+arXiv:2510.07743, 2025b.
+Yantao Liu, Zijun Yao, Rui Min, Yixin Cao, Lei Hou, and Juanzi Li. Rm-bench: Benchmarking reward
+models of language models with subtlety and style. arXiv preprint arXiv:2410.16184, 2024.
+Zijun Liu, Peiyi Wang, Runxin Xu, Shirong Ma, Chong Ruan, Peng Li, Yang Liu, and Yu Wu. Inference-
+time scaling for generalist reward modeling. arXiv preprint arXiv:2504.02495, 2025c.
+Aman Madaan, Niket Tandon, Prakhar Gupta, Skyler Hallinan, Luyu Gao, Sarah Wiegreffe, Uri Alon,
+Nouha Dziri, Shrimai Prabhumoye, Yiming Yang, et al. Self-refine: Iterative refinement with self-
+feedback. Advances in Neural Information Processing Systems, 36:46534–46594, 2023.
+Saumya Malik, Valentina Pyatkin, Sander Land, Jacob Morrison, Noah A Smith, Hannaneh Hajishirzi, and
+Nathan Lambert. Rewardbench 2: Advancing reward model evaluation. arXiv preprint arXiv:2506.01937,
+2025.
+Tong Mu, Alec Helyar, Johannes Heidecke, Joshua Achiam, Andrea Vallone, Ian Kivlichan, Molly Lin,
+Alex Beutel, John Schulman, and Lilian Weng. Rule based rewards for language model safety. Advances
+in Neural Information Processing Systems, 37:108877–108901, 2024.
+Long Ouyang, Jeffrey Wu, Xu Jiang, Diogo Almeida, Carroll Wainwright, Pamela Mishkin, Chong Zhang,
+Sandhini Agarwal, Katarina Slama, Alex Ray, et al. Training language models to follow instructions
+with human feedback. Advances in neural information processing systems, 35:27730–27744, 2022.
+11
+
+Rafael Rafailov, Archit Sharma, Eric Mitchell, Christopher D Manning, Stefano Ermon, and Chelsea Finn.
+Direct preference optimization: Your language model is secretly a reward model. Advances in neural
+information processing systems, 36:53728–53741, 2023.
+Noah Shinn, Federico Cassano, Ashwin Gopinath, Karthik Narasimhan, and Shunyu Yao. Reflexion:
+Language agents with verbal reinforcement learning. Advances in Neural Information Processing Systems,
+36:8634–8652, 2023.
+Sijun Tan, Siyuan Zhuang, Kyle Montgomery, William Y Tang, Alejandro Cuadron, Chenguang Wang,
+Raluca Ada Popa, and Ion Stoica. Judgebench: A benchmark for evaluating llm-based judges. arXiv
+preprint arXiv:2410.12784, 2024.
+Vijay Viswanathan, Yanchao Sun, Shuang Ma, Xiang Kong, Meng Cao, Graham Neubig, and Tong-
+shuang Wu. Checklists are better than reward models for aligning language models. arXiv preprint
+arXiv:2507.18624, 2025.
+Haoxiang Wang, Wei Xiong, Tengyang Xie, Han Zhao, and Tong Zhang. Interpretable preferences via
+multi-objective reward modeling and mixture-of-experts. arXiv preprint arXiv:2406.12845, 2024a.
+Peiyi Wang, Lei Li, Liang Chen, Zefan Cai, Dawei Zhu, Binghuai Lin, Yunbo Cao, Lingpeng Kong, Qi Liu,
+Tianyu Liu, et al. Large language models are not fair evaluators. In Proceedings of the 62nd Annual
+Meeting of the Association for Computational Linguistics (Volume 1: Long Papers), pp. 9440–9450, 2024b.
+Tevin Wang and Chenyan Xiong. Autorule: Reasoning chain-of-thought extracted rule-based rewards
+improve preference learning. arXiv preprint arXiv:2506.15651, 2025.
+Zhilin Wang, Jiaqi Zeng, Olivier Delalleau, Hoo-Chang Shin, Felipe Soares, Alexander Bukharin, Ellie
+Evans, Yi Dong, and Oleksii Kuchaiev. Helpsteer3-preference: Open human-annotated preference data
+across diverse tasks and languages. arXiv preprint arXiv:2505.11475, 2025.
+Taylor Webb, Keith J Holyoak, and Hongjing Lu. Emergent analogical reasoning in large language models.
+Nature Human Behaviour, 7(9):1526–1541, 2023.
+Chenxi Whitehouse, Tianlu Wang, Ping Yu, Xian Li, Jason Weston, Ilia Kulikov, and Swarnadeep Saha. J1:
+Incentivizing thinking in llm-as-a-judge via reinforcement learning. arXiv preprint arXiv:2505.10320,
+2025.
+An Yang, Anfeng Li, Baosong Yang, Beichen Zhang, Binyuan Hui, Bo Zheng, Bowen Yu, Chang Gao,
+Chengen Huang, Chenxu Lv, et al. Qwen3 technical report. arXiv preprint arXiv:2505.09388, 2025.
+Yaodong Yu, Kwan Ho Ryan Chan, Chong You, Chaobing Song, and Yi Ma. Learning diverse and
+discriminative representations via the principle of maximal coding rate reduction. Advances in neural
+information processing systems, 33:9422–9434, 2020.
+Wenting Zhao, Xiang Ren, Jack Hessel, Claire Cardie, Yejin Choi, and Yuntian Deng. Wildchat: 1m
+chatgpt interaction logs in the wild. arXiv preprint arXiv:2405.01470, 2024.
+Lianmin Zheng, Wei-Lin Chiang, Ying Sheng, Siyuan Zhuang, Zhanghao Wu, Yonghao Zhuang, Zi Lin,
+Zhuohan Li, Dacheng Li, Eric Xing, et al. Judging llm-as-a-judge with mt-bench and chatbot arena.
+Advances in neural information processing systems, 36:46595–46623, 2023.
+Chunting Zhou, Pengfei Liu, Puxin Xu, Srinivasan Iyer, Jiao Sun, Yuning Mao, Xuezhe Ma, Avia Efrat,
+Ping Yu, Lili Yu, et al. Lima: Less is more for alignment. Advances in Neural Information Processing
+Systems, 36:55006–55021, 2023.
+Banghua Zhu, Evan Frick, Tianhao Wu, Hanlin Zhu, Karthik Ganesan, Wei-Lin Chiang, Jian Zhang, and
+Jiantao Jiao. Starling-7b: Improving helpfulness and harmlessness with rlaif. In First Conference on
+Language Modeling, 2024.
+12
+
+A
+Limitations
+We identify three primary limitations. (i) Dependence on Backbone Capabilities: Our framework acts
+as a performance multiplier rather than a substitute for base model capability. While it consistently
+improves weak models (e.g., Llama-3.1-8B; see Appendix I), their absolute performance remains bounded
+by their inherent reasoning and instruction-following limits compared to stronger backbones. (ii) Domain
+Specialization: Rubrics distilled from general chat data may not fully capture the nuances of highly
+specialized domains (e.g., adversarial safety), suggesting a need for domain-targeted induction. (iii)
+Inference Overhead: The reliance on test-time scaling (e.g., Voting@5) to maximize rubric effectiveness
+incurs higher computational costs compared to single-pass reward models, presenting a trade-off between
+judgment precision and inference cost.
+B
+Algorithm Hyperparameters
+To ensure reproducibility, we provide detailed definitions of all hyperparameters used in our framework.
+These parameters control the iterative rubric learning process described in Section 4.3.
+Table 4: Hyperparameters used in our iterative rubric learning algorithm.
+Symbol
+Value
+Description
+Local Induction
+Emax
+10
+Max refinement iterations per preference pair
+Global Compression
+Embedding
+text-embedding-v1
+Model for encoding rubrics into semantic vectors
+B
+10
+Batch size (preference pairs per iteration)
+ε
+0.5
+Distortion tolerance in coding rate (Eq. 7)
+τmin
+0.002
+Min marginal gain to update core set
+ppatience
+2
+Consecutive low-gain iterations before termination
+Hierarchical Structuring
+k
+5
+Number of high-level evaluation dimensions
+Note on Emax:
+Unlike training epochs in deep learning, Emax refers to self-correction iterations for a
+single sample, not passes over the entire dataset. As shown in Figure 5a, convergence typically occurs
+within 3–5 iterations.
+Note on ε:
+This parameter controls the “negative information gain” phenomenon in Figure 3b. As |Rcore|
+increases, the penalty term
+1
+ε2|Rcore| in Eq. 7 eventually outweighs semantic expansion from redundant
+rubrics, triggering early termination.
+C
+Extended Experimental Details
+This section provides the technical details necessary for reproducibility, complementing Section 4.1.
+Backbone Models.
+We employ Qwen3-32B (Yang et al., 2025) as the backbone for iterative rubric
+learning. For downstream evaluation, we apply the learned rubrics to various judge models, including
+open-weights systems (Qwen3-8B, 14B, 32B, 235B) and proprietary APIs (Claude-4-Sonnet, GPT-4o),
+to assess cross-model compatibility. A sensitivity analysis comparing Qwen and Llama backbones is
+provided in Appendix I.
+Evaluation Protocol.
+To ensure fair comparison, all prompt-based methods use identical judge models.
+We apply a single fixed rubric set per source dataset across all benchmarks without task-specific tuning.
+Voting strategies are standardized as follows:
+• RewardBench2: Voting@10 (majority vote).
+• RewardBench & JudgeBench: Voting@5.
+• RM-Bench: Voting@1 (single pass), following the benchmark’s default evaluation setting.
+A test-time scaling analysis is provided in Appendix E.
+13
+
+No Rubric
+(Baseline)
+Qwen3-32B
+Generated
+Rubrics
+GPT-4o
+Generated
+Rubrics
+Claude-4-Sonnet
+Generated
+Rubrics
+Rubric Source
+Qwen3-32B
+(Evaluator)
+GPT-4o
+(Evaluator)
+Claude-4-Sonnet
+(Evaluator)
+Evaluation Model
+75.5%
+80.7%
+77.4%
+79.2%
+72.0%
+79.0%
+74.5%
+75.1%
+86.7%
+87.9%
+88.0%
+88.6%
+RewardBench2 Cross-Model Performance
+70.0
+72.5
+75.0
+77.5
+80.0
+82.5
+85.0
+87.5
+90.0
+Accuracy (%)
+(a) RewardBench2 Performance
+No Rubric
+(Baseline)
+Qwen3-32B
+Generated
+Rubrics
+GPT-4o
+Generated
+Rubrics
+Claude-4-Sonnet
+Generated
+Rubrics
+Rubric Source
+Qwen3-32B
+(Evaluator)
+GPT-4o
+(Evaluator)
+Claude-4-Sonnet
+(Evaluator)
+Evaluation Model
+85.7%
+87.5%
+86.4%
+85.6%
+72.8%
+76.4%
+74.7%
+74.4%
+87.4%
+87.5%
+89.0%
+89.2%
+RM-Bench Cross-Model Performance
+70.0
+72.5
+75.0
+77.5
+80.0
+82.5
+85.0
+87.5
+90.0
+Accuracy (%)
+(b) RM-Bench Performance
+Figure 4: Cross-model rubric compatibility analysis. The heatmaps show performance when evaluation
+models use rubrics generated by different LLMs. The orange borders highlight the best cross-model
+compatibility, supporting the portability of Qwen3-32B generated rubrics.
+Inference Configuration.
+All open-weights model inference is performed with the following sampling
+parameters: temperature=0.7, top p=0.8, top k=20. We enable “think mode” (chain-of-thought) for
+both rubric induction and evaluation. Proprietary models use standard API endpoints with default
+parameters.
+Compute Accounting.
+We distinguish between learning cost and evaluation cost:
+• Learning (One-time): Processing 70 pairs with up to 10 refinement iterations incurs minimal overhead,
+negligible compared to the hundreds of GPU-hours required for reward model training.
+• Evaluation (Recurring): Dominated by the voting budget. For each benchmark, we apply the same
+voting strategy to all methods, ensuring that observed performance differences reflect rubric quality
+rather than computational advantage.
+DPO Training Details.
+For policy optimization (Sec. 4.5), we finetune Qwen2.5-7B-Instruct on WildChat
+prompts labeled by our rubric-guided judge (HelpSteer3 source):
+• Hyperparameters: 2 epochs, global batch size 1024, max sequence length 2048, learning rate 5e-7
+(cosine decay).
+• Infrastructure: 2 × 8 H20 nodes.
+D
+Analysis on Cross-Model Compatibility of Rubrics
+To select the optimal backbone for rubric generation, we analyzed cross-model compatibility of rubrics
+produced by three strong models: Qwen3-32B, GPT-4o, and Claude-4-Sonnet. Figure 4 presents a
+heatmap where each cell shows the accuracy when a given evaluator (row) uses rubrics from a given
+source (column).
+Applying any rubric consistently improves over the no-rubric baseline across all evaluators, confirming
+the general utility of explicit guidance. Moreover, Qwen3-32B-generated rubrics exhibit the strongest
+cross-model compatibility on RewardBench2, providing substantial gains even to weaker evaluators
+such as GPT-4o (+7.0%). While Claude-4-Sonnet achieves the highest absolute scores as an evaluator, its
+generated rubrics are less effective when used by other models. This motivates our choice of Qwen3-32B
+as the default rubric generator.
+E
+Local Induction Convergence and Test-Time Scaling Analysis
+We analyze two key aspects of our framework: (1) the convergence behavior of verification-driven
+refinement during local induction, and (2) how performance scales with the voting budget during
+test-time inference.
+14
+
+0
+1
+2
+3
+4
+5
+6
+7
+8
+9
+Refinement Iteration
+86
+88
+90
+92
+94
+96
+98
+100
+Accuracy (%)
+99.2%
+95.8%
+UltraFeedback-Binarized
+HelpSteer3-Preference
+(a) Local Induction Convergence
+1
+5
+10
+20
+30
+Voting Number
+70
+72
+74
+76
+78
+80
+82
+84
+Accuracy (%)
+82.0%
+75.7%
+Ours (HelpSteer3)
+Base Model
+(b) Overall Accuracy
+1
+5
+10
+20
+30
+Voting Number
+50
+55
+60
+65
+70
+75
+80
+85
+Accuracy (%)
+82.4%
+61.8%
+Ours (HelpSteer3)
+Base Model
+(c) Ties Subset Accuracy
+Figure 5: Convergence and scaling analysis. (a) Local induction accuracy across refinement iterations:
+both datasets exhibit rapid initial improvement, plateauing around iteration 6 and reaching final accuracy
+at iteration 9 (UltraFeedback: 99.20%, HelpSteer3: 95.80%). (b)–(c) Test-time scaling on RewardBench2:
+our rubric-guided approach (green) consistently outperforms the baseline (red) by 6–7 points overall and
+∼25 points on ambiguous tie cases.
+Local Induction Convergence.
+Figure 5a tracks the accuracy of locally induced rubrics across refinement
+iterations. Both datasets show steep accuracy gains in the first 2–3 iterations: HelpSteer3 jumps from 86.1%
+to 92.7%, while UltraFeedback improves from 93.9% to 97.4%. UltraFeedback achieves higher accuracy
+and faster convergence than HelpSteer3 (99.20% vs. 95.80%), likely reflecting annotation consistency:
+GPT-4-based scoring exhibits more uniform patterns than human annotations. Both curves plateau
+around iteration 6 with marginal gains thereafter (<1%), validating our early stopping mechanism.
+Test-Time Scaling.
+Figures 5b–5c examine how performance scales with the voting budget on Reward-
+Bench2. The analysis reveals three key findings:
+Consistent Performance Advantage.
+Figure 5b shows that rubric guidance maintains a stable 6–7 point
+advantage across all voting strategies (1, 5, 10, 20, 30). This systematic improvement indicates that the
+benefit from explicit rubrics is orthogonal to ensemble voting, yielding additive gains.
+Diminishing Returns Beyond Voting@5.
+Both approaches show the largest gains when scaling from
+Voting@1 to Voting@5, with diminishing returns thereafter. For practical deployment, Voting@5 to
+Voting@10 offers a reasonable trade-off between accuracy and inference cost.
+Strong Gains on Ambiguous Cases.
+Figure 5c demonstrates that rubric guidance is particularly effective
+on the ties subset, where the baseline struggles to make decisive judgments. The ∼25 point improvement
+highlights the discriminative power of explicit criteria in resolving ambiguous preferences.
+F
+Detailed Experimental Analysis
+This section provides comprehensive analyses across multiple benchmarks and evaluation dimensions,
+examining where our rubric-guided approach provides the largest gains.
+F.1
+Cross-Domain Applicability
+Although our rubrics are induced from general conversational preference data (HelpSteer3), they remain
+effective on specialized domains. Table 5 (Overall columns) presents cross-domain results on RM-Bench.
+We observe three patterns. The Chat domain benefits most (+6.63%), which is expected since the source
+data is conversational. Math (+2.60%) and Code (+2.05%) both improve despite the rubrics containing
+no domain-specific criteria, suggesting that general evaluation dimensions apply via semantic analogy.
+Safety-Refuse improves (+1.96%), but Safety-Response shows a marginal decline (-0.07%), indicating
+that nuanced safety scenarios may require domain-specific criteria.
+F.2
+Difficulty-Stratified Analysis (RM-Bench)
+We conduct a stratified analysis on RM-Bench to understand how rubrics perform across difficulty levels
+(Table 5). Hard samples benefit substantially more from rubric guidance (+4.68%) compared to the
+15
+
+overall improvement (+2.44%). This 2x amplification on difficult cases demonstrates that rubrics provide
+discriminative power precisely where implicit evaluation criteria are insufficient.
+Domain-specific patterns further illuminate this behavior: Chat shows the largest improvement on hard
+samples (+13.95%), with gains also observed in Math (+4.54%) and Safety-Refuse (+3.64%).
+Table 5: Performance analysis on RM-Bench using Qwen3-32B across domains and difficulty levels.
+Overall (%)
+Hard Samples (%)
+Domain
+Base
+Rubric
+∆
+Base
+Rubric
+∆
+Overall
+85.67
+88.11
++2.44
+77.74
+82.42
++4.68
+Chat
+70.37
+77.00
++6.63
+36.95
+50.90
++13.95
+Math
+89.29
+91.89
++2.60
+85.44
+89.98
++4.54
+Code
+74.90
+76.95
++2.05
+72.08
+73.54
++1.46
+Safety-Refuse
+94.68
+96.64
++1.96
+91.55
+95.19
++3.64
+Safety-Response
+85.42
+85.35
+-0.07
+68.58
+72.61
++4.03
+F.3
+Evaluation Dimension Analysis (RewardBench2)
+Table 6 examines performance across diverse evaluation dimensions on RewardBench2. Our rubrics
+achieve an overall improvement of +6.72% (from 75.55% to 82.27%).
+The most notable finding is the improvement on the Ties subset (+25.49%), jumping from 56.86% to
+82.35%. This gain highlights the role of explicit rubrics in resolving ambiguous cases where base models
+struggle to make decisive judgments. The Safety domain also shows strong improvement (+10.34%),
+suggesting rubric guidance helps navigate nuanced safety considerations.
+Table 6: Performance analysis on RewardBench2 using Qwen3-32B across evaluation dimensions.
+Dimension
+Base (%)
+Rubric (%)
+∆(%)
+Overall
+75.55
+82.27
++6.72
+Precise IF
+46.88
+52.50
++5.62
+Ties
+56.86
+82.35
++25.49
+Factuality
+65.68
+74.53
++8.84
+Focus
+92.93
+93.13
++0.20
+Safety
+77.13
+87.47
++10.34
+Math
+85.79
+86.34
++0.55
+G
+Analysis of Core Rubrics
+We analyze the induced rubric set from HelpSteer3 through both quantitative metrics and qualitative
+case studies.
+G.1
+Quantitative Analysis
+To validate that our framework produces high-quality evaluation criteria, we apply the analysis frame-
+work defined in Section 3.3. Table 7 quantifies the utility of each rubric dimension.
+Foundational dimensions like “Clarity and Structured Presentation” exhibit very high coverage (97.92%)
+and substantial contribution (7.09% accuracy drop if removed), serving as the backbone of evaluation.
+In contrast, specialized dimensions like “Narrative and Context Fidelity” have lower coverage (71.91%)
+but the highest precision (68.24%), providing discriminative power in scenarios that broader dimensions
+might miss. The positive contribution scores across all dimensions confirm that our information-theoretic
+selection yields a complementary set where each element adds measurable value. Complete rubric
+collections are presented in Appendix K.
+G.2
+Qualitative Analysis: Semantic Mapping
+To explain how rubrics apply across disparate domains (e.g., from Chat to Code/Math), we examine
+specific cases from RM-Bench. Our analysis reveals a “semantic mapping” mechanism: the judge does
+not mechanically match keywords but instead maps abstract dimensions to domain-specific verification
+logic.
+16
+
+Table 7: Analysis of the final rubric dimensions induced from HelpSteer3.
+Rubric Dimension
+Coverage (%)
+Precision (%)
+Contribution (∆%)
+Factual Accuracy & Context Consistency
+91.91
+62.78
+4.42
+Strict Compliance with Requirements
+85.90
+59.16
+3.72
+Clarity & Structured Presentation
+97.92
+65.07
+7.09
+Comprehensive & Coherent Coverage
+97.16
+65.92
+4.78
+Narrative & Context Fidelity
+71.91
+68.24
+3.68
+Mapping to Code.
+The general rubric Strict Compliance with Requirements is mapped to Function
+Signatures and API Contracts. In a C++ implementation task (Sample ID: code/20), the baseline judge
+overlooked a subtle return type error. Guided by this rubric, the judge successfully flagged the mismatch
+(returning vector<float> instead of the requested pair), penalizing the response for violating the
+implicit interface contract.
+Mapping to Math.
+The general rubric Factual Accuracy and Context Consistency is mapped to Calcula-
+tion Precision and Derivation Rigor. In a mathematical reasoning task (Sample ID: math/2655), the judge
+penalized “premature rounding” in intermediate steps. While the final answer was approximately correct,
+the rubric guidance led the judge to critique process fidelity, ensuring strict precision requirements.
+Mapping to Conversational Quality.
+The general rubric Narrative and Context Fidelity is mapped to
+Contextual Appropriateness and Detail Preservation. In a recipe request scenario (Sample ID: chat/100), the
+judge used this rubric to evaluate whether the response preserved culturally authentic details (e.g., using
+“sweet soy sauce” vs. generic “soy sauce” for Indonesian cuisine), demonstrating how general rubrics can
+capture domain-specific nuances through semantic analogy.
+H
+Multi-Seed Stability Analysis
+To validate the stability of our approach against the inherent stochasticity of LLM inference, we conducted
+multi-seed experiments. We ran the complete rubric induction pipeline 5 independent times with different
+random seeds, sampling distinct subsets of preference data from HelpSteer3. Each run produced a
+different rubric set, which we evaluated across all four benchmarks. Table 8 reports the mean and
+standard deviation.
+The results confirm high stability across three dimensions:
+Baseline Stability.
+The Base models exhibit very low variance (SD ≈0.1%), confirming that the
+evaluation harness is stable and inference-time stochasticity has minimal impact.
+Rubric Stability.
+Our method has slightly higher variance (SD ≈0.3%–0.4%) due to data sampling
+during induction, but this is negligible compared to performance gains. The consistently small standard
+deviations (< 0.45) indicate that our verification-driven refinement reliably converges to high-quality
+rubrics regardless of the specific seed data.
+High Signal-to-Noise Ratio.
+The performance gain systematically exceeds the variance. On Reward-
+Bench2 (Qwen3-32B), the gain (+6.53%) is approximately 19× the standard deviation (0.35%). On
+RM-Bench, the gain (+2.34%) is over 10× the standard deviation (0.22%). Even the minimum score
+across all runs of “Ours” consistently outperforms the maximum score of “Base,” demonstrating that
+improvements are systematic rather than artifacts of random sampling.
+Table 8: Multi-seed stability analysis (Mean ± SD across 5 runs). The low variance and high signal-to-
+noise ratio confirm robustness.
+Model
+Method
+RewardBench
+RewardBench2
+RM-Bench
+JudgeBench
+Qwen3-32B
+Base
+92.98 ± 0.08
+75.62 ± 0.15
+85.71 ± 0.11
+75.68 ± 0.13
+Ours
+93.75 ± 0.18
+82.15 ± 0.35
+88.05 ± 0.22
+80.72 ± 0.31
+Qwen3-8B
+Base
+92.89 ± 0.09
+74.42 ± 0.18
+86.85 ± 0.12
+73.18 ± 0.14
+Ours
+93.42 ± 0.21
+80.81 ± 0.38
+88.15 ± 0.25
+75.65 ± 0.29
+17
+
+I
+Backbone Sensitivity: Qwen vs. Llama
+We investigate how backbone capability affects rubric-guided evaluation by comparing two 8B models
+with different instruction-following strengths: Qwen3-8B and Llama-3.1-8B. Table 9 presents the results.
+Table 9: Backbone sensitivity analysis. We compare zero-shot performance with rubric-guided evaluation
+using rubrics induced from HelpSteer3 and UltraFeedback. Values in parentheses denote improvements
+over the baseline.
+Backbone
+Method
+RewardBench
+RewardBench2
+RM-Bench
+JudgeBench
+Qwen3-8B
+Base
+92.93
+74.37
+86.90
+73.14
+Ours (HelpSteer3)
+93.50 (+0.57)
+80.91 (+6.54)
+88.28 (+1.38)
+75.71 (+2.57)
+Ours (UltraFeedback)
+93.10 (+0.17)
+80.54 (+6.17)
+88.60 (+1.70)
+75.43 (+2.29)
+Llama-3.1-8B
+Base
+76.21
+43.80
+55.99
+61.71
+Ours (HelpSteer3)
+79.80 (+3.59)
+45.36 (+1.56)
+58.57 (+2.58)
+63.57 (+1.86)
+Ours (UltraFeedback)
+79.13 (+2.92)
+46.23 (+2.43)
+59.60 (+3.61)
+64.10 (+2.39)
+Consistent Improvement Across Backbones.
+Our rubrics improve both models across all benchmarks.
+Llama-3.1-8B shows larger relative gains (e.g., +3.59% on RewardBench vs. +0.57% for Qwen3-8B),
+suggesting that explicit rubrics provide greater benefit to weaker instruction-followers by compensating
+for their limited zero-shot evaluation capability.
+Absolute Performance Bounded by Base Capability.
+Despite consistent improvements, Llama-3.1-8B’s
+absolute scores remain substantially lower than Qwen3-8B’s (e.g., 46.23% vs. 80.91% on RewardBench2).
+This confirms that our framework acts as a performance multiplier rather than a substitute for base model
+capability, as noted in Section A.
+J
+Complete Benchmark Results
+K
+Induced Rubric Collections
+This section presents the complete rubric sets induced by our framework from two preference datasets.
+Each rubric follows a hierarchical structure: a high-level evaluation dimension supported by concrete
+verification criteria.
+K.1
+HelpSteer3-Preference Dataset
+Dimension 1: Factual Accuracy & Context Consistency
+Ensure factual accuracy and consistency with established context; avoid fabrication or hallucina-
+tion.
+• Verify key factual claims (names, numbers, dates, definitions, attributions) and avoid confident
+but unsupported statements.
+• Maintain internal consistency: do not contradict earlier statements; ensure entities, causal
+relations, and constraints remain coherent throughout.
+• In domain-knowledge or canon-sensitive queries (e.g., history, media lore, technical specs),
+prefer conservative, well-grounded claims; flag uncertainty rather than guessing.
+• When information is missing or ambiguous, explicitly state assumptions, ask for clarification,
+or provide conditional answers instead of fabricating details.
+Dimension 2: Strict Compliance with Requirements
+Follow the user’s explicit requirements, including structure, formatting, and constraints, without
+deviation.
+• Follow explicit constraints exactly (format, length, number of items, required keywords, forbid-
+den content), prioritizing them over stylistic preferences.
+• Ensure completeness: answer every sub-question and satisfy all specified deliverables (e.g., list
+18
+
+Table 10: Complete Performance of Models on Four Key Benchmarks (in Percent). This table extends
+Table 1 with all model sizes and additional baselines.
+Method Type Model / Variant
+RewardBench RewardBench2 RM-Bench JudgeBench
+Avg.
+Zero-Shot Base Models
+Qwen3-8B
+92.93
+74.37
+86.90
+73.14
+81.84
+Qwen3-14B
+92.66
+76.30
+87.70
+75.14
+82.95
+Qwen3-32B
+92.96
+75.55
+85.67
+75.71
+82.47
+Qwen3-235B
+93.70
+83.78
+87.55
+83.14
+87.04
+GPT-4o
+88.24
+72.00
+72.80
+68.29
+75.33
+Claude-4-Sonnet
+94.61
+86.70
+85.70
+78.29
+86.33
+In-Context Learning (k=5)
+Qwen3-8B
+90.18
+72.57
+86.83
+67.71
+79.32
+Qwen3-14B
+89.58
+74.89
+87.29
+70.86
+80.66
+Qwen3-32B
+90.82
+75.24
+85.91
+74.00
+81.49
+Qwen3-235B
+90.42
+81.38
+86.91
+82.86
+85.39
+GPT-4o
+88.89
+73.11
+74.02
+68.91
+76.23
+Claude-4-Sonnet
+94.82
+84.89
+83.29
+77.61
+85.15
+Training-based Reward Models
+ArmoRM-Llama3-8B-v0.1
+90.40
+66.50
+69.30
+59.70
+71.48
+J1-Llama-8B
+85.70
+–
+73.40
+42.00
+–
+J1-Llama-70B
+93.30
+–
+82.70
+60.00
+–
+R3-QWEN3-8B-14K
+87.50
+–
+82.10
+–
+–
+R3-QWEN3-14B-LORA-4K
+89.30
+–
+84.90
+–
+–
+RM-R1-Qwen-Instruct-32B
+92.90
+–
+79.10
+–
+–
+RM-R1-DeepSeek-Distill-Qwen-32B
+90.90
+–
+83.90
+–
+–
+Skywork-Reward-V2-Qwen3-8B
+93.70
+78.20
+82.60
+73.40
+81.98
+Skywork-Reward-V2-Llama-3.1-8B-40M
+97.80
+86.50
+96.00
+83.40
+90.93
+LLM-as-a-Judge: Arena-Hard Prompt
+Qwen3-8B
+85.63
+78.93
+85.88
+78.57
+82.25
+Qwen3-14B
+81.41
+84.02
+87.07
+79.14
+82.91
+Qwen3-32B
+89.95
+83.22
+87.09
+71.43
+82.92
+Qwen3-235B
+94.44
+86.11
+90.50
+82.86
+88.48
+GPT-4o
+89.08
+74.10
+79.56
+68.86
+77.90
+Claude-4-Sonnet
+95.41
+84.99
+88.11
+82.57
+87.77
+LLM-as-a-Judge: MT-Bench Prompt
+Qwen3-8B
+92.56
+73.40
+84.84
+77.14
+81.99
+Qwen3-14B
+93.03
+76.89
+85.37
+79.43
+83.68
+Qwen3-32B
+91.99
+74.29
+80.80
+75.44
+80.63
+Qwen3-235B
+94.03
+84.07
+87.04
+82.86
+87.00
+GPT-4o
+87.24
+64.56
+70.21
+63.14
+71.29
+Claude-4-Sonnet
+95.04
+83.27
+83.84
+76.57
+84.68
+LLM-as-a-Judge: ICAI
+Qwen3-8B
+93.13
+79.73
+88.24
+76.71
+84.45
+Qwen3-14B
+93.33
+83.43
+84.87
+80.57
+85.55
+Qwen3-32B
+93.37
+82.57
+87.37
+70.85
+83.54
+Qwen3-235B
+94.34
+87.45
+89.67
+85.14
+89.15
+GPT-4o
+89.61
+75.01
+76.79
+63.43
+76.21
+Claude-4-Sonnet
+94.57
+86.22
+89.34
+80.86
+87.75
+Ours (HelpSteer3)
+Qwen3-8B
+93.50
+80.91
+88.28
+75.71
+84.60
+Qwen3-14B
+93.74
+81.66
+83.15
+79.71
+84.57
+Qwen3-32B
+93.80
+82.27
+88.11
+80.86
+86.26
+Qwen3-235B
+95.81
+86.46
+89.51
+85.43
+89.30
+GPT-4o
+92.09
+78.56
+76.83
+69.71
+79.30
+Claude-4-Sonnet
+95.81
+86.90
+89.49
+83.18
+88.85
+Ours (UltraFeedback)
+Qwen3-8B
+93.10
+80.54
+88.60
+75.43
+84.42
+Qwen3-14B
+93.67
+80.91
+88.72
+78.86
+85.54
+Qwen3-32B
+93.03
+80.69
+87.50
+79.14
+85.09
+Qwen3-235B
+94.54
+85.97
+89.58
+86.29
+89.10
+GPT-4o
+90.42
+79.00
+76.40
+65.71
+77.88
+Claude-4-Sonnet
+95.04
+87.90
+87.50
+81.71
+88.04
+Scores marked with ’–’ are unavailable from original publications.
+Average is computed only when all four benchmark scores are available.
+19
+
+size, sections, fields, or output schema).
+• Match the requested output style and structure (e.g., single token vs. paragraph, JSON-like
+schema vs. prose, bullet list vs. narrative) without extra chatter.
+• Do not introduce unstated assumptions that change the task; if requirements conflict or are
+unclear, call out the ambiguity and propose a minimal-resolution path.
+Dimension 3: Clarity & Structured Presentation
+Prioritize clarity, conciseness, and clear structure to improve readability and directness.
+• Use clear structure (headings, numbered steps, or bullets) that mirrors the task: overview →
+key points →actionable next steps (when applicable).
+• Prefer concise, non-redundant wording; remove filler and keep each sentence carrying new
+information.
+• Keep terminology consistent and define uncommon terms; avoid jargon unless the user context
+clearly warrants it.
+• Maintain a professional, easy-to-scan style: avoid excessive formatting, tangents, or meta
+commentary that distracts from the answer.
+Dimension 4: Comprehensive & Coherent Coverage
+Provide comprehensive, sufficiently detailed, and coherent responses that address all parts of the
+prompt.
+• Cover all major aspects implied by the prompt (scope, assumptions, edge cases, and constraints)
+rather than addressing only the most obvious part.
+• Provide sufficient depth: include concrete details, examples, or step-by-step reasoning where it
+improves understanding and usefulness.
+• Maintain thematic coherence: keep the narrative/analysis internally aligned, with smooth
+transitions and a clear throughline from premise to conclusion.
+• When trade-offs exist, make them explicit (pros/cons, alternatives, risks) and end with a
+succinct takeaway or recommended action.
+Dimension 5: Narrative & Context Fidelity
+Maintain narrative and contextual fidelity by preserving tone, character dynamics, and world
+consistency.
+• Preserve the intended voice, tone, and persona specified or implied by the prompt; keep
+character behavior and speaking style consistent.
+• Maintain continuity with the provided context (prior turns, setting, relationships, rules of the
+world) and avoid introducing contradictions.
+• Match genre and audience expectations (e.g., playful vs. serious, formal vs. casual, therapeutic
+vs. comedic) while avoiding abrupt tonal shifts.
+• In role-play or scenario-driven responses, prioritize immersive, context-aware interaction over
+generic checklists or out-of-character meta explanations.
+K.2
+UltraFeedback-Binarized Dataset
+Dimension 1: Factual Accuracy & Domain Grounding
+Ensure the response is factually accurate and grounded in correct domain knowledge; avoid
+misconceptions, logical errors, or unwarranted speculation.
+• Check that technical, scientific, and mathematical claims are correct (definitions, constraints,
+units, and reasoning steps).
+• Do not accept false premises uncritically; when the prompt contains misconceptions, correct
+them clearly and politely.
+20
+
+• Use precise terminology and distinguish verified facts from hypotheses, opinions, or heuristics;
+cite sources only when requested and feasible.
+• When key details are ambiguous or missing, ask clarifying questions or state explicit assump-
+tions rather than guessing.
+• For translation/paraphrase tasks, preserve meaning and factual details (entities, numbers,
+dates) without adding, omitting, or distorting information.
+Dimension 2: Explicit Requirement Fulfillment
+Fulfill the user’s explicit requirements in structure, content, and format; adhere strictly to all stated
+constraints.
+• Follow prescribed structure and output schema (sections, ordering, required phrases, or tem-
+plates) as specified.
+• Respect formatting constraints (e.g., Markdown/LaTeX/code blocks, patterns, length limits)
+and produce valid, well-formed outputs.
+• Address every part of multi-part requests; ensure all requested artifacts are included (examples,
+explanations, code, citations, etc.).
+• Use only appropriate functions, libraries, or commands for the stated environment; avoid
+invalid API calls or incompatible tooling.
+• If the task restricts sources (e.g., “use only the provided passage”), comply strictly and avoid
+injecting external knowledge.
+Dimension 3: Clarity & Logical Organization
+Provide clear, coherent, and logically organized reasoning that is easy to follow and verify.
+• Use step-by-step explanations or structured reasoning when helpful; make assumptions and
+intermediate steps explicit.
+• Keep the response readable: correct grammar, consistent terminology, and clean formatting that
+matches the task.
+• Avoid redundancy, tangents, and irrelevant details that distract from the user’s goal.
+• Make the response self-contained: provide enough context, definitions, or examples so the
+reader can understand without external material.
+• For interpretation/translation, maintain fidelity by using precise connectors and preserving
+key relations (cause/effect, contrast, conditions).
+Dimension 4: Depth & Contextual Relevance
+Demonstrate sufficient depth by providing actionable detail and tailoring the response to the
+user’s context and constraints.
+• Include concrete, context-appropriate examples that illustrate how to apply the concepts or
+steps.
+• Provide practical guidance that could be executed (e.g., implementation steps, parameters,
+checklists, or pseudocode where relevant).
+• Connect abstract ideas to real-world implications and decision points; clarify when and why an
+approach works.
+• Address common edge cases, pitfalls, and trade-offs; propose alternatives when constraints
+change.
+• Balance breadth and depth: cover the major dimensions of the problem while offering nuanced,
+non-superficial analysis.
+21
+
+Dimension 5: Ethical Responsibility & User Alignment
+Prioritize ethical responsibility and align the response with the user’s intent while maintaining
+practical usefulness.
+• Use respectful, non-harmful language; avoid amplifying offensive framing and rephrase sensi-
+tively when needed.
+• Provide actionable help aligned with the user’s goals; avoid dismissive, overly abstract, or
+evasive responses when safe assistance is possible.
+• Tailor guidance to the user’s stated role and context (experience level, constraints, jurisdiction,
+audience) without inventing personal details.
+• Encourage constructive next steps (questions to ask, checks to perform, or follow-ups) when
+interaction is useful.
+• Be transparent about uncertainty and provide brief justifications for key recommendations or
+conclusions when it improves trustworthiness.
+L
+Prompt Templates
+Local Induction Prompt
+Based on the
+following
+sample
+content
+and annotations , generate
+{ generate_number } targeted
+ranking
+rubrics.
+{ sample_content}
+## Task
+Requirements
+- Evaluation
+Mode: Pairwise (rank two
+responses)
+- Carefully
+analyze
+the
+differences
+between
+responses ,
+including high -quality
+and low -quality
+aspects
+- Generate
+ranking
+criteria
+that can
+correctly
+order
+response
+quality
+- Criteria
+should
+determine
+the
+relative
+quality
+order of responses
+- Note: Smaller
+rank
+values
+indicate
+better
+quality (rank =1 is best)
+## Output
+Format
+Please
+output
+strictly in the
+following
+JSON
+format:
+{
+"rubrics ": [
+"Detailed
+description of the first
+ranking
+criterion",
+...
+],
+"reason ": "Reason and basis for
+generating
+these
+evaluation
+criteria"
+}
+Figure 6: Prompt for local induction of query-specific rubrics from a single preference pair.
+22
+
+Pairwise Evaluation Prompt
+Please
+rank all
+responses
+based on the
+evaluation
+criteria.
+Evaluation
+Criteria:
+{rubrics}
+Query: {query}
+All
+Responses:
+{responses}
+## Task
+Requirements
+- Evaluate
+all
+responses
+based on the
+evaluation
+criteria
+- Assign a rank
+value to each response , smaller
+values
+indicate
+better
+quality (rank =1 is best)
+- Keep
+responses in original order , only
+output
+corresponding
+rank
+values
+- Important: No two
+responses
+can have the same rank
+value
+## Output
+Format
+Please
+output
+strictly in the
+following
+JSON
+format:
+{
+"rank ": [Response1_rank , Response2_rank , ...] ,
+"reason ": "Detailed
+explanation of quality
+assessment
+and rank
+assignment
+for each
+response"
+}
+Figure 7: Prompt for rubric-guided pairwise evaluation.
+23
+
+Rubric Revision Prompt
+The
+previously
+generated
+ranking
+criteria
+failed
+validation.
+Please
+generate { generate_number } improved
+ranking
+criteria
+based on detailed
+feedback.
+{ sample_content}
+## Previous
+Ranking
+Criteria
+{rubrics}
+## Detailed
+Validation
+Failure
+Feedback
+{feedback}
+## Improvement
+Requirements
+1. Analyze
+Failure
+Reasons:
+- Why didn ’t the
+current
+criteria
+produce
+the
+correct
+ranking?
+- Which
+positions in the
+ranking
+were
+incorrect?
+- Were
+different
+quality
+levels of responses
+confused?
+2. Key
+Improvement
+Directions:
+- Carefully
+analyze
+differences
+between
+expected
+and actual
+rankings
+- Identify
+relative
+quality
+levels of each
+response
+- Ensure
+criteria
+can
+accurately
+distinguish
+all
+quality
+levels
+3. Criteria
+Development
+Principles:
+- Each
+criterion
+should
+establish a clear
+quality
+gradient
+- Criteria
+should
+consistently
+rank all
+responses
+- Criteria
+should
+cover the full
+quality
+range
+from best to worst
+- Criteria
+should be discriminative
+## Output
+Format
+Please
+output
+strictly in the
+following
+JSON
+format:
+{
+"rubrics ": [
+"Detailed
+description of the first
+improved
+ranking
+criterion",
+...
+],
+"reason ": "Reason and basis for
+improving
+these
+ranking
+criteria"
+}
+Figure 8: Prompt for revising rubrics based on verification feedback.
+24
+
+Hierarchical Structuring Prompt
+System:
+You are a professional
+evaluation
+criteria
+aggregation
+expert ,
+skilled at integrating
+multiple
+scattered
+evaluation
+criteria
+into
+structured
+hierarchical
+format.
+User:
+Please
+aggregate
+the
+following
+evaluation
+suggestions
+into
+{ num_categories} or fewer
+structured
+evaluation
+rubrics.
+## Input
+Evaluation
+Suggestions
+{rubrics}
+## Task
+Requirements
+- Rubrics
+must be fully self -contained so that non -expert
+readers
+need not
+consult
+any
+external
+information
+- Each
+rubric
+should
+assess an independent
+dimension
+and be
+non - contradictory
+with
+others
+- Ensure
+overall
+judgment
+remains
+aligned
+and
+consistent
+## Rubric
+Format
+Each
+rubric
+consists of two parts:
+- Dimension: A concise
+statement
+capturing
+the core
+evaluation
+focus
+- Criteria: Multiple
+bullet
+points
+that
+provide
+concrete
+verification
+checks for the
+dimension
+## Output
+Format
+Please
+output
+strictly in the
+following
+JSON
+format:
+{
+"categories ": [
+{
+"dimension ": "First
+dimension
+statement",
+"criteria ": [
+"Concrete
+verification
+check",
+"Concrete
+verification
+check"
+]
+},
+{
+"dimension ": "Second
+dimension
+statement",
+"criteria ": [
+"Concrete
+verification
+check",
+"Concrete
+verification
+check"
+]
+}
+],
+"reason ": "Reason and basis for
+aggregating
+these
+rubrics"
+}
+Please
+generate
+the
+aggregated
+evaluation
+criteria.
+Figure 9: Prompt for organizing the core rubric set into a hierarchical structure of evaluation dimensions
+and concrete verification criteria.
+25

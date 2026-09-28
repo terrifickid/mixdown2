@@ -1,0 +1,1589 @@
+Feed the Panel Dimensions, Not Verdicts:
+Rubric-Decomposed Fusion of Vision-Language Aesthetic Judges
+Amit Jadhav
+Shaurya Beriwala
+Beomjin Kim
+Purdue University Fort Wayne
+{jadhah01, beris01, kim43}@purdue.edu
+Abstract
+Vision-language models (VLMs) are deployed as zero-shot judges of image aes-
+thetics, and panels of several models are recommended, on thin evidence, as the
+way to make such judges reliable. On two human-rated datasets, EVA and PARA,
+we find that a panel of holistic judges never significantly beats its best member,
+whether the verdicts are averaged or fused by a learned combiner. What a panel is
+worth depends on what it is fed. We therefore have each model score each image
+on the five dimensions of a frozen, human-written rubric and fuse those scores,
+alongside each model’s verdict, across model families with an out-of-fold combiner.
+The dimension scores measure what their labels claim: with the overall human
+score partialled out, a dimension prompt carries more attribute-specific information
+than the holistic prompt in 28 of 30 model–attribute cells. Fused, they beat the
+best single VLM in all ten three-family panels on EVA (against that best single
+model, +0.07 Spearman ρ for the strongest trio and +0.10 for the pre-declared
+one, and +0.06 and +0.07 when averaged over twenty fold partitions; against the
+panel mean, the primary test gives +0.118 on its EVA design set), and on PARA
+they reach parity under ρ and a small, non-significant loss under τb, where one
+model already captures 85% of the human noise ceiling. It is not a feature-count
+artefact: giving the same combiner an equal number of pure holistic columns, split
+from the same repetitions, does not reproduce it. The gain costs a few hundred
+labels, which do not transfer between datasets, and 4.8× the API calls on EVA; we
+report it with paired bootstraps and Kendall τb, alongside a failed pre-registration
+and the configurations that lost.
+1
+Introduction
+A general-purpose vision-language model can be asked to rate a photograph: one prompt, one
+image, one integer. Used this way, single open-weight VLMs are already competitive with off-the-
+shelf supervised image-aesthetic-assessment (IAA) models on re-annotated data (Appendix C). The
+obvious next step, borrowed from text evaluation [Zheng et al., 2023], is a panel: several models rate
+the same image and their verdicts are averaged [Verga et al., 2024, Li et al., 2025, Wang et al., 2024]
+or combined by a fitted model [Jinji et al., 2026]. The reported margins over the best single judge are
+small, rarely tested for significance, and drawn from a literature that mostly reports the configurations
+that worked.
+This paper asks a narrower question than “do panels help”: what should a panel be fed? We hold the
+models, the images and the combiner fixed and vary only the input. The first input is what panels
+ordinarily use, each model’s holistic verdict. The second is what we propose, rubric-decomposed
+fusion: each model scores the image on the five dimensions of a frozen, human-authored rubric
+(technical quality, composition, colour and tone, distinctiveness, emotional impact), one prompt
+per dimension, and those scores are fused across model families by a gradient-boosting combiner
+evaluated out of fold (Figure 1).
+Preprint.
+arXiv:2609.27110v1  [cs.CV]  22 Sep 2026
+
+The answer is positive on one dataset and null on the other, and we report both. On EVA [Kang
+et al., 2020], holistic verdicts from three families, averaged or fused, never beat the best of the three
+models, while their dimension scores, fused together with those verdicts, beat it by +0.10 ρ with the
+pre-declared families and +0.07 with the three strongest holistic models (dimension scores alone:
++0.09 and +0.05); all ten trios drawn from five families beat their best member. On PARA [Yang
+et al., 2022], where a single model already reaches 85% of the human noise ceiling, dimension fusion
+is at parity with the best single model under ρ and a shade below it under τb, and nothing we tried
+beats it. We trace the difference to how far the best single model sits from the human noise ceiling,
+which a cheap holistic probe can measure before any dimension scoring is run, so the decision to
+deploy a panel can be made before paying for one.
+Contributions.
+• An input ablation for VLM judge panels. Same families, same combiner, same folds; only the
+feature set changes. Fusing holistic verdicts gains nothing over the best single model on either
+dataset (not with more holistic columns, not with better-averaged ones, and not with a learner suited
+to three features), whereas fusing rubric dimension scores gains +0.05 to +0.09 ρ on EVA in every
+family block (§5.3).
+• A validity test for the dimension prompts. A multitrait–multimethod analysis [Campbell and
+Fiske, 1959] against human per-attribute ratings: with the overall score partialled out the dimension
+prompt beats the holistic prompt in 28 of 30 model–attribute cells (23 surviving correction),
+while raw correlations, where the holistic prompt wins 24 of 30, are confounded by ground-truth
+collinearity (§5.1).
+• An exhaustive panel evaluation. All ten three-family panels from five dimension-scored VLMs
+on two datasets, so the choice of panel is not ours: 10 of 10 beat their best member on EVA; on
+PARA only the four panels excluding the strongest model do (§5.4).
+• A stated scope condition, and the negative results behind it. Fusion pays where the best single
+model is far from the noise ceiling and not where one model is already near it (§5.5); judge
+disagreement looks diagnostic across the two datasets but does not replicate across the twenty trios
+(Appendix I); we also report a failed pre-registration, the loss of feature selection to breadth, and a
+metric artefact that inflates Spearman gains (§6).
+2
+Related work
+Panels of model judges.
+Panel-of-LLM-judges (PoLL) schemes replace one large judge with
+several smaller ones and average their verdicts [Verga et al., 2024], a design extended by juries [Li
+et al., 2025] and mixture-of-agents aggregation [Wang et al., 2024]; reported gains are small and the
+comparator is usually a naive baseline rather than the panel’s best member. MAPLE [Jinji et al., 2026]
+is closest to our setting, combining multiple evaluators with LLM-generated criteria and pairwise
+comparisons, and reports +0.006 concordance over its best single evaluator, with a spread over
+resamplings but no paired test; its own analysis notes that individual models often beat the panel. That
+averaging fails when ensemble members’ errors correlate is classical [Krogh and Vedelsby, 1995,
+Kuncheva and Whitaker, 2003] and has recently been documented for text judge panels [Kim, 2026,
+Kohli, 2026]. Our negative result is therefore a replication in a new modality; what is incremental
+here is that it is measured against a human noise ceiling, tested with paired bootstraps, and shown to
+hold across an exhaustive enumeration of panels rather than one chosen configuration.
+Decompose-then-aggregate evaluation.
+G-Eval [Liu et al., 2023], FLASK [Ye et al., 2024],
+Branch-Solve-Merge [Saha et al., 2024], DnA-Eval [Li et al., 2024], FusionEval [Shu et al., 2023]
+and Prometheus-Vision [Lee et al., 2024] score sub-criteria and aggregate them, but within a single
+backbone and typically with model-generated criteria. We decompose across families, use a frozen
+human-written rubric so the criteria are not an artefact of the model under test, and validate the
+resulting scores against human per-attribute ratings. We are not aware of prior work that fuses
+rubric-dimension scores across model families for image aesthetics and validates those scores against
+human per-attribute ratings; the closest visual systems either decompose within one backbone or
+ensemble whole verdicts [Zhu et al., 2025, Chen et al., 2026, An et al., 2026]. Each dimension prompt
+opens with a one-line role framing (“You are a technical image quality analyst”); the character names
+attached to these prompts in an earlier design and in our code are identifiers and never appear in the
+2
+
+image
+xi
+holistic prompt ×k
+m families
+5 rubric dimension prompts ×3
+m families, frozen rubric
+hi ∈Rm
+pi ∈R5m
+gradient boosting
+5-fold out of fold
+panel mean ¯hi
+no learner
+ˆyi
+vs. human mean
+Figure 1: Rubric-decomposed fusion. Each of m model families scores the image holistically (k
+repetitions) and on each of five frozen rubric dimensions (3 repetitions). The combiner is fed H alone,
+P alone, or both; the learner-free panel mean of H is the standard holistic comparator. All combiner
+predictions are out of fold.
+text sent to the model. Because role framing is an unreliable source of judging ability [Zheng et al.,
+2024, Gupta et al., 2024], we make no claim for it and test what the prompts measure directly (§5.1).
+Image aesthetic assessment.
+Supervised IAA runs from AVA [Murray et al., 2012] and
+AADB [Kong et al., 2016] and NIMA [Talebi and Milanfar, 2018] through MUSIQ [Ke et al.,
+2021], CLIP-IQA [Wang et al., 2023], VILA [Ke et al., 2023] and Q-Align [Wu et al., 2024b]; VLM-
+based aesthetic and judge benchmarks include Q-Bench [Wu et al., 2024a], MLLM-as-a-Judge [Chen
+et al., 2024], AesBench [Huang et al., 2024] and UNIAA [Zhou et al., 2024]. We use these as
+off-the-shelf baselines, and as a label-matched stacked baseline (§5.6); on EVA the comparison is
+contaminated, 90% of its images lying in Q-Align’s AVA training split (Appendix C).
+3
+Method
+3.1
+Problem formulation
+Let x1, . . . , xn be images with human ground-truth means y1, . . . , yn. A judge is a pair (model family
+j, prompt); a call returns a JSON object with an integer score in 1..10. For family j ∈{1, . . . , m} we
+form the holistic feature by averaging k independent calls of the holistic prompt, and for dimension
+d ∈{1, . . . , 5} the dimension feature by averaging R = 3 calls of that dimension’s prompt:
+hij = 1
+k
+k
+X
+r=1
+shol
+ijr,
+pijd = 1
+R
+R
+X
+r=1
+sdim
+ijdr,
+(1)
+giving two feature blocks per image, hi = (hi1, . . . , him) ∈Rm and pi = (pijd)j,d ∈R5m. The
+standard holistic panel is the unweighted mean of the z-scored verdicts, the PoLL estimand of Verga
+et al. [2024],
+¯hi = 1
+m
+m
+X
+j=1
+zj(hij),
+zj(h) = h −µj
+σj
+,
+(2)
+with µj, σj the family’s mean and standard deviation over the images. The learned alternative maps a
+feature vector vi to a predicted score with a regressor f, which we always evaluate out of fold: with
+a 5-fold partition κ : {1..n} →{1..5},
+ˆyi = f−κ(i)(vi),
+f−c = arg min
+f∈F
+X
+i: κ(i)̸=c
+ yi −f(vi)
+2,
+(3)
+so every image is scored by a model that never saw its label. We write HGB, PGB and H+PGB for the
+combiner fed vi = hi, vi = pi and vi = (hi, pi); with m = 3 these have 3, 15 and 18 features. All
+arms are compared by rank correlation with y.
+3
+
+Table 1: Rubric dimensions, the human attributes each is validated against, and dataset statistics.
+EVA’s visual attribute is the closest match to colour and tone. Both samples are 500 images stratified
+by quintile of the human mean; every analysis in the body uses all 500.
+Dimension (Leder stage [Leder et al., 2004])
+EVA-500 attribute
+PARA-500 attribute
+Technical quality (1, perceptual)
+quality
+qualityScore
+Composition (2, structural)
+composition
+compositionScore
+Colour & tone (3, style)
+visual
+colorScore
+Distinctiveness (4, cognitive mastering)
+—
+—
+Emotional impact (5, affective)
+—
+emotion (426/500 “neutral”; unused)
+Source
+Kang et al. [2020]: AVA subset, re-annotated
+Yang et al. [2022]
+Overall ground truth
+mean_score, ≈35 raters, 1–10
+aestheticScore_mean, ≈26 raters, 1–5
+Noise ceiling √Rfull
+0.947 [0.939, 0.953]
+0.967 [0.962, 0.971]
+Overall–attribute correlation
+0.77 (quality), 0.84–0.89 (others)
+0.98 (quality), 0.92–0.93 (others)
+3.2
+Rubric decomposition
+The five dimensions follow the stages of the model of aesthetic appreciation of Leder et al. [2004]
+and are listed in Table 1. The rubric gives, per dimension, five score tiers (9–10 down to 1–2) of three
+to four observable criteria; it was written by the authors before any experiment, never modified, and
+its SHA-256 hash is logged with every checkpoint. A dimension call sends a two-sentence system
+prompt, that dimension’s rubric, and an instruction to score the image on it in the same JSON format;
+the holistic call sends a five-line prompt asking for overall aesthetic quality (Appendix L).
+3.3
+Combiner and comparators
+F is gradient boosting [Friedman, 2001], fitted out of fold in the manner of stacked generalisa-
+tion [Wolpert, 1992], with 100 trees, depth 3 and learning rate 0.1, fixed once before any fusion
+experiment and never tuned; the fold partition uses seed 42. We compare each fused arm against two
+comparators: the best single model, the highest-scoring family’s raw holistic feature, and the panel
+mean of Eq. 2 over the same families. Two auxiliary blocks are used only in §6 and Appendix A:
+per-family run-to-run dispersions, and eleven low-level image statistics (F11).
+4
+Experimental setup
+Datasets.
+EVA-500 and PARA-500 (Table 1) both provide per-attribute human ratings alongside
+the overall score, which is what makes the validity test of §5.1 possible.
+Models and prompts.
+Five families were dimension-scored: Gemini-2.5-Flash, Qwen2.5-VL-72B
+and Mistral-Small-3.2-24B, chosen before any leaderboard existed and used for the pre-declared
+test, plus Gemma-3-27B and Qwen3-VL-235B, added afterwards as the strongest remaining holistic
+judges so that fusion could also be tested on the best available trio. Both prompt types are sampled
+at temperature 0.3, so the holistic and dimension blocks differ in what is asked and not in sampling
+settings; dimension scoring uses R = 3 repetitions per dimension. Holistic scoring uses k = 25
+repetitions on EVA and k = 5 on PARA for these five, and k = 5 for four further models used only
+in the leaderboard of Appendix C.
+Metrics.
+Spearman ρ and Kendall τb against the human mean. We report τb throughout because it
+is tie-aware and because the gap between the two metrics is itself a finding (§6). The noise ceiling is
+split-half reliability, Spearman–Brown corrected to the full rater count and square-rooted [van Bree
+et al., 2025]; we report accuracy as a fraction of it.
+Statistical protocol.
+Every difference between two arms is a paired bootstrap over images, 10,000
+resamples on both arms, reported as a 95% percentile CI with a one-sided p in the stated direction;
+families of related comparisons are Benjamini–Hochberg corrected (q), and any claim resting on
+the best of several models also carries a max-statistic p. Target-dependent choices are made inside
+the training fold; an oracle version, where reported, makes them on the test set purely to quantify
+the optimism. Two tests are reported whether or not they held. The primary fusion test (H+PGB on
+the three pre-declared families against their panel mean) was fixed after the EVA scores existed and
+4
+
+before any PARA scoring, so EVA is its design set and PARA its confirmatory set; the temperature
+hypothesis (§6) was committed before any Qwen, Mistral or PARA data. Every result involving the
+two later-added families is exploratory and labelled as such.
+The comparator.
+Fusion must be judged against the best single model, so we fix that first. Against
+nine off-the-shelf IAA models, one zero-shot VLM with the holistic prompt beats Q-Align [Wu et al.,
+2024b] on PARA (+0.094 ρ, q < 0.0001) and ties it on EVA once the choice among nine VLMs
+is corrected for (max-statistic p = 0.082); that EVA comparison is contaminated in the baseline’s
+favour and measures transfer, not held-out accuracy (Appendix C). The best single model on both
+datasets is Mistral-Small-24B, at ρ = 0.598 on EVA (k = 25) and 0.818 on PARA (k = 5); it is the
+comparator throughout.
+Implementation.
+All calls go through one OpenAI-compatible endpoint with per-image check-
+pointing, retry with back-off and a hard cost ceiling; no image is re-scored once checkpointed, and
+analyses read the frozen checkpoints only (Appendix K).
+5
+Results
+5.1
+Dimension prompts measure their dimensions
+A dimension prompt is useful to the combiner only if it carries information the holistic prompt does
+not. Raw correlation cannot establish this: the human attributes are collinear with the overall score
+(Table 1), so a prompt that merely tracks overall aesthetics also tracks every attribute. In raw terms
+the holistic prompt in fact beats the matched dimension prompt on its own attribute in 24 of 30 cells
+(Table 6). The correct test is the partial correlation given the overall human score: what the prompt
+knows about the attribute beyond the verdict.
+The criterion is fixed once: in a cell, the dimension prompt wins if its partial correlation with the
+attribute exceeds the holistic prompt’s. By that criterion the dimension prompt wins 28 of 30 cells
+(Table 5, in Appendix D for space), and the matched attribute is the prompt’s best column in 12 of 15
+cells on EVA and 14 of 15 on PARA. The holistic prompt’s partial correlations are small everywhere
+on PARA (−0.02 to 0.17): once its verdict is known it has little left to say about quality, composition
+or colour. Exactly two cells fail the criterion: colour on EVA for Qwen3-VL-235B (−0.018 against
++0.035) and composition on PARA for Gemma-3-27B (0.146 against 0.166). Two further cells win
+on a near-zero partial and should not be read as evidence of anything (Appendix D); both, like the
+two failures, sit on EVA’s visual proxy, the loosest mapping (Table 1), so a mapping error is as
+plausible as a prompt failure. A vote count over 30 point estimates is weak evidence, so each cell also
+carries a paired bootstrap: 23 of the 30 differences exclude zero after Benjamini–Hochberg correction
+(11 of 15 EVA, 12 of 15 PARA), the five that do not are all positive but small, and both reversals
+have CIs spanning zero (Appendix D). One caveat belongs beside the PARA column: partialling out
+the overall score leaves only 3.7% of the rank variance of PARA’s quality attribute and 13–15% of
+composition and colour, against 21–41% on EVA, so the PARA partials sit on a nearly degenerate
+residual and the EVA half of the claim is the sounder one. Distinctiveness and emotional impact have
+no usable ground truth on either dataset and are therefore unvalidated; the combiner receives them
+regardless, and Appendix A shows that removing any block costs accuracy.
+5.2
+Fusion across families: the pre-declared test and an honest comparator
+Within-model decomposition is the nearest label-free baseline: it already pays inside one model,
+by +0.075 ρ for the weakest family on EVA down to +0.004 for the strongest, and not at all on
+PARA (Appendix B). We now cross families. Of the designs in §2 only MAPLE takes that step,
+with model-generated criteria, pairwise judgments and a reliability-weighted vote; on EVA the step
+is worth +0.061 ρ [+0.027, +0.095] (q = 0.0003) over the best within-model arm. The primary test
+(§4) compares H+PGB on Gemini, Qwen2.5 and Mistral against the panel mean of the same three
+models (Table 2, first block). On EVA it passes: 0.693 vs 0.575, ∆ρ = +0.118 [+0.075, +0.163],
+q < 0.001, and +0.098 [+0.062, +0.134] under τb. On PARA it does not: 0.820 vs 0.818, +0.002
+[−0.016, +0.021].
+Two of the pre-declared families are weak on EVA, so this comparator flatters us: a practitioner
+would average the three best holistic models (Mistral, Gemma-3-27B, Qwen3-VL-235B), whose
+5
+
+Table 2: Input ablation, with controls. Spearman ρ, n = 500; the same families, the same gradient-
+boosting combiner and the same folds throughout; only the input changes. m is the number of families
+(3, 3, 5). H block-split: each family’s holistic runs split into 5 blocks, 5m pure holistic features; blocks
+of 3: also matches P’s per-feature averaging (EVA only); H ridge: ridge in place of gradient boosting;
+P validated: only the three dimensions with human ground truth. The first family block is the
+pre-declared test; the other two are exploratory. “Strong” = the three best dimension-scored families
+by holistic ρ (EVA: Mistral, Gemma-3-27B, Qwen3-VL-235B; PARA: Mistral, Qwen3-VL-235B,
+Qwen2.5-72B). Further paired CIs: §5.3 and Appendices A and F.
+EVA-500
+PARA-500
+Input to the combiner
+feat.
+pre-decl.
+strong
+all five
+pre-decl.
+strong
+all five
+Best single model (holistic, raw)
+1
+0.598
+0.598
+0.598
+0.818
+0.818
+0.818
+Panel mean of H, no learner
+m
+0.575
+0.625
+0.610
+0.818
+0.822
+0.814
+HGB
+m
+0.552
+0.571
+0.561
+0.793
+0.811
+0.796
+H block-splitGB
+5m
+0.535
+0.579
+0.561
+0.783
+0.800
+0.793
+blocks of 3 runs
+5m
+0.541
+0.574
+0.572
+—
+—
+—
+H ridge
+m
+0.580
+0.608
+0.606
+0.818
+0.822
+0.818
+PGB
+5m
+0.688
+0.651
+0.677
+0.806
+0.817
+0.821
+P validated dimensions only
+3m
+0.587
+0.562
+0.597
+0.803
+0.817
+0.816
+H+PGB
+6m
+0.693
+0.665
+0.697
+0.820
+0.826
+0.826
+∆H+PGB −best single
++0.095
++0.067
++0.099
++0.002
++0.008
++0.008
+95% CI
+[+0.057, +0.134]
+[+0.023, +0.111]
+[+0.057, +0.142]
+[−0.018, +0.021]
+[−0.012, +0.028]
+[−0.012, +0.028]
+same, Kendall τb
++0.057
++0.035
++0.063
+−0.018
+−0.012
+−0.012
+∆PGB −H block-split
++0.154
++0.072
++0.116
++0.023
++0.017
++0.028
+95% CI
+[+0.104, +0.208]
+[+0.023, +0.122]
+[+0.069, +0.166]
+[−0.004, +0.050]
+[−0.007, +0.042]
+[+0.004, +0.053]
+panel mean is 0.625. We therefore dimension-scored those two families and rebuilt every arm on
+that trio (second block; exploratory). The conclusion survives: the pre-declared fusion beats the
+strong panel by +0.068 [+0.029, +0.108], and the strong trio’s own fusion, 0.665, beats its panel
+by +0.039 [+0.000, +0.080] (q = 0.043) and the best single model by +0.067 ρ [+0.023, +0.111] and
++0.035 τb [+0.000, +0.072]. All five families together reach 0.697, within +0.004 [−0.018, +0.027] of
+the pre-declared trio: saturation, not accumulation. On PARA no arm beats the best single model by
+more than 0.008, and every τb difference is at or below zero.
+5.3
+What the combiner is fed
+Table 2 isolates the input (Figure 2 plots the pre-declared block), and the pattern is consistent across
+all six family×dataset blocks. Holistic verdicts fused by the combiner, HGB, fall below the best single
+model in all six (EVA −0.046, −0.027, −0.037; PARA −0.025, −0.007, −0.022) and below the
+learner-free panel mean of the very same verdicts in all six (EVA −0.024 to −0.054, two of three
+excluding zero; Appendix F). Dimension scores fused, PGB, beat HGB on EVA in every block (+0.137
+[+0.086, +0.188], +0.080 [+0.030, +0.131], +0.116 [+0.069, +0.166]) and beat the best single model in
+every block (+0.090, +0.053, +0.079; all p < 0.02). Adding the verdicts back on top, H+PGB, is
+worth a further +0.005 to +0.020, nominally significant only with five families (p = 0.049, not
+surviving correction). On PARA the same rows run −0.012 to +0.003 against the best single model
+and +0.006 to +0.025 against HGB.
+HGB trails even the unweighted panel mean because a 100-tree learner on three to five features loses
+more to variance than it gains from weighting; the row does not show that verdicts cannot be fused at
+all. The learner-free panel mean remains the tested holistic comparator, and it never beats the best
+member either (panel-mean row of Table 2, −0.023 to +0.027, none significant). What the ablation
+does establish is that the gain lives in the dimension scores rather than in the learner or in panel
+breadth: the same learner, on the same families and folds, gains nothing until it is given dimensions.
+The verdicts are worth a further +0.005 to +0.020 on top of the dimensions, so the configuration we
+recommend is dimensions and verdicts; the negative claim is specifically about verdicts alone, which
+is the input every panel in the literature uses.
+Is it the content of the prompts, or the column count?
+A combiner given 5m partially decorrelated
+columns may beat one given m heavily averaged ones whatever the columns mean, and gradient
+boosting on three features is the wrong tool regardless. Table 2 removes both confounds. Splitting
+each family’s repetitions into five blocks yields 5m pure holistic features with P’s column count,
+and it does not help: on EVA the block-split panel is no better than HGB and still below the best
+6
+
+single model, while P at the same column count leads it by +0.07 to +0.15 (Table 2; all p ≤0.002).
+Matching the per-feature averaging too (blocks of 3 runs) leaves the gap intact (+0.147, +0.077,
++0.106). Ridge does repair HGB, by +0.028 to +0.045, confirming the learner was ill-suited, but
+the repaired arm still does not significantly beat the best single model on either dataset (−0.018
+to +0.010 on EVA, ±0.004 on PARA) and its Kendall differences are negative throughout. More
+holistic columns, better-averaged ones and a better-suited learner all leave the verdict panel where it
+was; only the dimension scores move it.
+Which dimensions carry the gain.
+Restricting P to the three dimensions with human ground truth
+costs −0.101, −0.090 and −0.081 ρ on EVA (all p ≤0.0001), and that restricted arm does not beat
+the best single model at all (−0.011, −0.036, −0.002, none significant). The EVA gain therefore
+requires distinctiveness and emotional impact, exactly the two dimensions §5.1 could not validate
+for want of a matching human attribute. This is the sharpest limitation of the paper: the part of the
+rubric we can show measures what it claims is not the part that produces the improvement. On PARA,
+where nothing gains, dropping them costs nothing.
+5.4
+All ten panels
+Five families yield ten trios, so the choice of panel is no longer ours (Figure 4 in Appendix A). On
+EVA, H+PGB beats the trio’s best member in 10 of 10 (smallest margin +0.043 [+0.001, +0.085]) and
+its own panel mean in 10 of 10 by point estimate; fused ρ spans 0.641–0.693. After Benjamini–
+Hochberg correction within each dataset and comparison, on EVA 10 of 10 survive against the best
+member and 8 of 10 against the panel mean at q < 0.05. The three best-fusing trios all contain
+Mistral, the strongest holistic judge, and Gemini, the weakest, and the strong trio fuses worse than the
+pre-declared one (−0.028 [−0.063, +0.006]): a weak verdict can sit on top of useful dimension scores,
+so selecting families by their verdicts is the wrong criterion. On PARA fused ρ spans 0.812–0.827
+whichever trio is used; fusion beats the best member in 8 of 10 by point estimate but survives
+correction in only the four trios that exclude Mistral (best member ≤0.794; +0.023 to +0.049,
+q < 0.05), and in none that include it; against the panel mean, 3 of 10 survive.
+5.5
+When fusion pays
+Two quantities, both obtainable from a k = 5 holistic probe on a handful of models before any
+dimension scoring, separate the two datasets. The best model in that probe (Gemma-3-27B on EVA
+at k = 5, not the k = 25 comparator of Table 2) captures 62.0% of the noise ceiling on EVA but
+84.6% on PARA (we call the remainder its headroom), and mean pairwise agreement among the
+three pre-declared judges is 0.691 on EVA against 0.868 on PARA. Where a single verdict is far from
+the ceiling and the judges disagree, the dimension scores have something to add; where one verdict is
+near the ceiling and the judges agree, they do not. Two datasets are two points and the predictors
+co-vary perfectly across them, so we retested both on the 20 trios (Appendix I). Agreement does not
+survive: its sign flips between datasets and it is insignificant in both. Headroom’s only within-dataset
+signal is on PARA (ρ = −0.87, p = 0.050), where it takes three distinct values and is decided
+by which family is the trio’s best member, so it is not independent; pooled, the two stay collinear
+(r = +0.93). We keep headroom as the leading candidate, drop agreement from the recipe (a 28-pair
+diversity regression on EVA, Appendix E, is equally fragile), and state the rule as a hypothesis for a
+third dataset. Appendix A (Table 3, Figure 3) prices the recipe.
+5.6
+Robustness, and what the labels buy
+Three checks, in full in Appendix F. Fold partitions: the paired bootstrap holds one 5-fold partition
+fixed, so its intervals are conditional; repeating the pipeline over 20 random partitions shows the
+seed-42 partition of Table 2 to be a favourable draw on EVA (its H+PGB values sit at or above the
+20-partition maxima), so the partition-averaged margins over the best single model, +0.071 ± 0.011,
++0.059 ± 0.011 and +0.084 ± 0.011, positive in every partition, are the better estimates; on PARA
+they straddle zero. Label-matched baselines: the same ≈400 labels per fold spent on a stack of ten
+off-the-shelf IAA models reach 0.590 on EVA and 0.801 on PARA, beating the best single VLM on
+neither; image statistics reach 0.397. Transfer: the labels must come from the target distribution:
+a combiner trained on all of EVA scores 0.747 on PARA against its best single model’s 0.818
+(−0.071 [−0.109, −0.037]), and PARA→EVA gives 0.579 against 0.598. Deployments rank rather
+7
+
+than correlate, and the gain survives that too: precision@10% on EVA is 0.24 for the best single
+model against 0.48–0.50 for H+PGB, though on PARA the panel mean is the best shortlist builder
+despite being no better globally.
+6
+Ablations and negative results
+Feature selection loses to breadth.
+Selecting which family handles which dimension (three
+selection spaces on EVA, Appendix A) never reaches the all-features combiner, not even with a test-
+set oracle; honest in-fold selection trails it by +0.068 [+0.034, +0.104] and +0.094 [+0.052, +0.136].
+Every other configuration we tried lands within ±0.015 of H+PGB.
+A pre-registered temperature hypothesis failed.
+Before collecting any Qwen, Mistral or PARA
+data we froze a rule (a commit-stamped file, available on request) generalising an exploratory
+Gemini/EVA observation: dimensions on which a model is confident (ρ > 0.45) should tolerate high
+sampling temperature, and for a model with Gemini’s profile an inverted per-dimension temperature
+assignment should beat the differentiated one with a CI excluding zero. On the confirmatory data
+(Gemini, PARA) the first held for 1 of 3 dimensions and the second gave −0.014 [−0.037, +0.008]
+(p = 0.88), in the wrong direction (Appendix J). All dimension scoring here therefore uses a single
+temperature.
+Spearman rewards granularity.
+Averaging 75 repeated Gemini runs on EVA raises ρ from 0.440
+to 0.468, and rounding that mean back to integers returns it to 0.437 (+0.031 [+0.004, +0.058],
+p = 0.011): repetition mostly breaks ties, and a fused score breaks all of them. That is why every
+result above is also reported under τb (Appendix H).
+7
+Discussion and limitations
+Deployment recipe.
+Probe a handful of open VLMs with the holistic prompt at five repetitions
+(well under a dollar per model on 500 images) and compute the fraction of the noise ceiling the best
+one captures. If headroom is large, as on EVA, dimension-score three families and fit the combiner
+for 4.8× the calls and a few hundred labels from the target distribution. If headroom is small, as on
+PARA, use the best single model and stop; no panel of any kind beat it there, and the calls would cost
+12× for nothing. Judge agreement looks diagnostic across the two datasets but does not replicate
+across the 20 trios, so we do not recommend acting on it, and verdicts should be neither averaged nor
+used to select families. Where the boundary lies between 62% and 85% headroom we do not know.
+Limitations.
+Both samples are stratified by quintile of the human mean, which enhances the score
+range and inflates every correlation here, ours as much as the baselines’ (the mechanism we invoke
+against Q-Align in Appendix C). Absolute values are not what a practitioner would see on a naturally
+distributed stream; differences between arms on the same images, and ratios to a ceiling computed on
+the same sample, are far less affected, which is why we report those. Beyond that: two datasets of
+500 photographs, so the headroom account rests on two points, and the combiner consumes labels
+from the distribution it is evaluated on, which out-of-fold scoring bounds but does not eliminate
+(§5.6). Two of the five dimension-scored families were selected after seeing the leaderboard, making
+every strong-trio and all-five number exploratory. Distinctiveness and emotional impact are the
+dimensions that carry the EVA gain (§5.3); against EVA’s fourth attribute, held out from Table 1, the
+emotional-impact prompt validates in 5 of 5 families and distinctiveness in none, and a sham rubric,
+each prompt given another dimension’s criteria, costs −0.055 ρ (p = 0.014) but still beats the best
+single model: content contributes, decomposition carries most of the gain. Everything here concerns
+photographs; whether the rubric transfers to other visual domains is untested.
+8
+Conclusion
+A panel of VLM aesthetic judges is worth only what it is fed. Holistic verdicts, however pooled,
+never beat the best single model significantly. Rubric dimension scores carry information the verdicts
+lack, attribute-specific where we could test it, and fused across families they beat that model on all
+ten EVA panels but only reach parity on PARA.
+8
+
+References
+Arctanx An, Shizhao Sun, Danqing Huang, Mingxi Cheng, Yan Gao, Ji Li, Yu Qiao, and Jiang Bian.
+Can vision language models assess graphic design aesthetics? a benchmark, evaluation, and dataset
+perspective. arXiv preprint arXiv:2603.01083, 2026.
+Donald T. Campbell and Donald W. Fiske. Convergent and discriminant validation by the multitrait-
+multimethod matrix. Psychological Bulletin, 56(2):81–105, 1959. doi: 10.1037/h0046016.
+Chaofeng Chen and Jiadi Mo. PyIQA: A toolbox for image quality assessment. https://github.
+com/chaofengc/IQA-PyTorch, 2022.
+Dongping Chen, Ruoxi Chen, Shilin Zhang, Yinuo Liu, Yaochen Wang, Huichi Zhou, Qihui Zhang,
+Yao Wan, Pan Zhou, and Lichao Sun. MLLM-as-a-Judge: Assessing multimodal LLM-as-a-Judge
+with vision-language benchmark. In International Conference on Machine Learning (ICML), 2024.
+Xiangyong Chen, Xiaochuan Lin, Haoran Liu, Xuan Li, Yichen Su, and Xiangwei Guo. Multi-
+granularity reasoning for image quality assessment via attribute-aware reinforcement learning to
+rank. arXiv preprint arXiv:2604.09704, 2026.
+Jerome H Friedman. Greedy function approximation: A gradient boosting machine. Annals of
+Statistics, 29(5):1189–1232, 2001.
+Shashank Gupta, Vaishnavi Shrivastava, Ameet Deshpande, Ashwin Kalyan, Peter Clark, Ashish
+Sabharwal, and Tushar Khot. Bias runs deep: Implicit reasoning biases in persona-assigned LLMs.
+In International Conference on Learning Representations (ICLR), 2024.
+Yipo Huang, Quan Yuan, Xiangfei Sheng, Zhichao Yang, Haoning Wu, Pengfei Chen, Yuzhe Yang,
+Leida Li, and Weisi Lin. AesBench: An expert benchmark for multimodal large language models
+on image aesthetics perception. arXiv preprint arXiv:2401.08276, 2024.
+Michinori Jinji, Kyohei Atarashi, Koh Takeuchi, and Hisashi Kashima. MAPLE: Multi-aspect panels
+of LLM evaluators for open-ended questions. In Findings of the Association for Computational
+Linguistics: ACL 2026, pages 27071–27088, 2026.
+Chen Kang, Giuseppe Valenzise, and Frédéric Dufaux. EVA: An explainable visual aesthetics dataset.
+In Proceedings of the Joint Workshop on Aesthetic and Technical Quality Assessment of Multimedia
+and Media Analytics for Societal Trends, pages 5–13, 2020.
+Junjie Ke, Qifei Wang, Yilin Wang, Peyman Milanfar, and Feng Yang. MUSIQ: Multi-scale image
+quality transformer. In Proceedings of the IEEE/CVF International Conference on Computer
+Vision (ICCV), pages 5148–5157, 2021.
+Junjie Ke, Keren Ye, Jiahui Yu, Yonghui Wu, Peyman Milanfar, and Feng Yang. VILA: Learning
+image aesthetics from user comments with vision-language pretraining. In IEEE/CVF Conference
+on Computer Vision and Pattern Recognition (CVPR), 2023.
+Donghwan Kim. Are diversity metrics measuring diversity? a capability-controlled audit of majority-
+vote gain in LLM ensembles. arXiv preprint arXiv:2607.20768, 2026.
+Guneet Kohli. Nine judges, two effective votes: Correlated errors undermine LLM evaluation panels.
+arXiv preprint arXiv:2605.29800, 2026.
+Shu Kong, Xiaohui Shen, Zhe Huang, Xiaodan Shi, and Gang Hua. Photo aesthetics ranking network
+with attributes and content adaptation. In European Conference on Computer Vision, pages
+662–679, 2016.
+Anders Krogh and Jesper Vedelsby. Neural network ensembles, cross validation, and active learning.
+In Advances in Neural Information Processing Systems (NIPS), volume 7, 1995.
+Ludmila I. Kuncheva and Christopher J. Whitaker. Measures of diversity in classifier ensembles and
+their relationship with the ensemble accuracy. Machine Learning, 51:181–207, 2003.
+Helmut Leder, Benno Belke, Andrei Oeberst, and Dorothee Augustin. A model of aesthetic apprecia-
+tion and aesthetic judgments. British Journal of Psychology, 95(4):489–508, 2004.
+9
+
+Seongyun Lee, Seungone Kim, Sue Hyun Park, Geewook Kim, and Minjoon Seo. Prometheus-Vision:
+Vision-language model as a judge for fine-grained evaluation. arXiv preprint arXiv:2401.06591,
+2024.
+Minzhi Li, Zhengyuan Liu, Shumin Deng, Shafiq Joty, Nancy F. Chen, and Min-Yen Kan. DnA-Eval:
+Enhancing large language model evaluation through decomposition and aggregation. arXiv preprint
+arXiv:2405.15329, 2024.
+Xiaochuan Li, Ke Wang, Girija Gouda, Shubham Choudhary, Yaqun Wang, Linwei Hu, Joel Vaughan,
+and Freddy Lecue. Who judges the judge? LLM jury-on-demand: Building trustworthy LLM
+evaluation systems. arXiv preprint arXiv:2512.01786, 2025.
+Yang Liu, Dan Iter, Yichong Xu, Shuohang Wang, Ruochen Xu, and Chenguang Zhu. G-Eval:
+NLG evaluation using GPT-4 with better human alignment. In Proceedings of the Conference on
+Empirical Methods in Natural Language Processing, 2023.
+Anish Mittal, Anush Krishna Moorthy, and Alan Conrad Bovik. No-reference image quality as-
+sessment in the spatial domain. IEEE Transactions on Image Processing, 21(12):4695–4708,
+2012.
+Anish Mittal, Rajiv Soundararajan, and Alan C. Bovik. Making a “completely blind” image quality
+analyzer. IEEE Signal Processing Letters, 20(3):209–212, 2013.
+Naila Murray, Luca Marchesotti, and Florent Perronnin. AVA: A large-scale database for aesthetic vi-
+sual analysis. In Proceedings of the IEEE Conference on Computer Vision and Pattern Recognition,
+pages 2408–2415, 2012.
+Swarnadeep Saha, Omer Levy, Asli Celikyilmaz, Mohit Bansal, Jason Weston, and Xian Li. Branch-
+solve-merge improves large language model evaluation and generation. In Proceedings of the
+North American Chapter of the Association for Computational Linguistics, 2024.
+Christoph Schuhmann.
+LAION-Aesthetics predictor.
+https://github.com/LAION-AI/
+aesthetic-predictor, 2022.
+Lei Shu, Nevan Wichers, Liangchen Luo, Yun Zhu, Yinxiao Liu, Jindong Chen, and Lei Meng.
+Fusion-Eval: Integrating assistant evaluators with LLMs. arXiv preprint arXiv:2311.09204, 2023.
+Hossein Talebi and Peyman Milanfar. NIMA: Neural image assessment. IEEE Transactions on
+Image Processing, 27(8):3998–4011, 2018.
+Sander van Bree, Malin Styrnal, and Martin N. Hebart. How much variance does your model explain?
+a clarifying note on the use of split-half reliability for computing noise ceilings. PsyArXiv preprint,
+2025. doi:10.31234/osf.io/gjk45.
+Pat Verga, Sebastian Hofstätter, Sophia Althammer, Yixuan Su, Aleksandra Piktus, Arkady Arkhang-
+orodsky, Minjie Xu, Naomi White, and Patrick Lewis. Replacing judges with juries: Evaluating
+LLM generations with a panel of diverse models. arXiv preprint arXiv:2404.18796, 2024.
+Jianyi Wang, Kelvin CK Chan, and Chen Change Loy. Exploring clip for assessing the look and feel
+of images. In Proceedings of the AAAI Conference on Artificial Intelligence, 2023.
+Junlin Wang, Jue Wang, Ben Athiwaratkun, Ce Zhang, and James Zou. Mixture-of-agents enhances
+large language model capabilities. arXiv preprint arXiv:2406.04692, 2024.
+David H. Wolpert. Stacked generalization. Neural Networks, 5(2):241–259, 1992. doi: 10.1016/
+S0893-6080(05)80023-1.
+Haoning Wu, Zicheng Zhang, Erli Zhang, Chaofeng Chen, Liang Liao, Annan Wang, Chunyi Li,
+Wenxiu Sun, Qiong Yan, Guangtao Zhai, and Weisi Lin. Q-Bench: A benchmark for general-
+purpose foundation models on low-level vision. In International Conference on Learning Repre-
+sentations (ICLR), 2024a.
+Haoning Wu, Zicheng Zhang, Weixia Zhang, Chaofeng Chen, Liang Liao, Chunyi Li, Yixuan Gao,
+Annan Wang, Erli Zhang, Wenxiu Sun, et al. Q-Align: Teaching LMMs for visual scoring via
+discrete text-defined levels. In International Conference on Machine Learning, 2024b.
+10
+
+Yuzhe Yang, Liwu Xu, Leida Li, Nan Qie, Yaqian Li, Peng Zhang, and Yandong Guo. Personalized
+image aesthetics assessment with rich attributes. In Proceedings of the IEEE/CVF Conference on
+Computer Vision and Pattern Recognition (CVPR), pages 19861–19869, 2022.
+Seonghyeon Ye, Doyoung Kim, Sungdong Kim, Hyeonbin Hwang, Seungone Kim, Yongrae Jo,
+James Thorne, Juho Kim, and Minjoon Seo. FLASK: Fine-grained language model evaluation
+based on alignment skill sets. In International Conference on Learning Representations (ICLR),
+2024.
+Lianmin Zheng, Wei-Lin Chiang, Ying Sheng, Siyuan Zhuang, Zhanghao Wu, Yonghao Zhuang,
+Zi Lin, Zhuohan Li, Dacheng Li, Eric Xing, et al. Judging LLM-as-a-judge with MT-Bench and
+chatbot arena. In Advances in Neural Information Processing Systems, volume 36, 2023.
+Mingqian Zheng, Jiaxin Pei, Lajanugen Logeswaran, Moontae Lee, and David Jurgens. When “a
+helpful assistant” is not really helpful: Personas in system prompts do not improve performances
+of large language models. In Findings of the Association for Computational Linguistics: EMNLP
+2024, 2024.
+Zhaokun Zhou, Qiulin Wang, Bin Lin, Yiwei Su, Rui Chen, Xin Tao, Amin Zheng, Li Yuan, Pengfei
+Wan, and Di Zhang. UNIAA: A unified multi-modal image aesthetic assessment baseline and
+benchmark. arXiv preprint arXiv:2404.09619, 2024.
+Hanwei Zhu, Yu Tian, Keyan Ding, Baoliang Chen, Bolin Chen, Shiqi Wang, and Weisi Lin.
+AgenticIQA: An agentic framework for adaptive and interpretable image quality assessment. arXiv
+preprint arXiv:2509.26006, 2025.
+A
+Configuration ladder and cost
+Table 3: Configuration ladder, EVA (n = 500); all combiner arms 5-fold OOF with in-fold ranking.
+Ceiling √Rfull = 0.947. Rows below the line are exploratory.
+Configuration
+Features
+ρ
+% ceiling
+Best single model, holistic (Mistral, k = 25)
+1
+0.598
+63.2
+Panel mean, three pre-declared families
+3
+0.575
+60.7
+Panel mean, three best holistic families
+3
+0.625
+66.0
+H+Pgb, pre-declared families
+18
+0.693
+73.2
+Pgb only
+15
+0.688
+72.7
+Best+worst family per dimension, + H
+13
+0.679
+71.7
+H+P+F11
+29
+0.692
+73.1
+Best+worst pairs + H + F11
+24
+0.695
+73.4
+P+F11
+26
+0.695
+73.4
+H+P+dispersions
+36
+0.684
+72.2
+All five families, H+P
+30
+0.697
+73.6
+None of the exploratory rows improves on the pre-declared fusion: the best of them (P+F11) is +0.002
+[−0.031, +0.034] above it, and all five families together +0.004 [−0.018, +0.027]. On the n = 460
+subset used in an earlier draft, best+worst pairing plus F11 led H+P by +0.030 and best+worst
+pairing beat second-best pairing by +0.051; at n = 500 the second margin is +0.019 [−0.016, +0.056]
+(p = 0.15) and the first has vanished. Best+worst pairing keeps, per dimension, the top- and bottom-
+ranked family’s scores as two features, the ranking recomputed inside every training fold. A pair must
+stay as two features: collapsing it to a raw mean costs −0.031 [−0.069, +0.005] because the families
+use the scale differently, and z-scoring, rank averaging, linear or isotonic calibration and learned
+blend weights all score below the raw mean (0.602–0.630 vs 0.634). Adding image features to H+P
+is worth −0.001 [−0.034, +0.031]; adding dispersion features −0.009.
+The gain is not the learner.
+Ridge repairs HGB but not the verdict panel (§5.3); run on the dimension
+block instead it changes little, PGB under ridge scoring 0.670, 0.633 and 0.675 on EVA and 0.824,
+0.832 and 0.825 on PARA, so the dimension gain survives swapping the combiner.
+11
+
+best
+single
+panel
+mean
+H
+fused
+P
+fused
+H+P
+fused
+0.50
+0.55
+0.60
+0.65
+0.70
+0.75
+Spearman ρ vs human mean
+0.598
+0.575
+0.552
+0.688
+0.693
+noise ceiling 0.947
+(raw)
+(PoLL)
+(3)
+(15)
+(18)
+EVA-500
+best
+single
+panel
+mean
+H
+fused
+P
+fused
+H+P
+fused
+0.76
+0.78
+0.80
+0.82
+0.84
+0.86
+Spearman ρ vs human mean
+0.818
+0.818
+0.793
+0.806
+0.820
+noise ceiling 0.967
+(raw)
+(PoLL)
+(3)
+(15)
+(18)
+PARA-500
+Figure 2: The pre-declared block of Table 2 as bars: one trio, one combiner, five inputs. Error bars
+are the paired 95% CI of the difference from the best single model (dotted line), offset from that
+model’s value, so a bar whose interval clears the dotted line differs from it at p < 0.05. Feature
+counts in parentheses.
+Feature selection, in full.
+Rather than giving the combiner every family’s score on every dimension,
+one could select which family handles which dimension. On EVA with the pre-declared families we
+tried three selection spaces, each with an oracle bound (chosen on test data), honest in-fold selection,
+and the all-features combiner of the same block: one family per dimension (243 configurations; 0.654,
+0.620, all-15 0.688), one per Leder layer (9; 0.638, 0.582, all-18 0.693), and the full layer×dimension
+matrix (729; 0.680, 0.599, 0.693). Optimism grows with the size of the space (+0.034, +0.056,
++0.081), and even the oracle never reaches the all-features arm: all-15 beats honest per-dimension
+selection by +0.068 [+0.034, +0.104], all-18 beats honest matrix selection by +0.094 [+0.052, +0.136].
+Every other configuration we tried lands within ±0.015 of H+PGB (Appendix A).
+25
+40
+120
+200
+API calls per image (log scale)
+0.60
+0.65
+0.70
+Spearman ρ vs human mean
+best single
+0.598
++ own dimensions
+0.632
+3 families fused
+0.693
+5 families fused
+0.697
+noise ceiling 0.947
+EVA-500
+5
+20
+60 100
+API calls per image (log scale)
+0.78
+0.80
+0.82
+0.84
+Spearman ρ vs human mean
+best single
+0.818
++ own dimensions
+0.793
+3 families fused
+0.820
+5 families fused
+0.826
+noise ceiling 0.967
+PARA-500
+Figure 3: Accuracy against API calls per image. Points: the best single model, holistic (k = 25 on
+EVA, k = 5 on PARA); the same model with its own dimension scores (+15 calls); the pre-declared
+trio fused; all five families fused. On EVA the additional calls buy +0.10 ρ and reach 73.6% of the
+noise ceiling; on PARA they buy nothing.
+Cost. The pre-declared fusion uses 3 families × (25 holistic + 15 dimension) = 120 calls per image
+on EVA and 3 × (5 + 15) = 60 on PARA; five families cost 200 and 100; the best single model costs
+25 and 5.
+12
+
+0.60
+0.65
+Spearman ρ vs human mean
+Q2.5 + Mis + Gma
+Q2.5 + Gma + Q3
+Gem + Q2.5 + Gma
+Gem + Q2.5 + Q3
+Mis + Gma + Q3
+Gem + Gma + Q3
+Q2.5 + Mis + Q3
+Gem + Mis + Gma
+Gem + Mis + Q3
+Gem + Q2.5 + Mis
+EVA-500  (10 trios)
+0.775
+0.800
+0.825
+Spearman ρ vs human mean
+Q2.5 + Mis + Gma
+Gem + Mis + Gma
+Gem + Gma + Q3
+Gem + Mis + Q3
+Gem + Q2.5 + Gma
+Gem + Q2.5 + Q3
+Gem + Q2.5 + Mis
+Mis + Gma + Q3
+Q2.5 + Mis + Q3
+Q2.5 + Gma + Q3
+PARA-500  (10 trios)
+best member, raw
+panel mean (PoLL)
+fused, p < 0.05 vs best
+fused, n.s.
+Figure 4: Every three-family panel from the five dimension-scored families, sorted by fused ρ: the
+best member’s raw holistic ρ (tick), the learner-free panel mean (open), and H+PGB (filled; solid
+where the paired p < 0.05 against the best member). EVA: fusion beats the best member in 10 of 10
+and the panel mean in 10 of 10 by point estimate (10 and 8 of 10 at q < 0.05). PARA: fusion beats
+the best member significantly only in the four trios without Mistral. Gem = Gemini-2.5-Flash, Q2.5
+= Qwen2.5-VL-72B, Mis = Mistral-Small-24B, Gma = Gemma-3-27B, Q3 = Qwen3-VL-235B.
+B
+Decomposition within a single model
+Before crossing families we add a family’s five dimension means to its own holistic mean (6 features,
+out of fold, matched at k = 5). On EVA this is worth +0.075 ρ [+0.013, +0.138] for Gemini (holistic
+0.435), +0.041 [−0.011, +0.089] for Qwen2.5 (0.545), +0.038 [−0.007, +0.083] for Mistral (0.571),
++0.019 [−0.016, +0.054] for Gemma-3-27B (0.587) and +0.004 [−0.042, +0.047] for Qwen3-VL-235B
+(0.577): the gain shrinks monotonically as the holistic prompt improves. On PARA no family gains
+under τb and Mistral loses under both metrics (−0.025 ρ [−0.045, −0.007]). Decomposition recovers
+what a model’s own verdict missed, and the strongest verdicts have missed little.
+C
+Single models against supervised baselines
+Nine methods were run on all 500 images of both datasets via pyiqa [Chen and Mo, 2022]: NIMA,
+MUSIQ, MUSIQ-AVA, CLIP-IQA, CLIP-IQA+, LAION-Aesthetic [Schuhmann, 2022], Q-Align
+(the one-align checkpoint, aesthetic task), and the no-reference quality metrics NIQE [Mittal et al.,
+2013] and BRISQUE [Mittal et al., 2012], which reach ρ ≤0.21. Figure 5 shows the leaderboard
+and Table 4 the symmetric, label-free comparison: Q-Align against one holistic prompt on one VLM,
+no combiner, no fitting.
+On PARA a single zero-shot prompt beats off-the-shelf Q-Align; four of seven models survive
+correction and the best margin is +0.094 ρ (+0.108 τb). On EVA the best model’s nominal +0.065
+does not survive the choice among nine models (max-statistic p = 0.082); the honest summary is
+parity. Under τb the EVA margins are larger (Gemma-3-27B +0.093) because Q-Align’s discrete
+output ties many images.
+Contamination.
+EVA is an AVA subset and NIMA, MUSIQ-AVA and Q-Align are AVA-trained.
+Matching all 500 EVA ids to the released AVA splits, 451 (90.2%) are in Q-Align’s training list and
+49 in its test list. Figure 6 shows the twist: against the images’ original AVA mean opinion scores
+Q-Align reaches ρ = 0.919 (published held-out 0.822), MUSIQ-AVA 0.868 (0.726) and NIMA 0.837
+(0.612), while EVA’s re-annotated mean_score correlates only 0.488 with the AVA score of the same
+13
+
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+Spearman ρ vs human ratings (n = 500)
+NIQE
+BRISQUE
+MUSIQ
+CLIP-IQA+
+CLIP-IQA
+NIMA
+MUSIQ-AVA
+Q-Align (2024 SOTA)
+LAION-aes
+Gemma-3-27B (zero-shot)
+0.021
+0.079
+0.275
+0.348
+0.388
+0.489
+0.499
+0.522
+0.525
+0.587
+EVA-500
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+Spearman ρ vs human ratings (n = 500)
+BRISQUE
+NIQE
+CLIP-IQA+
+MUSIQ
+MUSIQ-AVA
+CLIP-IQA
+LAION-aes
+NIMA
+Q-Align (2024 SOTA)
+Mistral-Small-24B (zero-shot)
+0.070
+0.208
+0.460
+0.464
+0.486
+0.489
+0.633
+0.663
+0.724
+0.818
+PARA-500
+Figure 5: Spearman ρ with the human mean, n = 500, for nine established methods and the best
+single zero-shot VLM (k = 5) on each dataset. Error bars are marginal 95% bootstrap CIs.
+Table 4: Label-free comparison, k = 5, n = 500: each VLM’s holistic prompt minus Q-Align,
+paired bootstrap, one-sided p, BH-corrected q within each dataset. Against LAION-Aesthetic on
+EVA (0.525) the picture is the same: best ∆= +0.062, q = 0.19.
+EVA-500 (Q-Align ρ = 0.522)
+PARA-500 (Q-Align ρ = 0.724)
+Model
+ρ
+∆ρ [95% CI]
+p
+q
+ρ
+∆ρ [95% CI]
+p
+q
+Gemma-3-27B
+0.587 +0.065 [+0.003, +0.128] 0.020 0.14 0.742 +0.018 [−0.024, +0.060]
+0.20
+0.20
+Qwen3-VL-235B
+0.577 +0.055 [−0.003, +0.114] 0.032 0.14 0.794 +0.070 [+0.031, +0.111]
+0.0001
+0.0003
+Mistral-24B
+0.571 +0.050 [−0.012, +0.111] 0.056 0.17 0.818 +0.094 [+0.057, +0.135] <0.0001 <0.0001
+GPT-5.1
+0.555 +0.033 [−0.016, +0.081] 0.092 0.21 0.775 +0.051 [+0.019, +0.085]
+0.0004
+0.0009
+Qwen2.5-72B
+0.545 +0.024 [−0.038, +0.085] 0.23 0.41 0.771 +0.047 [+0.007, +0.089]
+0.009
+0.016
+Gemma-3-4B†
+0.530 +0.010 [−0.061, +0.082] 0.39 0.59
+—
+—
+Gemini-2.5-Fl.
+0.435 −0.086 [−0.145, −0.029] 1.00 1.00 0.757 +0.033 [−0.008, +0.075]
+0.058
+0.081
+Llama-4-Scout
+0.461 −0.060 [−0.121, +0.000] 0.97 1.00 0.753 +0.029 [−0.014, +0.072]
+0.092
+0.11
+Qwen3-VL-8B
+0.475 −0.047 [−0.108, +0.015] 0.93 1.00
+—
+—
+Max-statistic p, best of family
+0.082
+0.0001
+†n = 499 (one unparsed image).
+images. On the 49 held-out images Q-Align still scores 0.882 and NIMA 0.737, so most of the excess
+is range enhancement (EVA-500’s AVA-score standard deviation is 1.35× that of full AVA) rather
+than memorisation, which cannot be excluded at n = 49. Q-Align is an excellent AVA predictor
+whose fit does not transfer to EVA’s raters; Table 4 is a comparison of off-the-shelf transfer to two
+label sets, not evidence that zero-shot VLMs beat supervised models at what they were trained for.
+Scale.
+Over the seven open-weight models on EVA, Spearman between total parameters and ρ is
++0.21 (p = 0.64); between active parameters and ρ, +0.61 (p = 0.15); on PARA (n = 5), −0.10
+(Figure 7). With seven points the CI on either coefficient spans most of [−0.6, +0.9]: no evidence for
+a scale effect, not evidence against one. A 27B model is best on EVA and a 24B model on PARA;
+14
+
+0.3
+0.4
+0.5
+0.6
+0.7
+0.8
+0.9
+1.0
+Spearman ρ on the same 500 images
+Q-Align  (AVA-trained)
+MUSIQ-AVA  (AVA-trained)
+NIMA  (AVA-trained)
+LAION-aes  (AVA-trained)
+Gemini-2.5-Flash  (zero-shot)
+Qwen2.5-VL-72B  (zero-shot)
+Mistral-Small-24B  (zero-shot)
+0.92 / 0.52
+0.87 / 0.50
+0.84 / 0.49
+0.69 / 0.52
+0.70 / 0.44
+0.61 / 0.55
+0.60 / 0.57
+vs AVA labels
+vs EVA labels
+Figure 6: The same 500 EVA images under two label sets. AVA-trained models track the AVA labels
+far better than EVA’s re-annotation; zero-shot VLMs show a much smaller split. Values are ρ vs AVA
+/ vs EVA.
+the 235B model is second on both; GPT-5.1 ranks 4/9 and 3/7; within a lineage scale helps (Gemma
+4B→27B +0.057, Qwen3-VL 8B→235B +0.102 on EVA).
+4B
+10B
+30B
+100B
+235B
+model size (parameters, log scale)
+0.4
+0.5
+0.6
+0.7
+0.8
+Spearman ρ vs human ratings
+EVA-500:  total ρs = +0.21 (p = 0.64),  active ρs = +0.61 (p = 0.15)
+PARA-500:  total ρs = 
+0.10 (p = 0.87),  active ρs = 
+0.10 (p = 0.87)
+EVA-500
+PARA-500
+MoE: active params
+closed,
+size undisclosed
+GPT-5.1
+Figure 7: Holistic ρ (k = 5, n = 500) against parameter count for open-weight models; closed
+models in a side strip; hollow markers give active parameters for the two mixture-of-experts models.
+D
+Full multitrait–multimethod matrix
+Every cell of Table 6 additionally carries a paired bootstrap of the difference between the dimension
+prompt’s and the holistic prompt’s partial correlation (10,000 resamples, seed 42, the resample applied
+to both prompts, the attribute and the overall control together, with the partial recomputed inside
+each resample). Of the 30 differences, 28 favour the dimension prompt by point estimate, 25 have
+p < 0.05 uncorrected, and 23 survive Benjamini–Hochberg at q < 0.05 across all 30 cells (identical
+to correcting within each dataset: 11 of 15 on EVA, 12 of 15 on PARA). The five non-survivors are
+15
+
+Table 5: Attribute-specific information, n = 500. Each cell is the partial Spearman correlation, given
+the overall human score, of the matched dimension prompt (mean of 3 runs) and, after the slash,
+of the holistic prompt (k = 5), with the human attribute in the column. Bold marks the 28 of 30
+cells in which the dimension prompt carries more attribute-specific information. q/c/col = quality /
+composition / colour. The full 20-row multitrait–multimethod matrix, raw and partial, is Table 6.
+EVA-500, partial ρ |overall
+PARA-500, partial ρ |overall
+Family
+q
+c
+col
+q
+c
+col
+Gemini-2.5-Flash
+0.409 / 0.267
+0.263 / 0.200
+−0.014 / −0.084
+0.236 / 0.099
+0.254 / 0.134
+0.075 / 0.047
+Qwen2.5-VL-72B
+0.350 / 0.241
+0.237 / 0.150
+0.211 / 0.069
+0.230 / −0.020
+0.202 / 0.086
+0.212 / 0.037
+Mistral-Small-24B
+0.340 / 0.199
+0.198 / 0.109
+0.376 / 0.086
+0.192 / 0.049
+0.109 / 0.056
+0.226 / 0.042
+Gemma-3-27B
+0.434 / 0.249
+0.260 / 0.111
+0.163 / 0.075
+0.192 / −0.009
+0.146 / 0.166
+0.182 / −0.034
+Qwen3-VL-235B
+0.414 / 0.308
+0.223 / 0.162
+−0.018 / 0.035
+0.248 / 0.022
+0.222 / 0.105
+0.200 / 0.096
+all positive but small: EVA Gemini composition (+0.062, q = 0.060), EVA Gemini colour (+0.070,
+q = 0.056), EVA Qwen3-VL composition (+0.061, q = 0.055), PARA Mistral composition (+0.054,
+p = 0.096) and PARA Gemini colour (+0.028, p = 0.24). The two reversals are EVA Qwen3-VL
+colour (−0.053 [−0.138, +0.035]) and PARA Gemma-3-27B composition (−0.020 [−0.104, +0.063]);
+both CIs span zero, so they are absence of evidence rather than evidence against.
+Residual variance of each human attribute after the overall human score is partialled out, on the
+rank scale: EVA quality 0.411, composition 0.216, colour 0.301; PARA quality 0.037, composition
+0.132, colour 0.151. The PARA partials, especially for quality, where 96% of the attribute’s rank
+variance is shared with the overall score, are therefore computed against a nearly degenerate residual,
+and the EVA half of the “28 of 30” claim rests on far more variance than the PARA half.
+Table 6: Every dimension prompt against every human attribute, five families, n = 500. Rows:
+dimension prompts (mean of 3 runs) and the holistic prompt (k = 5). “Raw” cells are Spearman ρ
+with the column attribute; “Partial” cells are partial Spearman given the overall human score. Bold
+marks the matched attribute. In raw terms the dimension prompt beats the holistic prompt on its
+own attribute in only 2 of 15 cells on EVA and 4 of 15 on PARA, significantly so only for colour
+with Qwen2.5 (EVA +0.062 [+0.008, +0.116]; PARA +0.048 [+0.011, +0.086]) and Mistral on EVA
+(+0.081 [+0.016, +0.143]).
+EVA-500
+PARA-500
+Raw ρ
+Partial ρ |overall
+Raw ρ
+Partial ρ |overall
+Family
+Prompt
+q
+c
+col
+q
+c
+col
+q
+c
+col
+q
+c
+col
+Gemini-2.5-Fl.
+Holistic
+0.488 0.469 0.322 0.267
+0.200
+−0.084
+0.755 0.737 0.709
+0.099
+0.134
+0.047
+Technical
+0.454 0.242 0.258 0.409
+0.021
+0.073
+0.694 0.621 0.634
+0.236
+−0.022
+0.048
+Composition 0.305 0.321 0.161 0.208
+0.263
+−0.056
+0.595 0.638 0.558 −0.001
+0.254
+−0.003
+Colour
+0.367 0.348 0.247 0.219
+0.178
+−0.014
+0.665 0.627 0.636
+0.076
+0.023
+0.075
+Qwen2.5-72B
+Holistic
+0.548 0.541 0.488 0.241
+0.150
+0.069
+0.754 0.738 0.720 −0.020
+0.086
+0.037
+Technical
+0.506 0.377 0.362 0.350
+0.075
+0.071
+0.762 0.701 0.713
+0.230
+0.021
+0.098
+Composition 0.439 0.498 0.358 0.161
+0.237
+−0.040
+0.737 0.750 0.696 −0.020
+0.202
+0.006
+Colour
+0.523 0.495 0.549 0.201
+0.043
+0.211
+0.773 0.720 0.767
+0.095
+−0.015
+0.212
+Mistral-24B
+Holistic
+0.543 0.547 0.516 0.199
+0.109
+0.086
+0.808 0.774 0.764
+0.049
+0.056
+0.042
+Technical
+0.529 0.403 0.433 0.340
+0.046
+0.143
+0.747 0.679 0.713
+0.192
+−0.028
+0.130
+Composition 0.391 0.488 0.371 0.068
+0.198
+−0.027
+0.725 0.719 0.681 −0.025
+0.109
+−0.012
+Colour
+0.428 0.398 0.597 0.079 −0.111
+0.376
+0.730 0.691 0.736
+0.076
+0.026
+0.226
+Gemma-3-27B
+Holistic
+0.579 0.561 0.524 0.249
+0.111
+0.075
+0.727 0.732 0.675 −0.009
+0.166
+−0.034
+Technical
+0.553 0.344 0.415 0.434
+0.007
+0.184
+0.711 0.650 0.668
+0.192
+0.001
+0.091
+Composition 0.349 0.422 0.263 0.136
+0.260
+−0.055
+0.655 0.657 0.603
+0.035
+0.146
+−0.027
+Colour
+0.495 0.487 0.503 0.188
+0.090
+0.163
+0.674 0.659 0.682
+0.016
+0.079
+0.182
+Qwen3-VL-235B Holistic
+0.604 0.572 0.498 0.308
+0.162
+0.035
+0.782 0.763 0.754
+0.022
+0.105
+0.096
+Technical
+0.555 0.371 0.393 0.414
+0.023
+0.104
+0.772 0.702 0.711
+0.248
+−0.004
+0.061
+Composition 0.452 0.480 0.352 0.203
+0.223
+−0.026
+0.723 0.742 0.673 −0.006
+0.222
+−0.026
+Colour
+0.359 0.370 0.280 0.156
+0.147
+−0.018
+0.741 0.696 0.734
+0.119
+0.028
+0.200
+16
+
+E
+Diversity and gain across 28 pairs (EVA only)
+Across the 28 pairs of eight holistic-scored models on EVA (n = 497), regressing pair combiner
+gain (OOF combiner on both members minus OOF combiner on the better member alone) on pair
+diversity (1−agreement) and mean pair quality gives βdiv = +0.020 and βquality = +0.007. A
+permutation over pairs gives p = 0.005, but pairs sharing a model are not exchangeable; the exact
+node-permutation (QAP) test over the 8! relabellings gives p = 0.044 for βdiv and p = 0.088 for
+the Spearman between diversity and gain (+0.40). Leave-one-model-out jackknife puts βdiv in
+[−0.005, +0.026]; dropping Gemma-3-4B flips its sign. No pair’s combiner beats its better member’s
+raw holistic score, so this describes what a combiner extracts from two holistic verdicts, not whether
+two models beat one; it is consistent with capability-controlled text-domain results [Kim, 2026] at a
+sample size that cannot establish it. Architecture class (native vs adapter vision) is a weak proxy for
+agreement (+0.049 same-class, p = 0.043; +0.017 under lineage control).
+F
+Robustness and label-matched baselines
+Fold partitions.
+Every combiner number comes from one 5-fold partition, and the paired bootstrap
+resamples images while holding that partition fixed, so its intervals are conditional on it and narrower
+than they should be. Repeating the pipeline over 20 random partitions moves individual arms by
+±0.01–0.02 ρ, the same order as some differences we report, so Table 2’s point estimates carry
+that spread. The comparisons are stable: H+PGB minus the best single model is +0.071 ± 0.011,
++0.059 ± 0.011, +0.084 ± 0.011 on EVA (negative in no partition) and +0.003 ± 0.006, +0.009 ±
+0.004, +0.010 ± 0.005 on PARA (crossing zero); PGB minus the block-split panel is +0.160 ± 0.018,
++0.080 ± 0.013, +0.133 ± 0.016 on EVA.
+What else those labels could buy.
+The fused arms consume roughly 400 labels per fold that the
+comparators do not, so we spent the same budget elsewhere under the identical protocol. Stacking ten
+off-the-shelf IAA scores (the nine leaderboard methods of Appendix C plus Q-Align’s quality head)
+reaches ρ = 0.590 on EVA and 0.801 on PARA, below H+PGB by +0.090 [+0.037, +0.145] (on the
+499 images carrying all ten baseline scores, where H+PGB refits to 0.680) and +0.022 [−0.013, +0.057],
+and above the best single VLM on neither. Eleven image statistics reach 0.397; in-fold monotone
+recalibration of the best single score cannot help a rank metric and slightly hurts (0.555). A ridge
+probe on CLIP image embeddings, given the same labels and folds, is the one label-matched baseline
+that does match the fused arms (ρ = 0.692 on EVA, 0.825 on PARA, both differences from H+PGB
+spanning zero); it needs pixel access and returns no per-dimension score, and its encoder’s training
+data plausibly contains these photographs, but on accuracy alone the labels are as well spent there.
+Wherever they are spent they must come from the target distribution: trained on all of EVA and
+applied to PARA the combiner scores 0.747 against PARA’s best single model at 0.818 (−0.071
+[−0.109, −0.037]), and PARA→EVA gives 0.579 against 0.598. The recipe cannot be amortised across
+datasets.
+The top decile.
+Deployments rank rather than correlate, and the gain survives that too: preci-
+sion@10% on EVA is 0.24 for the best single model against 0.48–0.50 for H+PGB. On PARA the
+learner-free panel mean is the best shortlist builder despite being no better globally (Appendix G).
+G
+Top-decile utility
+Most deployments care about the top of the ranking, not global ρ. Precision@10% (overlap between
+the predicted and human top 50) is 0.24 for the best single model on EVA against 0.50, 0.50, 0.48
+for H+PGB: the gain is larger at the top than globally. On PARA the ordering changes (best single
+0.32, H+PGB 0.32–0.38, and the learner-free panel mean best at 0.42–0.46 despite being no better
+globally), so where fusion does not pay, a plain panel mean is still the better shortlist builder.
+H
+Granularity and the choice of metric
+Averaging 75 repeated Gemini runs on EVA raises ρ from 0.440 (one run) to 0.468; rounding that 75-
+run mean back to integers returns it to 0.437 (∆= +0.031 [+0.004, +0.058], p = 0.011). Repetition
+17
+
+mostly breaks ties, and a fused score, being continuous, breaks all of them, which is why every fusion
+result above is also reported under τb. The EVA gains survive that check (+0.035 to +0.063 τb),
+the PARA nulls become small losses, and one of our own within-model results significant under ρ
+(Qwen2.5 on PARA, +0.026, p = 0.027) is −0.008 under τb.
+I
+The scope condition on twenty trios
+§5.5 separates the two datasets by headroom (fraction of the noise ceiling the best k = 5 probe model
+captures) and by mean pairwise agreement among the judges. Across two datasets those predictors
+co-vary perfectly, so we recomputed both at the level of the ten trios per dataset, giving 20 points:
+for each trio, its agreement, its best member’s raw holistic ρ, its headroom, and the gain of H+PGB
+over that best member. Because trios sharing a family are not exchangeable, p-values come from an
+exact node-permutation (QAP) test over all 5! = 120 relabellings of the five families, so the smallest
+attainable p is 0.0083.
+Gains span +0.043 to +0.095 on EVA (agreement 0.691–0.791, headroom 0.615–0.631) and −0.007
+to +0.049 on PARA (agreement 0.858–0.898, headroom 0.797–0.846). Regressing gain on both
+predictors, z-scored: pooled with a dataset indicator, βagree = −0.016 (p = 0.41) and βhead = −0.084
+(p = 0.033), but the two predictors correlate at r = +0.93 (max VIF 70), so the pooled headroom
+coefficient is carried mostly by the same between-dataset contrast we were trying to escape. Within
+datasets, agreement’s sign flips (Spearman with gain −0.65 on EVA, p = 0.18; +0.06 on PARA,
+p = 0.91) and headroom is flat on EVA (+0.17, p = 0.80) while significant on PARA (−0.87,
+p = 0.050). That single surviving signal has a confound of its own: within a dataset headroom takes
+only three distinct values, because it is determined by which family is the trio’s best member, so the
+PARA result reduces to “trios whose best member is Mistral gain nothing, trios with a weaker best
+member gain more”, which is regression toward the best member as much as a headroom effect.
+We therefore report the honest reading: 20 trios do not identify the two predictors separately, they
+give no support for agreement, and they leave headroom as a candidate rather than an established
+driver. The recipe in §7 accordingly asks for headroom alone.
+J
+The temperature pre-registration
+The frozen rule, written after an exploratory Gemini/EVA run and before any Qwen, Mistral or PARA
+scoring, made three predictions. P1: dimensions on which a model scores ρ > 0.45 against their
+attribute (“confident”) lose less than 0.02 ρ when sampled at temperature 0.7 instead of 0.2. P2: for a
+model whose confident dimensions are technical quality and colour, the inverted assignment (high
+temperature on confident dimensions, low on the rest) beats the differentiated assignment (0.2 / 0.2
+/ 0.4 / 0.5 / 0.7 in rubric order) at the fused level with a 95% CI excluding zero. P3: a conditional
+clause for models with no confident dimension. On the confirmatory data (Gemini, PARA), P1 held
+for 1 of 3 confident dimensions, P2 gave −0.014 [−0.037, +0.008] (p = 0.88), and P3 did not apply.
+All dimension scoring in the paper uses temperature 0.3.
+K
+Reproducibility
+Endpoints
+and
+versions.
+Every
+call
+went
+through
+OpenRouter
+with
+an
+OpenAI-compatible
+client.
+The
+model
+strings
+are
+google/gemini-2.5-flash,
+qwen/qwen2.5-vl-72b-instruct,
+mistralai/mistral-small-3.2-24b-instruct,
+google/gemma-3-27b-it,
+qwen/qwen3-vl-235b-a22b-instruct,
+plus
+google/gemma-3-4b-it,
+qwen/qwen3-vl-8b-instruct,
+meta-llama/llama-4-scout
+and openai/gpt-5.1 for the leaderboard. Scoring ran between March and September 2026; the
+model string, temperature, token counts and per-call cost are stored in every checkpoint record, and
+scoring dates are fixed by the commit history of each checkpoint, because hosted endpoints are
+moving targets and judge drift is itself a deployment caveat.
+Sampling. Holistic and dimension calls both use temperature 0.3 and max_tokens 100, so the two
+feature blocks differ in what is asked and not in how it is sampled.
+18
+
+Parse failures. Responses were parsed as JSON with a regular-expression fallback for the score
+field; a run that yielded no integer in 1..10 is stored as a null and excluded from that image’s mean.
+Null rates are effectively zero: 84 of 12,500 (0.67%) for Mistral’s EVA holistic runs, 1 of 7,500 for
+one Gemini temperature-grid cell, and 0 everywhere else in the checkpoints used by this paper. An
+image entered an analysis only when every family in that analysis had at least one parsed run for
+every feature it needed; the one image dropped for Gemma-3-4B in Table 4 is the only such drop,
+and it is footnoted there.
+Cost. The checkpoints backing this paper log 289,000 scored calls totalling $125.53, of which the
+five dimension-scored families account for roughly $18 across both datasets; the Gemini 75-repetition
+run used for the granularity analysis in §6 is the single largest line item.
+Release. The code repository, available from the authors on request, contains every checkpoint,
+the manifests with image ids, the frozen rubric and its SHA-256 (d03b18e1...), all prompts, the
+commit-stamped temperature pre-registration, and one script per experiment; each number in the
+paper is regenerated by a named script into a named file in results/tables/.
+L
+Prompts and rubric
+You are an image quality evaluator.
+Look at the provided image and rate its overall
+aesthetic quality.
+Score from 1-10 where:
+1-2:
+Very poor quality photograph
+3-4:
+Below average, noticeable problems
+5-6:
+Average, competent but unremarkable
+7-8:
+Good, clearly above average quality
+9-10:
+Excellent, outstanding photograph
+Respond with ONLY this JSON:
+{"score":
+<integer 1-10>, "reason":
+"<one sentence>"}
+The holistic prompt above is the label-free baseline throughout. Each dimension call sends a system
+prompt, the rubric for that dimension, and the instruction “Look at the provided image and score
+it on {dimension} using the rubric above” followed by the same JSON line. The system prompts
+are role-framed one-liners; the names under which they are stored in the code (“Dr. Pixel”, “Prof.
+Frame”, “Maestro Hue”, “Vanguard”, “Luna”) are identifiers only and are not part of any prompt.
+The technical-quality one reads:
+You are a technical image quality analyst.
+You evaluate the physical and optical
+properties of photographs:
+sharpness, exposure accuracy, noise levels, focus precision,
+and dynamic range.
+You assess what the camera and processing captured, not what the scene
+contains or how it makes you feel.
+Respond ONLY with the requested JSON.
+The rubric gives, for each dimension, five tiers (9–10, 7–8, 5–6, 3–4, 1–2) of three to four observable
+criteria; the top tier for technical quality reads: “Precise focus on the intended subject with fine detail
+resolved. Clean shadow areas with minimal visible noise. Full tonal range utilized—deep blacks,
+clean whites, no clipped highlights or crushed shadows. Consistent sharpness where intended. No
+visible compression artifacts, chromatic aberration, or lens distortion.” The full rubric, all five system
+prompts and the SHA-256 hash logged with every checkpoint are in the released repository.
+19

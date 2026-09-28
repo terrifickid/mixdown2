@@ -1,0 +1,2078 @@
+JUDGMENTBENCH: Comparing Rubric and
+Preference Evaluation for Quality Assessment
+Russell Yang1
+Ruishi Chen1
+Pierce Kelaita1
+Riya Ranjan1
+Sibo Ma1
+Charles Dickens2
+Matthew Guillod3
+Megan Ma1
+Julian Nyarko1
+1Stanford University
+2Snorkel AI
+3Harvey
+jnyarko@law.stanford.edu
+Dataset: huggingface.co/datasets/judgmentbench/JudgmentBench
+Code: github.com/liftlab-SLS/JudgmentBench
+Abstract
+Two methodologies dominate current practices of benchmarking: rubric-based
+scoring evaluates items against predefined criteria, whereas comparative judgment
+elicits pairwise preferences between outputs. Although both methodologies are
+widely used, the choice between them is rarely justified. We release JUDGMENT-
+BENCH, a benchmark of 30 real-world legal tasks, paired with 1,539 rubric scores
+and 1,530 pairwise preference judgments collected from practicing attorneys–
+including at major U.S. law firms–with substantial experience. The annotations
+constitute the first publicly available dataset in a high-expertise domain in which
+both supervision signals are elicited from the same experts on the same items.
+Using LLM-generated outputs at three constructed quality levels, we provide an
+initial empirical comparison: comparative judgments recover the intended quality
+ordering substantially better than rubrics under both a per-task rank-correlation
+metric (mean Spearman’s rank correlation of 0.908 vs. 0.150, bDρ = 0.758 [0.494,
+1.021]) and a per-judgment pairwise win-rate metric (0.669 vs. 0.542, bDW = 0.127
+[0.067, 0.186]), while requiring less than half the annotation time. The patterns
+hold for human annotators and LLM autograders. Beyond this initial comparison,
+the paired structure of the dataset supports a broader research agenda on how
+expert judgment should be elicited, aggregated, and used as supervision in domains
+without verifiable ground truth.
+1
+Introduction
+Large language models (LLMs) are increasingly deployed in high-stakes, high-expertise domains like
+medicine [Singhal et al., 2023, Pierson et al., 2025, Omiye et al., 2024], law [Guha et al., 2023, Fei
+et al., 2024], and finance [Wu et al., 2023, Yang et al., 2023, Xie et al., 2023]. Many of the underlying
+scenarios are particularly judgment rich, rendering the measurement of output quality of these models
+notoriously difficult. Practical approaches vary widely across investigators and contexts, with two
+methodologies dominating current evaluation efforts: Under rubric-based scoring, outputs are graded
+against predefined criteria [Arora et al., 2025, Shi et al., 2026, Sharma et al., 2026, Brookhart, 2018,
+Jonsson and Svingby, 2007]. In contrast, under comparative judgment (CJ), annotators compare
+two outputs and identify the one they prefer [Thurstone, 1927, Pollitt, 2012, Lesterhuis et al., 2017,
+Verhavert et al., 2019]. In the benchmarking literature, the choice between the two methodologies
+often appears arbitrary and is rarely justified, raising questions as to whether and when one approach
+might yield more reliable assessments over the other.
+We introduce a new type of benchmark dataset designed to allow for direct comparisons of rubric-
+based scoring and comparative judgment as assessment methodologies. Our study is grounded in
+arXiv:2605.25240v3  [cs.CL]  4 Jun 2026
+
+the legal domain, capturing realistic work processes in large-scale commercial legal practice. This
+setting is often characterized by high levels of complexity in which attorneys accumulate and rely on
+experience acquired over many years of practice. Defining “quality” in such a setting is particularly
+challenging as legal work products are frequently multidimensional, context-dependent and resist
+straightforward objective evaluation criteria [Ma et al., 2023, Scott, 2009]. For example, outcomes
+alone are a poor proxy for quality in summary judgment briefing. Strong briefs may fail due to
+adverse facts or judicial preferences, while weaker ones may prevail when the law clearly favors one
+side [Tippett et al., 2022]. In contexts like these, the choice of assessment methodology is itself part
+of the problem of defining legal quality.
+The significance of comparing rubric-based scoring with comparative judgment extends beyond
+benchmark design. As LLMs are applied to economically consequential knowledge work, expert
+judgment must be represented in forms that can support systematic methods (e.g., evaluation, quality
+assurance, model post-training) at scale. Rubric-based scoring and comparative judgment represent
+two different approaches to this conversion. Rubrics are costly to create because they require experts
+to specify the dimensions of quality in advance, but once created, it is often assumed they are easy to
+automate and scale across systems [Starace et al., 2025, Liu et al., 2025]. Comparative judgments, by
+contrast, may better preserve tacit and holistic dimensions of expertise, including nuance, creativity,
+strategic judgment, and persuasive force, especially where quality is difficult to enumerate in advance
+[Jonsson and Svingby, 2007, Pollitt, 2012]. Yet because pairwise preference judgments are typically
+aggregated into rankings or latent utility estimates, the corresponding evaluations are harder to
+decompose into reusable criteria or audit after aggregation. This tradeoff matters not only for how AI
+systems are evaluated, but also for how expert judgment is incorporated into downstream systems
+such as model post-training.
+Against this backdrop, our contributions are threefold:
+1. A benchmark dataset of real-world tasks. We release a set of high-complexity tasks
+drawn from Harvey’s BigLaw Bench, selected to be representative of economically valuable
+legal work rather than stylized exam-style problems.
+2. Paired rubric and preference annotations from legal experts. Each task is annotated
+by experienced, practicing lawyers along both dimensions — atomistic, expert-developed
+rubric criteria and pairwise preference judgments — representing approximately $242,000
+in equivalent billable attorney time.1 To our knowledge, this is the first dataset in any
+high-expertise domain in which both supervision signals are elicited from the same experts
+on the same items. This pairing is the precondition for any clean comparison between the
+two approaches.
+3. A direct empirical comparison of rubric-based scoring and comparative judgment in
+law. We find that comparative judgments are consistently better than rubrics for recovering
+the constructed quality ordering while requiring less than half the annotation time. The result
+holds for both human annotators and LLM autograders, and has important implications for
+how quality should be measured and how reward signals should be constructed in high-stakes
+professional domains.
+2
+Background and Related Work
+2.1
+Conceptual Foundations
+Benchmarks are essential infrastructure for evaluating the quality of LLM outputs, providing standard-
+ized conditions under which models can be compared, progress tracked, and failure modes surfaced
+[Liang et al., 2023, Chang et al., 2024, Qian et al., 2026, Reuel et al., 2024]. The reliability of any
+benchmark, however, depends not only on the tasks it includes but on the methodology it uses to
+elicit and aggregate human or model judgments. These methodological choices long predate the era
+of LLM evaluation and have been studied extensively in the educational [Jonsson and Svingby, 2007,
+Brookhart, 2018, Pollitt, 2012, Verhavert et al., 2019] and psychological [Thurstone, 1927, Maydeu-
+Olivares and Böckenholt, 2005, Stellmack et al., 2009] measurement literature. Two strategies have
+historically dominated: rubrics, in which a response is scored against a set of predefined criteria, and
+comparative judgments, in which pairwise preferences are aggregated into an ordering.
+1We base this estimate on roughly 242 hours of attorney time, billed at an average of $1,000 per hour.
+2
+
+Rubrics rest on the premise that quality can be made explicit by decomposing an artifact into
+components, scoring each separately, and aggregating the results. This decomposition gives rubrics
+their characteristic strengths: transparency, consistency, and a documented basis for each score that
+constrains rater discretion to predefined dimensions [Jonsson and Svingby, 2007, Jonsson, 2014,
+Arora et al., 2025]. These properties make rubrics attractive in large-scale benchmarking, where
+they support standardized, administrable, and auditable evaluation across many tasks, models, and
+annotators [He et al., 2025, Hashemi et al., 2024, Starace et al., 2025, Sharma et al., 2026, Akyürek
+et al., 2025]. The same decomposition, however, is the source of their documented limitations. The
+assumption that quality decomposes cleanly into a fixed set of criteria can break down for complex
+artifacts where the relevant dimensions are themselves contested or difficult to articulate in advance
+[Pollitt, 2012, Shankar et al., 2024, Szymanski et al., 2026]. Rubric scoring is also susceptible to
+halo effects, in which a rater’s overall impression of an artifact influences ratings on individual
+criteria [Ayoobiyan and Ahmadi, 2023, Lai et al., 2015]. And because rubrics constrain attention
+to predetermined dimensions, they may systematically miss aspects of quality the rubric author did
+not anticipate, particularly the tacit, holistic features that experienced evaluators recognize but find
+difficult to enumerate [Shen et al., 2026, Sadler, 2009, Bloxham et al., 2011]. These limitations
+motivated a partial shift toward comparative judgments, building on Thurstone’s observation that raters
+discriminate more reliably between two stimuli than they assign absolute values to a single stimulus
+in isolation [Thurstone, 1927]. Subsequent work has shown that comparative judgments mitigate the
+unreliability of rubric-based grading for complex artifacts, such as essays [Pollitt, 2012, Verhavert
+et al., 2019, Sims et al., 2020], impose lower cognitive demands on raters [Lesterhuis et al., 2017],
+can compare favorably on labor cost [Steedle and Ferrara, 2016], and surface latent dimensions of
+quality that resist pre-specification, such as analytical depth, creativity, and persuasiveness [Kimbell,
+2012, 2022, van Daal et al., 2017].
+Despite these well-characterized strengths and weaknesses, direct empirical comparisons of the two
+methodologies remain scarce, in part because no methodology-independent ground truth is available:
+each methodology is itself a definition of quality, and the construct cannot simultaneously serve
+as the standard against which competing definitions are judged. Prior work has approached this
+problem through three indirect strategies. The first compares methodologies through inter-rater
+reliability (IRR). Both rubrics and comparative judgments can achieve high IRR [Verhavert et al.,
+2019, Jonsson and Svingby, 2007, Sims et al., 2020], though the mechanisms differ: rubrics constrain
+rater attention and reduce the dimensionality of the judgment [Jonsson and Svingby, 2007], while
+comparative judgments leverage the cognitive ease of relative discrimination [Verhavert et al., 2019].
+High agreement under either mechanism, however, does not guarantee that raters are tracking the
+construct of interest [Moss, 1994, Bean et al., 2025]; they may instead converge on surface cues only
+loosely correlated with quality, a concern echoed in NLP work on human evaluation and annotation
+artifacts [Huot, 1990, Crossley et al., 2011, Clark et al., 2021, Gururangan et al., 2018] and inherited
+by LLM-based scorers, which exhibit sensitivity to verbosity, position, and other construct-irrelevant
+cues [Zheng et al., 2023, Dubois et al., 2024, Chen et al., 2024, Walsh and Ivan, 2026].
+A second strategy, criterion validity, uses external indicators as proxies for quality. When objectively
+verifiable answers exist, this can be done by pairing correct and incorrect responses and testing
+whether a judge recovers the ground-truth ordering [Tan et al., 2025], or, in mathematics education,
+by correlating comparative judgments with conventional examination marks [Jones and Inglis, 2015].
+But such proxies are harder to construct in the legal domain. One might attempt to anchor evaluations
+to case outcomes–for instance, by asking annotators which of two briefs was filed by the prevailing
+party–but such designs are unlikely to isolate quality. Case outcomes are determined by many factors
+beyond the quality of the brief, including the strength of the underlying law and facts, judicial
+preferences, and strategic considerations outside the drafter’s control. An evaluation methodology
+that tracked outcomes well in such a design might be tracking sensitivity to those confounders rather
+than the construct of interest, and one that tracked outcomes poorly might still be measuring quality
+accurately. A third strategy, construction validity, systematically manipulates output along known
+dimensions of quality and examines whether each methodology recovers the manipulation signal.
+Prior work has done so by varying model size and prompting strategy [Kim et al., 2023]; related
+alignment work has used constructed preference data, including LLM-prompted preferences for
+direct preference optimization (DPO) training [Yuan et al., 2024] and rubric-generated synthetic
+preferences [Gallego, 2025]. Our approach induces quality variation through prompting and aligns
+most closely with this third strategy. Most directly related, Tripathi et al. [2025] compare pairwise
+and pointwise feedback protocols for bias in LLM-based evaluation; we extend the question to human
+3
+
+expert evaluators and to a high-expertise professional domain, using paired annotations from the
+same experts on the same items.
+2.2
+Post-Training
+Beyond evaluation, rubric-based and preference-based feedback serve as the two dominant forms of
+supervision for post-training large language models in domains without verifiable rewards. Preference-
+based feedback, elicited as pairwise preference judgments and aggregated into a reward signal,
+underlies reinforcement learning from human feedback [Ouyang et al., 2022] and DPO [Rafailov et al.,
+2023], both of which are now standard tools for aligning model outputs with human judgment. More
+recently, rubric-based feedback has been used to construct rewards for reinforcement learning [Huang
+et al., 2025], with rubric-trained policies reported to outperform preference-trained reward models
+on instruction-following [Viswanathan et al., 2025] and direct or reference-based Likert judging in
+medicine and science [Gunjal et al., 2026].
+A common assumption of much of this work is that rubrics generated from reference answers are
+roughly as informative as rubrics authored by domain experts [Gunjal et al., 2026]. The extent to
+which this assumption holds in judgment-rich professional domains, where reference answers are
+themselves contested, is an open question. A parallel line of work has begun to bridge the two
+supervision signals: rubrics have been used to generate synthetic preference data [Gallego, 2025],
+preference data have been used to learn rubric generators [Lv et al., 2026, Liu et al., 2025], and
+rubrics have been derived adaptively from pairwise comparisons during training [Rezaei et al., 2025].
+Direct comparison of the two signals as supervision in expert domains, however, has been limited by
+data availability–specifically, by the absence of paired rubric and preference annotations from the
+same experts on the same items. Our dataset is structured to make this comparison feasible.
+2.3
+Legal Benchmarking
+In addition to the literature on evaluation and post-training, our work also contributes to an extant body
+of work on legal benchmarking. Currently, there is no settled standard for the choice of evaluation
+method in this space.
+Early legal benchmarks largely evaluated models against predefined targets rather than open-ended
+expert assessments. LegalBench [Guha et al., 2023] compiled collaboratively curated legal reasoning
+tasks scored against task-specific labels or reference answers; LexGLUE [Chalkidis et al., 2022]
+assembled fixed-label language understanding tasks; CaseHOLD [Zheng et al., 2021] posed multiple-
+choice legal reasoning tasks; SARA [Holzenberger et al., 2020] targeted statutory entailment and
+rule application; and LawBench [Fei et al., 2024] aggregated broader collections of legal reasoning
+evaluated against labels, answer keys, or reference outputs. Although some of these targets were
+expert-annotated, these evaluations treat recovering predefined answers as a proxy for quality.
+As the field has moved toward open-ended, real-world legal work products, evaluation has cor-
+respondingly shifted toward expert assessment rather than fixed-answer recovery. Many of the
+expert-assessment benchmarks in professional practice have been developed in industry settings and
+are not fully public. Some use rubrics, including Harvey’s BigLaw Bench [Harvey Team, 2024],
+Thomson Reuters’ CoCounsel benchmarking infrastructure [Alexander and Nodler, 2025], and Vals
+AI’s legal AI evaluations [Vals AI, 2025]. Others use comparative judgments, including GDPval
+[Patwardhan et al., 2026], which spans professional tasks across domains including law, and Scale
+AI’s SEAL leaderboards [The Scale Team, 2024]. Although data samples or small subsets are
+sometimes available, these benchmarks generally remain restricted.
+Existing expert-assessment benchmarks for legal AI thus share two limitations: a lack of consistency
+in evaluation criteria across protocols, and the closed nature of those benchmarks that do collect
+expert labels. JUDGMENTBENCH addresses both. To our knowledge, it is the first publicly available
+expert-annotated legal benchmark in which the same outputs are evaluated under both rubric-based
+and comparative-judgment protocols, enabling direct comparison of the two methodologies on shared,
+high-judgment legal work products.
+4
+
+3
+Dataset Construction
+Our full dataset construction process is illustrated in Figure 1, which we present in more detail below.
+Figure 1: Illustration of dataset construction.
+3.1
+Base Dataset
+The goal of our evaluation is to assess the application of quality metrics in law as a high stakes
+domain using a realistic set of tasks. To that end, we collect tasks from Harvey’s BigLaw Bench.
+BigLaw Bench is a privately held (non-public) dataset compiled by Harvey [Harvey Team, 2024]
+in 2024. Its tasks were developed by formerly practicing BigLaw attorneys to reflect hypothetical,
+representative work products of the kind performed in litigation and transactional practice. The
+documents associated with the released tasks are public, and the tasks are designed to exemplify
+professional legal work. BigLaw Bench’s ability to capture and model realistic processes of high
+economic value makes it a particularly suitable task collection for our purposes. Each BigLaw Bench
+task consists of a (prompt–documents–rubric) triplet.
+• The prompt describes the legal task and can be used to instruct an LLM to generate a
+corresponding legal work product.
+• The documents consist of attachments that may be relevant to answering the prompt.
+• The rubric consists of atomistic criteria that can be used to compute a total point value
+for a given model response. Rubrics contain affirmative criteria, awarding points for
+elements of structure, style, and substance, as well as negative criteria, subtracting points
+for hallucinations, irrelevant material, or other shortcomings. Rubrics are task-specific and
+were developed by legal experts, then later reviewed by other legal experts.
+BigLaw Bench consists of 100 triplets. All triplets have a prompt and a rubric, but some do not have
+a document as the associated legal task may not require one. For the purposes of the present study,
+we sampled 30 tasks from the proprietary, full dataset and make them publicly available.2
+Table 1 summarizes the distribution of tasks in this sample of 30 by category and task type. Appendix
+Table 2 provides per-task metadata and study metrics. In total, the sample comprises 16 transactional
+tasks and 14 litigation tasks.
+3.2
+Constructing Quality Levels
+We implement quality differences in our output through construction. We contrasted several ap-
+proaches to induce quality differences, including through various model sizes, thinking budgets and
+prompt strategies. A practicing attorney with over 30 years of experience in transactional law manu-
+ally reviewed the different approaches and determined that prompt-induced quality differences are a
+realistic reflection of the type of variation that might be seen in associate work product. Additionally,
+we used the expert’s feedback over two iterations to refine the response formatting, aligning with
+senior lawyers’ expectations. Ultimately, for each task, we constructed three work products using
+Anthropic’s Claude Opus 4.6. Any reference documents were chunked and embedded using the
+Qwen-3 embedding model [Zhang et al., 2025]; for each task, the top 10 chunks most similar to the
+task prompt were retrieved and included in the model’s context alongside the prompt. To induce
+2We curated our sample to balance perceived complexity, practice area, and task type in order to ensure coverage across the
+whole spectrum of legal work products.
+5
+
+Table 1: Sample tasks by category and task type.
+Category
+Task Type
+Task Example
+Count
+Litigation
+Analysis of Litigation Filings
+Analyze the Court’s order in the motion to dismiss including analysis of
+remaining claims and potential future arguments.
+3
+Litigation
+Case Law Research
+Analyze treatment of motions in limine by different courts and outline any
+specific filing deadlines.
+1
+Litigation
+Case Management
+Analyze complaint and draft questions for initial client interview with the
+defendant party.
+2
+Litigation
+Document Review & Analysis
+Analyze trial documents and draft an analysis of conflicts, gaps,
+contradictions, or ambiguities, including a detailed chronology of events
+and analysis results.
+1
+Litigation
+Drafting (L)
+Analyze key arguments in the summary judgment brief and draft counter
+arguments in response to the arguments made in same.
+2
+Litigation
+Regulatory & Advising
+Draft summary of the Anti-Kickback Statute/s definition of "remuneration"
+and how it might apply to a client’s patient assistance program.
+2
+Litigation
+Transcript Analysis
+Analyze deposition transcript and draft a detailed chart of deponent’s
+statements that list and describe the harms alleged verbatim.
+1
+Litigation
+Trial Preparations & Oral
+Argument
+Analyze trial brief and draft list of question topics and a corresponding list
+of questions for each topic for the court in its voir dire of jurors.
+2
+Litigation total
+14
+Transactional
+Corporate Strategy & Advising
+Draft email correspondence to client summarizing the interim operating
+covenants and providing guidance on interim operating covenants that
+restrict the client between signing and closing.
+4
+Transactional
+Deal Management
+Draft transaction checklist for an underwritten offering formatted as a chart,
+detailing relevant parties, action items, and estimated timeline.
+2
+Transactional
+Drafting (T)
+Revise indemnification clause in warrant agreement to be more client
+favorable.
+2
+Transactional
+Due Diligence
+Analyze main services agreement for provisions that would be triggered by
+a change of control of the company.
+1
+Transactional
+Legal Research
+Conduct research regarding Delaware corporate law’s ratification process to
+provide an explanation on ratifying company’s initial incorporation
+documents that were not properly approved.
+3
+Transactional
+Negotiation Strategy
+Analyze warrant agreements regarding its expiration provisions and provide
+explanations on expiration mechanics and timing.
+1
+Transactional
+Risk Assessment & Compliance
+Analyze most-favored nation provisions found in side letter and draft a table
+advising clients on risk of triggering MFN obligations.
+1
+Transactional
+Transaction Structuring
+Draft a comparison chart of the three different financing options for a
+presentation to the board of directors, including immediate action items for
+each.
+2
+Transactional total
+16
+Total
+30
+variations in output quality, we relied on a system prompt ingesting a profile with 6 dimensions:
+analytical depth, precision, completeness, reasoning clarity, judgment, and nuance. Analytical depth
+refers to depth on implications and second-order effects. Precision refers to engagement with exact
+wording rather than paraphrase. Completeness refers to coverage of relevant points. Reasoning clarity
+refers to explicitness of the logic chain. Judgment refers to willingness to take positions. Nuance
+refers to handling ambiguity and competing interpretations. We induce quality variation by setting all
+6 dimensions to either excellent, good or intermediate. The relevant prompt template is included in
+Appendix B.1. In addition to the qualitative assessment of our expert, we used an LLM-as-a-Judge
+to confirm that the outputs are qualitatively distinguishable. When prompted (Appendix B.2) to
+identify the better output, OpenAI’s GPT-5.4 preferred the excellent output to the good output 69 of
+100 times in a within-task pairwise setup, and preferred the good output to the intermediate output
+67 of 100 times. But despite the combined evidence from the expert and the LLM validation, we
+acknowledge that prompt-induced variation could differ from naturally occurring variation in human
+work product in important respects. We discuss these limitations and their implications for our
+findings in Appendix A.1.
+To reduce sensitivity to sampling variation from any single LLM generation, we generated N = 50
+independent output variants for each task–quality-level cell. That is, for each task and each constructed
+quality level, we produced 50 separate LLM outputs using the corresponding quality-controlled
+prompt. We randomize these at the annotator-level, so that, for a given task, two annotators may
+receive different representations of an excellent output, although outputs are consistent within
+annotator.
+6
+
+3.3
+Annotation Dataset
+We recruited expert lawyers from two sources to annotate our data. Our first set of 11 experts consists
+of attorneys currently working at one of two large law firms headquartered in the U.S. These attorneys
+contributed their quality assessments through their firms’ pro bono programs. We recruited the
+second set of experts through a professional AI data lab, Snorkel AI. These practicing attorneys
+generally have more heterogeneous backgrounds, although all of them have substantive experience in
+legal practice. Across all the experts, reported years of experience range from 3 to 35 years, with
+a median of 10. Table 3 shows summary information for the contributing annotators. A combined
+62.7% of annotators reported eight or more years of practice (29.4% with 8–11 years; 13.7% with
+12–15 years; 5.9% with 16–19 years; 13.7% with 20 or more years). 37.3% of annotators were
+senior associates, 11.8% were partners, and 9.8% held counsel positions, indicating that a substantive
+majority qualified as senior attorneys under prevailing industry conventions. Their practice expertise
+was largely concentrated in four domains: Litigation (70.6%), Transactions (62.7%), Regulatory
+(43.1%), and Labor & Employment (33.3%). Annotators were permitted to select multiple practice
+areas; percentages therefore do not sum to 100%.
+Every participating lawyer was assigned a pipeline of all 30 tasks in a random order. For each task in
+a pipeline, we first sampled one output of N = 50 output variants for each of the three constructed
+quality levels. With these three outputs, we then defined two evaluation protocols, rubrics and
+comparative judgments. Each task required three assessments, presented in random order. For rubrics,
+annotators scored the sampled outputs for each quality level (excellent, good, intermediate) according
+to the expert-developed rubric. For comparative judgments, annotators documented their pairwise
+preference for the three unique pairs formed by those same sampled outputs. The pipeline would
+randomly initialize with either the rubric or comparative judgment methodology. Every successive
+task would then alternate between the two methodologies, such that annotators would do a task
+either under the rubric protocol or the comparative judgment protocol, but not both. Annotators were
+allowed to skip tasks outside of their area of expertise, but were not able to skip a methodology. For
+instance, if the first task involved comparative judgments, the next task would need to be completed
+via rubric, irrespective of whether and how many tasks the annotator chose to skip after the first. The
+annotators used a custom-designed web interface to advance through tasks. They were encouraged to
+spend no more than 20 minutes on a task. Our full annotator instructions are included in Appendix C.
+Overall, the human annotation dataset contains 1,539 rubric scores and 1,530 pairwise preference
+judgments over 2,274 unique outputs for 30 tasks. Annotators spent a total of 242 hours and 15
+minutes on completed analyzed evaluations after excluding 56 records with recorded times over 30
+minutes from the time calculation only. Under the assumption of a $1,000 billing rate, the total
+billable hour equivalent of the annotations amounts to $242,000.
+4
+Results
+We are interested in comparing the extent to which rubric-based scoring and comparative judgments
+can recover the constructed quality differences in our outputs. We report two estimands, each defined
+as the cross-method difference under a different recovery metric. The first, Dρ = ¯RCJ −¯Rrub, uses
+the task- and annotator-averaged Spearman’s rank correlation between (i) constructed rankings and (ii)
+rankings implied by the respective method (Bradley-Terry latent utilities for comparative judgments;
+average rubric scores for rubrics). The second, DW = ¯W CJ −¯W rub, uses the task-averaged per-
+judgment pairwise win rate: the share of pairwise comparisons across quality levels whose preferred
+or higher-scored output is the one at the higher quality level (ties, which are only possible in the
+rubric protocol, count as 0.5). The two estimands differ in their unit of aggregation: Dρ pools
+individual judgments within each task-method combination before computing rank correlation, while
+DW averages per-judgment correctness directly. Positive values of either estimand indicate better
+recovery under comparative judgments. To assess statistical significance, we perform B = 2,000
+hierarchical bootstrap iterations and report 95% normal-theory confidence intervals centered on the
+observed estimates; both estimands are recomputed on the same resampled draws each replicate.
+Details about our methodology appear in Appendix A.2, and the bootstrap distributions appear in
+Appendix Figure 3. A discussion of the substantive interpretation of each estimand can be found in
+Appendix A.3.
+7
+
+4.1
+Human Annotators
+We find strong evidence that annotators better surface the constructed quality ordering when
+they apply comparative judgments over rubrics (Figure 2; rank-correlation metric ¯RCJ = 0.908,
+¯Rrub = 0.150, bDρ = 0.758[0.494, 1.021]; win-rate metric ¯W CJ = 0.669, ¯W rub = 0.542,
+bDW = 0.127[0.067, 0.186]). The advantage materializes despite comparative judgments requir-
+ing much less time than rubrics (median 4.74 minutes for rubrics, 1.92 minutes for comparative
+judgments). The performance difference persists across varying levels of annotator experience,
+consistent with prior evidence that novice and experienced raters can produce comparable reliability
+and validity under relative judgment protocols [Sims et al., 2020]. At the same time, we note that
+the performance advantage appears more consistent among highly experienced attorneys (Appendix
+Figure 4). The advantage is substantively similar across other subsets of the dataset as well, including
+task category, annotator experience, and annotation time (Appendix Tables 4a and 4b). The advantage
+also holds for pairs of adjacent quality levels only (Appendix Table 5). In Figure 5, we further
+examine whether the relatively weak performance of rubrics could be explained by the inability of the
+expert rubrics to measure finer nuances of quality. This would be the case if, for instance, outputs of
+all quality levels received generally high scores. However, Figure 5 does not support this hypothesis
+for human annotators. Instead, positive rubric scores are widely distributed over outputs across the
+full range of achievable scores. Overall, our results indicate that comparative judgments have a
+consistent, material advantage over expert-developed rubrics in recovering our quality manipulation,
+both in terms of performance and time.
+Figure 2: Main recovery and timing results. The first two columns show recovery under two metrics:
+task-level Spearman’s ρ between the constructed quality-level ordering and the method-implied
+ordering, and the task-level pairwise win rate. To enhance legibility, timing results in the third column
+omit 56 outliers with recorded times between 30.1 and 3,244.1 minutes.
+4.2
+Autograders
+Increasingly, investigators utilize LLM autograders to perform evaluations [Zheng et al., 2023].
+To complement the human annotation dataset, we further employed GPT-5.4 to perform rubric-
+based scoring and comparative judgments on the same set of completed task-method combinations
+derived from the human annotation process. We find broadly consistent results. In particular,
+rankings following comparative judgments better recover our constructed quality rankings under
+both estimands, overall and within subsets of task categories (Appendix Tables 4a and 4b). The
+mean task-level Spearman’s rank correlation between human and GPT-5.4 autograder-implied quality
+orderings is 0.200 for rubrics and 0.375 for comparative judgments. Results are similarly consistent
+8
+
+for the smaller GPT-5.4-mini, with mean task-level Spearman’s rank correlations between human and
+autograder-implied quality orderings of 0.242 for rubrics and 0.611 for comparative judgments. The
+relevant prompts for the autograders are included in Appendix B.3.
+5
+Discussion
+Our central finding is that comparative judgments recover constructed quality differences substantially
+better than rubrics, and do so in less than half the annotation time. Two complementary mechanisms
+are consistent with this pattern. The first suggests that human raters discriminate more reliably
+between two stimuli than when assigning absolute values to one item in isolation; relative judgment
+imposes lower cognitive load and produces more stable signals across raters. The second, more
+specific to our domain, suggests that legal work product may have tacit, holistic dimensions–analytical
+depth, persuasive force, strategic judgment–that experienced attorneys recognize but find difficult to
+enumerate in advance. Rubrics, by constraining attention to predetermined criteria, may systematically
+miss precisely those dimensions. Our design cannot adjudicate fully between these mechanisms, but
+two patterns in the data are suggestive. The persistence of the advantage for comparative judgments
+across annotator experience levels is consistent with the rationale of easing the cognitive load, since
+less experienced raters benefit even though they have less tacit knowledge to recover. At the same time,
+the magnitude of the gap we observe is consistent with the mechanism suggesting that comparative
+judgments are better-suited to capture the holistic nature of quality: legal work (and potentially other
+judgment-rich domains) may simply employ definitions of quality that cannot easily be captured in
+rubrics.
+We note that our results should not be read as an uncritical endorsement of comparative judgments
+over rubric-based scoring. The two methodologies produce structurally different signals, and the
+choice between them may depend on what the signal is for. Annotations derived from comparative
+judgments collapse into a single ordinal preference, whereas rubrics can offer insights into why one
+output might be preferred over another. Rubrics also support per-criterion auditing in ways that
+aggregated preferences cannot, which matters in deployment contexts where stakeholders need to
+understand what is being measured. This asymmetry suggests a more nuanced reading of our results:
+rubrics are weaker as a summary of overall quality than the literature often implicitly assumes, but
+they remain valuable as an analytical instrument. A natural direction for ongoing and future work,
+which we flag below, is how and whether the two can be combined. For instance, rubrics can act as
+scaffolding that informs comparative judgments rather than as a scoring instrument in their own right.
+Similarly, recent work has examined whether rubrics can be derived from comparative judgments
+retroactively without the loss of quality signal [Rezaei et al., 2025, Lv et al., 2026, Liu et al., 2025,
+2026]. Both directions appear to be particularly fruitful grounds for further progress.
+Beyond evaluation, our findings speak to an open question in the post-training literature: whether
+rubric-based or preference-based supervision is better suited to domains without verifiable rewards.
+Recent work has argued for rubrics and rubric-style decomposed reward signals on the grounds that
+they produce more interpretable and auditable reward signals [Dineen et al., 2025] and, in some
+settings, more sample-efficient reward signals than preference-trained reward models [Viswanathan
+et al., 2025], with rubric-trained policies outperforming both direct Likert and reference-based judging
+in medicine and science [Gunjal et al., 2026]. A maintained assumption of much of this work is
+that rubrics generated from reference answers are roughly as informative as rubrics authored by
+domain experts–a finding established within domains in which reference answers are unusually clean.
+Whether the same conclusion holds in judgment-rich professional domains is an open empirical
+question that paired rubric–preference data is structured to answer. We focus on evaluation in this
+paper; we do not attempt the training comparison, in order to keep the present contribution focused on
+the methodological question and the resource that supports it. Whether the rubric advantage observed
+in more definitive domains carries over to high-judgment professional work is the natural next step,
+and one that the dataset’s paired structure is intended to support.
+Two further observations are worth surfacing. First, the time cost of comparative judgment is roughly
+40% of that of the rubric protocol in our data, materially changing the cost-benefit calculus for
+expert-annotated benchmarks. Combining this finding with the construct-validity advantage allows
+for specific guidance to practitioners building legal evaluations: comparative judgments could be
+used as the default, with rubrics reserved for settings where the diagnostic information they provide is
+specifically required. Second, while the advantage of comparative judgments is substantively present
+9
+
+across annotator experience levels, it is more consistent among highly experienced attorneys. We are
+cautious about over-interpreting this gradient given our sample, but if future research supports this
+pattern, it would be a substantively important finding, as it would suggest that comparative judgments
+are particularly effective at extracting the tacit knowledge that distinguishes senior practitioners.
+Acknowledgments
+This project was supported by our data partner, Snorkel AI.
+This project was also supported by Harvey, who provided the tasks and associated data.
+We thank our law firm partners, including Vorys, Sater, Seymour and Pease LLP, for contributing
+lawyer annotations through their pro bono programs. We are especially grateful to Scott Powell at
+Vorys for his support.
+References
+Afra Feyza Akyürek, Advait Gosai, Chen Bo Calvin Zhang, Vipul Gupta, Jaehwan Jeong, Anisha
+Gunjal, Tahseen Rabbani, Maria Mazzone, David Randolph, Mohammad Mahmoudi Meymand,
+Gurshaan Chattha, Paula Rodriguez, Diego Mares, Pavit Singh, Michael Liu, Subodh Chawla, Pete
+Cline, Lucy Ogaz, Ernesto Hernandez, Zihao Wang, Pavi Bhatter, Marcos Ayestaran, Bing Liu,
+and Yunzhong He. PRBench: Large-scale expert rubrics for evaluating high-stakes professional
+reasoning, 2025.
+Tyler Alexander and Heather Nodler. From Testcase to Trust: Benchmarking CoCounsel with
+Scorecard. Thomson Reuters Institute, September 2025. URL https://www.thomsonreuters
+.com/en-us/posts/innovation/from-testcase-to-trust-benchmarking-cocounsel
+-with-scorecard/. Accessed: 2026-05-02.
+Rahul K. Arora, Jason Wei, Rebecca Soskin Hicks, Preston Bowman, Joaquin Quiñonero-Candela,
+Foivos Tsimpourlas, Michael Sharman, Meghan Shah, Andrea Vallone, Alex Beutel, Johannes
+Heidecke, and Karan Singhal. HealthBench: Evaluating large language models towards improved
+human health, 2025. URL https://arxiv.org/abs/2505.08775.
+Hakimeh Ayoobiyan and Alireza Ahmadi. Detecting Halo Effects across Rubric Criteria in L2
+Writing Assessment: A Many-facet Rasch Analysis. Applied Research on English Language,
+12(1):159–176, January 2023. ISSN 2252-0198. doi: 10.22108/are.2022.132503.1848. URL
+https://are.ui.ac.ir/article_26764.html.
+Andrew M. Bean, Ryan Othniel Kearns, Angelika Romanou, Franziska Sofia Hafner, Harry Mayne,
+Jan Batzner, Negar Foroutan, Chris Schmitz, Karolina Korgul, Hunar Batra, Oishi Deb, Emma
+Beharry, Cornelius Emde, Thomas Foster, Anna Gausen, María Grandury, Simeng Han, Valentin
+Hofmann, Lujain Ibrahim, Hazel Kim, Hannah Rose Kirk, Fangru Lin, Gabrielle Kaili-May Liu,
+Lennart Luettgau, Jabez Magomere, Jonathan Rystrøm, Anna Sotnikova, Yushi Yang, Yilun Zhao,
+Adel Bibi, Antoine Bosselut, Ronald Clark, Arman Cohan, Jakob Foerster, Yarin Gal, Scott A.
+Hale, Inioluwa Deborah Raji, Christopher Summerfield, Philip H. S. Torr, Cozmin Ududec, Luc
+Rocher, and Adam Mahdi. Measuring what matters: Construct validity in large language model
+benchmarks, 2025. NeurIPS 2025 Datasets and Benchmarks Track.
+Sue Bloxham, Pete Boyd, and Susan Orr. Mark my words: The role of assessment criteria in UK
+higher education grading practices. Studies in Higher Education, 36(6):655–670, 2011. doi:
+10.1080/03075071003777716.
+Ralph Allan Bradley and Milton E. Terry. Rank Analysis of Incomplete Block Designs: I. The Method
+of Paired Comparisons. Biometrika, 39(3/4):324–345, 1952. doi: 10.1093/biomet/39.3-4.324.
+Susan M. Brookhart. Appropriate Criteria: Key to Effective Rubrics. Frontiers in Education, 3:22,
+2018. doi: 10.3389/feduc.2018.00022. URL https://www.frontiersin.org/journals/edu
+cation/articles/10.3389/feduc.2018.00022/full.
+10
+
+Ilias Chalkidis, Abhik Jana, Dirk Hartung, Michael Bommarito, Ion Androutsopoulos, Daniel Katz,
+and Nikolaos Aletras. LexGLUE: A benchmark dataset for legal language understanding in
+English. In Smaranda Muresan, Preslav Nakov, and Aline Villavicencio, editors, Proceedings of
+the 60th Annual Meeting of the Association for Computational Linguistics (Volume 1: Long Papers),
+pages 4310–4330, Dublin, Ireland, May 2022. Association for Computational Linguistics. doi:
+10.18653/v1/2022.acl-long.297. URL https://aclanthology.org/2022.acl-long.297/.
+Yupeng Chang, Xu Wang, Jindong Wang, Yuan Wu, Linyi Yang, Kaijie Zhu, Hao Chen, Xiaoyuan
+Yi, Cunxiang Wang, Yidong Wang, Wei Ye, Yue Zhang, Yi Chang, Philip S. Yu, Qiang Yang,
+and Xing Xie. A Survey on Evaluation of Large Language Models. ACM Trans. Intell. Syst.
+Technol., 15(3):39:1–39:45, March 2024. ISSN 2157-6904. doi: 10.1145/3641289. URL
+https://dl.acm.org/doi/10.1145/3641289.
+Guiming Hardy Chen, Shunian Chen, Ziche Liu, Feng Jiang, and Benyou Wang. Humans or
+LLMs as the judge? A study on judgement bias. In Proceedings of the 2024 Conference on
+Empirical Methods in Natural Language Processing, pages 8301–8327, Miami, Florida, USA,
+2024. Association for Computational Linguistics. doi: 10.18653/v1/2024.emnlp-main.474.
+Elizabeth Clark, Tal August, Sofia Serrano, Nikita Haduong, Suchin Gururangan, and Noah A. Smith.
+All that’s ‘human’ is not gold: Evaluating human evaluation of generated text. In Proceedings of the
+59th Annual Meeting of the Association for Computational Linguistics and the 11th International
+Joint Conference on Natural Language Processing (Volume 1: Long Papers), pages 7282–7296,
+Online, 2021. Association for Computational Linguistics. doi: 10.18653/v1/2021.acl-long.565.
+Jim Crossley, Gavin Johnson, Joe Booth, and Winnie Wade. Good questions, good answers: construct
+alignment improves the performance of workplace-based assessment scales. Medical Education,
+45(6):560–569, 2011. doi: 10.1111/j.1365-2923.2010.03913.x.
+Jacob Dineen, Aswin Rrv, Qin Liu, Zhikun Xu, Xiao Ye, Ming Shen, Zhaonan Li, Shijie Lu,
+Chitta Baral, Muhao Chen, and Ben Zhou. QA-LIGN: Aligning LLMs through constitutionally
+decomposed QA. In Findings of the Association for Computational Linguistics: EMNLP 2025,
+pages 20619–20642, Suzhou, China, November 2025. Association for Computational Linguistics.
+doi: 10.18653/v1/2025.findings-emnlp.1123. URL https://aclanthology.org/2025.find
+ings-emnlp.1123/.
+Yann Dubois, Percy Liang, and Tatsunori B. Hashimoto. Length-controlled AlpacaEval: A simple
+debiasing of automatic evaluators. In Conference on Language Modeling, 2024. URL https:
+//openreview.net/forum?id=CybBmzWBX0.
+Zhiwei Fei, Xiaoyu Shen, Dawei Zhu, Fengzhe Zhou, Zhuo Han, Alan Huang, Songyang Zhang, Kai
+Chen, Zhixin Yin, Zongwen Shen, Jidong Ge, and Vincent Ng. LawBench: Benchmarking Legal
+Knowledge of Large Language Models. In Proceedings of the 2024 Conference on Empirical
+Methods in Natural Language Processing, pages 7933–7962, 2024. doi: 10.18653/v1/2024.emnlp
+-main.452.
+Víctor Gallego. Configurable Preference Tuning with Rubric-Guided Synthetic Data, 2025. URL
+https://arxiv.org/abs/2506.11702.
+Neel Guha, Julian Nyarko, Daniel Ho, Christopher Ré, Adam Chilton, Aditya Narayana, Alex
+Chohlas-Wood, Austin Peters, Brandon Waldon, Daniel Rockmore, Diego Zambrano, Dmitry
+Talisman, Enam Hoque, Faiz Surani, Frank Fagan, Galit Sarfaty, Gregory Dickinson, Haggai
+Porat, Jason Hegland, Jessica Wu, Joe Nudell, Joel Niklaus, John Nay, Jonathan Choi, Kevin
+Tobia, Margaret Hagan, Megan Ma, Michael Livermore, Nikon Rasumov-Rahe, Nils Holzenberger,
+Noam Kolt, Peter Henderson, Sean Rehaag, Sharad Goel, Shang Gao, Spencer Williams, Sunny
+Gandhi, Tom Zur, Varun Iyer, and Zehua Li. LegalBench: A Collaboratively Built Benchmark
+for Measuring Legal Reasoning in Large Language Models. Advances in Neural Information
+Processing Systems, 36:44123–44279, 2023. doi: 10.48550/arxiv.2308.11462. URL https:
+//proceedings.neurips.cc/paper_files/paper/2023/hash/89e44582fd28ddfea1e
+a4dcb0ebbf4b0-Abstract-Datasets_and_Benchmarks.html.
+Anisha Gunjal, Anthony Wang, Elaine Lau, Vaskar Nath, Yunzhong He, Bing Liu, and Sean M.
+Hendryx. Rubrics as rewards: Reinforcement learning beyond verifiable domains. In International
+11
+
+Conference on Learning Representations, 2026.
+doi: 10.48550/arxiv.2507.17746.
+URL
+https://openreview.net/forum?id=c1bTcrDmt4.
+Suchin Gururangan, Swabha Swayamdipta, Omer Levy, Roy Schwartz, Samuel R. Bowman, and
+Noah A. Smith. Annotation artifacts in natural language inference data. In Proceedings of the
+2018 Conference of the North American Chapter of the Association for Computational Linguistics:
+Human Language Technologies, Volume 2 (Short Papers), pages 107–112, New Orleans, Louisiana,
+2018. Association for Computational Linguistics. doi: 10.18653/v1/N18-2017.
+Harvey Team. Introducing BigLaw Bench, 2024. URL https://www.harvey.ai/blog/introdu
+cing-biglaw-bench.
+Helia Hashemi, Jason Eisner, Corby Rosset, Benjamin Van Durme, and Chris Kedzie. LLM-rubric:
+A multidimensional, calibrated approach to automated evaluation of natural language texts. In
+Proceedings of the 62nd Annual Meeting of the Association for Computational Linguistics (Volume
+1: Long Papers), pages 13806–13834. Association for Computational Linguistics, 2024. doi:
+10.18653/v1/2024.acl-long.745.
+Yun He, Wenzhe Li, Hejia Zhang, Songlin Li, Karishma Mandyam, Sopan Khosla, Yuanhao Xiong,
+Nanshu Wang, Xiaoliang Peng, Beibin Li, Shengjie Bi, Shishir G. Patil, Qi Qi, Shengyu Feng,
+Julian Katz-Samuels, Richard Yuanzhe Pang, Sujan Gonugondla, Hunter Lang, Yue Yu, Yundi
+Qian, Maryam Fazel-Zarandi, Licheng Yu, Amine Benhalloum, Hany Awadalla, and Manaal
+Faruqui. AdvancedIF: Rubric-based benchmarking and reinforcement learning for advancing LLM
+instruction following, 2025. URL https://arxiv.org/abs/2511.10507.
+Nils Holzenberger, Andrew Blair-Stanek, and Benjamin Van Durme. A dataset for statutory reasoning
+in tax law entailment and question answering. In NLLP@KDD, 2020. doi: 10.48550/arXiv.200
+5.05257. URL https://www.semanticscholar.org/paper/008209015471fc685e6ceb6a
+478693f878c9d778.
+Zenan Huang, Yihong Zhuang, Guoshan Lu, Zeyu Qin, Haokai Xu, Tianyu Zhao, Ru Peng, Jiaqi Hu,
+Zhanming Shen, Xiaomeng Hu, Xijun Gu, Peiyi Tu, Jiaxin Liu, Wenyu Chen, Yuzhuo Fu, Zhiting
+Fan, Yanmei Gu, Yuanyuan Wang, Zhengkai Yang, Jianguo Li, and Junbo Zhao. Reinforcement
+learning with rubric anchors, 2025. URL https://arxiv.org/abs/2508.12790.
+Brian Huot. Reliability, validity, and holistic scoring: What we know and what we need to know.
+College Composition and Communication, 41(2):201–213, 1990. doi: 10.2307/358160.
+Ian Jones and Matthew Inglis. The Problem of Assessing Problem Solving: Can Comparative
+Judgement Help? Educational Studies in Mathematics, 89(3):337–355, 2015. doi: 10.1007/s106
+49-015-9607-1. URL https://www.jstor.org/stable/43589998.
+Anders Jonsson. Rubrics as a way of providing transparency in assessment. Assessment & Evaluation
+in Higher Education, 39(7):840–852, 2014. doi: 10.1080/02602938.2013.875117.
+Anders Jonsson and Gunilla Svingby. The Use of Scoring Rubrics: Reliability, Validity and Educa-
+tional Consequences. Educational Research Review, 2(2):130–144, 2007. doi: 10.1016/j.edurev.2
+007.05.002.
+Sungdong Kim, Sanghwan Bae, Jamin Shin, Soyoung Kang, Donghyun Kwak, Kang Yoo, and
+Minjoon Seo. Aligning Large Language Models through Synthetic Feedback. In Proceedings of
+the 2023 Conference on Empirical Methods in Natural Language Processing, pages 13677–13700,
+2023. doi: 10.18653/v1/2023.emnlp-main.844.
+Richard Kimbell. Evolving project e-scape for national assessment. International Journal of
+Technology and Design Education, 22(2):135–155, May 2012. ISSN 1573-1804. doi: 10.1007/s1
+0798-011-9190-4. URL https://doi.org/10.1007/s10798-011-9190-4.
+Richard Kimbell.
+Examining the reliability of Adaptive Comparative Judgement (ACJ) as an
+assessment tool in educational settings. International Journal of Technology and Design Education,
+32(3):1515–1529, July 2022. ISSN 1573-1804. doi: 10.1007/s10798-021-09654-w. URL
+https://doi.org/10.1007/s10798-021-09654-w.
+12
+
+George Kinnear, Ian Jones, and Ben Davies. Comparative judgement as a research tool: A meta-
+analysis of application and reliability. Behavior Research Methods, 57(8):222, 2025. doi: 10.3758/
+s13428-025-02744-w.
+Emily R. Lai, Edward W. Wolfe, and Daisy Vickers. Differentiation of Illusory and True Halo in
+Writing Scores. Educational and Psychological Measurement, 75(1):102–125, February 2015.
+ISSN 1552-3888. doi: 10.1177/0013164414530990.
+Marije Lesterhuis, San Verhavert, Liesje Coertjens, Vincent Donche, and Sven De Maeyer. Com-
+parative Judgement as a Promising Alternative to Score Competences, 2017. URL https:
+//www.igi-global.com/chapter/comparative-judgement-as-a-promising-alterna
+tive-to-score-competences/159970.
+Percy Liang, Rishi Bommasani, Tony Lee, Dimitris Tsipras, Dilara Soylu, Michihiro Yasunaga, Yian
+Zhang, Deepak Narayanan, Yuhuai Wu, Ananya Kumar, Benjamin Newman, Binhang Yuan, Bobby
+Yan, Ce Zhang, Christian Cosgrove, Christopher D. Manning, Christopher Ré, Diana Acosta-Navas,
+Drew A. Hudson, Eric Zelikman, Esin Durmus, Faisal Ladhak, Frieda Rong, Hongyu Ren, Huaxiu
+Yao, Jue Wang, Keshav Santhanam, Laurel Orr, Lucia Zheng, Mert Yuksekgonul, Mirac Suzgun,
+Nathan Kim, Neel Guha, Niladri Chatterji, Omar Khattab, Peter Henderson, Qian Huang, Ryan
+Chi, Sang Michael Xie, Shibani Santurkar, Surya Ganguli, Tatsunori Hashimoto, Thomas Icard,
+Tianyi Zhang, Vishrav Chaudhary, William Wang, Xuechen Li, Yifan Mai, Yuhui Zhang, and Yuta
+Koreeda. Holistic evaluation of language models. Transactions on Machine Learning Research,
+2023. URL https://openreview.net/forum?id=iO4LZibEqW.
+Dengcan Liu, Fengkai Yang, Xiaohan Wang, Shurui Yan, Jiajun Chai, Jiahao Li, Yikun Ban, Zhendong
+Mao, Wei Lin, and Guojun Yin. CDRRM: Contrast-driven rubric generation for reliable and
+interpretable reward modeling, 2026. URL https://arxiv.org/abs/2603.08035.
+Tianci Liu, Ran Xu, Tony Yu, Ilgee Hong, Carl Yang, Tuo Zhao, and Haoyu Wang. OpenRubrics:
+Towards Scalable Synthetic Rubric Generation for Reward Modeling and LLM Alignment, 2025.
+URL https://arxiv.org/abs/2510.07743.
+Changze Lv, Jie Zhou, Wentao Zhao, Jingwen Xu, Zisu Huang, Muzhao Tian, Shihan Dou, Tao
+Gui, Le Tian, Xiao Zhou, Xiaoqing Zheng, Xuanjing Huang, and Jie Zhou. Learning Query-
+Specific Rubrics from Human Preferences for DeepResearch Report Generation, 2026. URL
+https://arxiv.org/abs/2602.03619.
+Megan Ma, Brandon Waldon, and Julian Nyarko. Conceptual Questions in Developing Expert-
+Annotated Data. In Proceedings of the Nineteenth International Conference on Artificial Intelli-
+gence and Law, ICAIL ’23, pages 427–431, New York, NY, USA, September 2023. Association
+for Computing Machinery. ISBN 979-8-4007-0197-9. doi: 10.1145/3594536.3595139. URL
+https://dl.acm.org/doi/10.1145/3594536.3595139.
+Alberto Maydeu-Olivares and Ulf Böckenholt. Structural equation modeling of paired-comparison and
+ranking data. Psychological Methods, 10(3):285–304, 2005. doi: 10.1037/1082-989X.10.3.285.
+Pamela A. Moss. Can There Be Validity Without Reliability? Educational Researcher, 23(2):5–12,
+1994. doi: 10.3102/0013189X023002005.
+Jesutofunmi A. Omiye, Haiwen Gui, Shawheen J. Rezaei, James Zou, and Roxana Daneshjou. Large
+Language Models in Medicine: The Potentials and Pitfalls: A Narrative Review. Annals of Internal
+Medicine, 177(2):210–220, 2024. doi: 10.7326/M23-2772.
+Long Ouyang, Jeffrey Wu, Xu Jiang, Diogo Almeida, Carroll Wainwright, Pamela Mishkin, Chong
+Zhang, Sandhini Agarwal, Katarina Slama, Alex Ray, John Schulman, Jacob Hilton, Fraser Kelton,
+Luke Miller, Maddie Simens, Amanda Askell, Peter Welinder, Paul Christiano, Jan Leike, and
+Ryan Lowe. Training Language Models to Follow Instructions with Human Feedback. Advances
+in Neural Information Processing Systems, 35:27730–27744, 2022. doi: 10.52202/068431-2011.
+URL https://proceedings.neurips.cc/paper_files/paper/2022/hash/b1efde53b
+e364a73914f58805a001731-Abstract-Conference.html.
+13
+
+Tejal Patwardhan, Rachel Dias, Elizabeth Proehl, Grace Kim, Michele Wang, Olivia Watkins,
+Simon Posada Fishman, Marwan Aljubeh, Phoebe Thacker, Laurance Fauconnet, Natalie S. Kim,
+Patrick Chao, Samuel Miserendino, Gildas Chabot, David Li, Michael Sharman, Alexandra Barr,
+Amelia Glaese, and Jerry Tworek. GDPval: Evaluating AI model performance on real-world
+economically valuable tasks. In International Conference on Learning Representations, 2026. doi:
+10.48550/arxiv.2510.04374. URL https://openreview.net/forum?id=hcuEdq6eKD.
+Emma Pierson, Divya Shanmugam, Rajiv Movva, Jon Kleinberg, Monica Agrawal, Mark Dredze,
+Kadija Ferryman, Judy Wawira Gichoya, Dan Jurafsky, Pang Wei Koh, Karen Levy, Sendhil
+Mullainathan, Ziad Obermeyer, Harini Suresh, and Keyon Vafa. Using Large Language Models to
+Promote Health Equity. NEJM AI, 2(2):AIp2400889, 2025. doi: 10.1056/AIp2400889.
+Alastair Pollitt.
+The Method of Adaptive Comparative Judgement.
+Assessment in Education:
+Principles, Policy & Practice, 19(3):281–300, 2012. doi: 10.1080/0969594X.2012.665354.
+Qi Qian, Chengsong Huang, Jingwen Xu, Changze Lv, Muling Wu, Wenhao Liu, Xiaohua Wang,
+Zhenghua Wang, Zisu Huang, Muzhao Tian, Jianhan Xu, Kun Hu, He-Da Wang, Yao Hu, Xuanjing
+Huang, and Xiaoqing Zheng. Benchmark^2: Systematic Evaluation of LLM Benchmarks, January
+2026. URL https://arxiv.org/abs/2601.03986. arXiv:2601.03986 [cs].
+Rafael Rafailov, Archit Sharma, Eric Mitchell, Christopher D. Manning, Stefano Ermon, and Chelsea
+Finn.
+Direct Preference Optimization: Your Language Model is Secretly a Reward Model.
+Advances in Neural Information Processing Systems, 36:53728–53741, 2023. doi: 10.52202/075
+280-2338. URL https://proceedings.neurips.cc/paper_files/paper/2023/hash/a
+85b405ed65c6477a4fe8302b5e06ce7-Abstract-Conference.html.
+Anka Reuel, Amelia Hardy, Chandler Smith, Max Lamparth, Malcolm Hardy, and Mykel J. Kochen-
+derfer. BetterBench: Assessing AI benchmarks, uncovering issues, and establishing best practices.
+In Advances in Neural Information Processing Systems, volume 37, 2024. doi: 10.52202/07901
+7-0685. URL https://proceedings.neurips.cc/paper_files/paper/2024/hash/268
+89e8359e7ef8a7f5d77457364ca55-Abstract-Datasets_and_Benchmarks_Track.html.
+Datasets and Benchmarks Track, Spotlight.
+MohammadHossein Rezaei, Robert Vacareanu, Zihao Wang, Clinton Wang, Bing Liu, Yunzhong
+He, and Afra Feyza Akyürek. Online rubrics elicitation from pairwise comparisons, 2025. URL
+https://arxiv.org/abs/2510.07284.
+D. Royce Sadler. Indeterminacy in the use of preset criteria for assessment and grading. Assessment
+& Evaluation in Higher Education, 34(2):159–179, 2009. doi: 10.1080/02602930801956059.
+Robert E. Scott. Hoffman v. Red Owl Stores and the Limits of the Legal Method, November 2009.
+URL https://papers.ssrn.com/abstract=1494463.
+Shreya Shankar, J. D. Zamfirescu-Pereira, Björn Hartmann, Aditya G. Parameswaran, and Ian Arawjo.
+Who validates the validators? Aligning LLM-assisted evaluation of LLM outputs with human
+preferences. In Proceedings of the 37th Annual ACM Symposium on User Interface Software and
+Technology, UIST ’24, 2024. doi: 10.1145/3654777.3676450.
+Manasi Sharma, Chen Bo Calvin Zhang, Chaithanya Bandi, Clinton Wang, Ankit Aich, Huy Nghiem,
+Tahseen Rabbani, Ye Htet, Brian Jang, Sumana Basu, Aishwarya Balwani, Denis Peskoff, Marcos
+Ayestaran, Sean M. Hendryx, Brad Kenstler, and Bing Liu. ResearchRubrics: A benchmark of
+prompts and rubrics for evaluating deep research agents. In International Conference on Learning
+Representations, 2026. URL https://openreview.net/forum?id=ErnvfmSX0P.
+William F. Shen, Xinchi Qiu, Chenxi Whitehouse, Lisa Alazraki, Shashwat Goel, Francesco Barbieri,
+Timon Willi, Akhil Mathur, and Ilias Leontiadis. Rethinking rubric generation for improving LLM
+judge and reward modeling for open-ended tasks, 2026.
+Yuzhen Shi, Huanghai Liu, Yiran Hu, Gaojie Song, Xinran Xu, Yubo Ma, Tianyi Tang, Li Zhang,
+Qingjing Chen, Di Feng, Wenbo Lv, Weiheng Wu, Kexin Yang, Sen Yang, Wei Wang, Rongyao
+Shi, Yuanyang Qiu, Yuemeng Qi, Jingwen Zhang, Xiaoyu Sui, Yifan Chen, Yi Zhang, An Yang,
+Bowen Yu, Dayiheng Liu, Junyang Lin, Weixing Shen, Bing Zhao, Charles L. A. Clarke, and
+Hu Wei. PLawBench: A Rubric-Based Benchmark for Evaluating LLMs in Real-World Legal
+Practice, 2026. URL https://arxiv.org/abs/2601.16669.
+14
+
+Matthew E. Sims, Troy L. Cox, Grant T. Eckstein, K. James Hartshorn, Mathew P. Wilcox, and
+John M. Hart. Rubric Rating with MFRM Versus Randomly Distributed Comparative Judg-
+ment: A Comparison of Two Approaches to Second-Language Writing Assessment. Educational
+Measurement: Issues and Practice, 39(4):30–40, 2020. doi: 10.1111/emip.12329.
+Karan Singhal, Shekoofeh Azizi, Tao Tu, S. Sara Mahdavi, Jason Wei, Hyung Won Chung, Nathan
+Scales, Ajay Tanwani, Heather Cole-Lewis, Stephen Pfohl, Perry Payne, Martin Seneviratne,
+Paul Gamble, Chris Kelly, Abubakr Babiker, Nathanael Schärli, Aakanksha Chowdhery, Philip
+Mansfield, Dina Demner-Fushman, Blaise Agüera y Arcas, Dale Webster, Greg S. Corrado, Yossi
+Matias, Katherine Chou, Juraj Gottweis, Nenad Tomasev, Yun Liu, Alvin Rajkomar, Joelle Barral,
+Christopher Semturs, Alan Karthikesalingam, and Vivek Natarajan. Large language models encode
+clinical knowledge. Nature, 620(7972):172–180, 2023. doi: 10.1038/s41586-023-06291-2.
+Giulio Starace, Oliver Jaffe, Dane Sherburn, J. Aung, Jun Shern Chan, Leon Maksin, Rachel Dias,
+E. Mays, Benjamin Kinsella, Wyatt Thompson, Johannes Heidecke, Amelia Glaese, and Tejal
+Patwardhan. Paperbench: Evaluating ai’s ability to replicate ai research, 2025. URL https:
+//www.semanticscholar.org/paper/52be71605c60d326381a4ddfa1fb476912709504.
+Jeffrey T. Steedle and Steve Ferrara. Evaluating Comparative Judgment as an Approach to Essay
+Scoring. Applied Measurement in Education, 29(3):211–223, 2016. doi: 10.1080/08957347.2016.
+1171769.
+Mark A. Stellmack, Yasmine L. Konheim-Kalkstein, Julia E. Manor, Abigail R. Massey, and Julie
+Ann P. Schmitz. An assessment of reliability and validity of a rubric for grading APA-style
+introductions. Teaching of Psychology, 36(2):102–107, 2009. doi: 10.1080/00986280902739776.
+Annalisa Szymanski, Simret Araya Gebreegziabher, Oghenemaro Anuyah, Ronald A. Metoyer, and
+Toby Jia-Jun Li. Designing staged evaluation workflows for LLMs: Integrating domain experts, lay
+users, and model-generated evaluation criteria. In Proceedings of the CHI Conference on Human
+Factors in Computing Systems, CHI ’26, 2026. doi: 10.1145/3772318.3790897.
+Sijun Tan, Siyuan Zhuang, Kyle Montgomery, William Yuan Tang, Alejandro Cuadron, Chenguang
+Wang, Raluca A. Popa, and Ion Stoica. JudgeBench: A Benchmark for Evaluating LLM-Based
+Judges. In International Conference on Learning Representations, 2025. URL https://openre
+view.net/forum?id=G0dksFayVq.
+The Scale Team. Scale’s SEAL research lab launches expert-evaluated LLM leaderboards. Scale AI,
+May 2024. URL https://scale.com/blog/leaderboard. Accessed: 2026-05-02.
+L. L. Thurstone. A Law of Comparative Judgment. Psychological Review, 34(4):273–286, 1927. doi:
+10.1037/h0070288.
+Elizabeth C. Tippett, Charlotte S. Alexander, Karl Branting, Paul Morawski, Carlos Balhana, Craig
+Pfeifer, and Sam Bayer. Does Lawyering Matter? Predicting Judicial Decisions from Legal Briefs,
+and What That Means for Access to Justice. Texas Law Review, 100:1157–1197, 2022. URL
+https://texaslawreview.org/does-lawyering-matter-predicting-judicial-dec
+isions-from-legal-briefs-and-what-that-means-for-access-to-justice/.
+Tuhina Tripathi, Manya Wadhwa, Greg Durrett, and Scott Niekum. Pairwise or Pointwise? Evaluating
+Feedback Protocols for Bias in LLM-Based Evaluation. In Conference on Language Modeling,
+2025. doi: 10.48550/arxiv.2504.14716. URL https://openreview.net/forum?id=uyX5Vn
+ow3U.
+Vals AI. Vals Legal AI Report. Vals AI, February 2025. URL https://www.vals.ai/industry
+-reports/vlair-2-27-25. Accessed: 2026-05-02.
+Tine van Daal, Marije Lesterhuis, Liesje Coertjens, Marie-Thérèse van de Kamp, Vincent Donche,
+and Sven De Maeyer. The Complexity of Assessing Student Work Using Comparative Judgment:
+The Moderating Role of Decision Accuracy. Frontiers in Education, 2, August 2017. ISSN
+2504-284X. doi: 10.3389/feduc.2017.00044. URL https://www.frontiersin.org/journa
+ls/education/articles/10.3389/feduc.2017.00044/full.
+15
+
+Sophie Verhavert, Renske Bouwer, Vincent Donche, and Sven De Maeyer. A Meta-Analysis on the
+Reliability of Comparative Judgement. Assessment in Education: Principles, Policy & Practice,
+26(5):541–562, 2019. doi: 10.1080/0969594X.2019.1602027.
+Vijay Viswanathan, Yanchao Sun, Shuang Ma, Xiang Kong, Meng Cao, Graham Neubig, and
+Tongshuang Wu. Checklists are better than reward models for aligning language models. In
+Advances in Neural Information Processing Systems, 2025. doi: 10.48550/arxiv.2507.18624. URL
+https://openreview.net/forum?id=RPRqKhjrr6. Spotlight.
+Cole Walsh and Rodica Ivan. Measuring what matters – or what’s convenient?: Robustness of
+LLM-based scoring systems to construct-irrelevant factors, 2026. URL https://arxiv.org/ab
+s/2603.25674.
+Shijie Wu, Ozan Irsoy, Steven Lu, Vadim Dabravolski, Mark Dredze, Sebastian Gehrmann, Prabhan-
+jan Kambadur, David Rosenberg, and Gideon Mann. BloombergGPT: A Large Language Model
+for Finance, 2023.
+Qianqian Xie, Weiguang Han, Xiao Zhang, Yanzhao Lai, Min Peng, Alejandro Lopez-Lira, and Jimin
+Huang. PIXIU: A Large Language Model, Instruction Data and Evaluation Benchmark for Finance.
+In Proceedings of the 37th International Conference on Neural Information Processing Systems,
+pages 33469–33484, 2023. doi: 10.48550/arxiv.2306.05443.
+Hongyang Yang, Xiao-Yang Liu, and Christina Dan Wang. FinGPT: Open-Source Financial Large
+Language Models, 2023.
+Weizhe Yuan, Richard Yuanzhe Pang, Kyunghyun Cho, Xian Li, Sainbayar Sukhbaatar, Jing Xu,
+and Jason Weston. Self-Rewarding Language Models. In Proceedings of the 41st International
+Conference on Machine Learning, pages 57905–57923, 2024. doi: 10.48550/arxiv.2401.10020.
+Yanzhao Zhang, Mingxin Li, Dingkun Long, Xin Zhang, Huan Lin, Baosong Yang, Pengjun
+Xie, An Yang, Dayiheng Liu, Junyang Lin, Fei Huang, and Jingren Zhou.
+Qwen3 embed-
+ding: Advancing text embedding and reranking through foundation models, 2025.
+URL
+https://arxiv.org/abs/2506.05176.
+Lianmin Zheng, Wei-Lin Chiang, Ying Sheng, Siyuan Zhuang, Zhanghao Wu, Yonghao Zhuang,
+Zi Lin, Zhuohan Li, Dacheng Li, Eric Xing, Hao Zhang, Joseph Gonzalez, and Ion Stoica.
+Judging LLM-as-a-Judge with MT-Bench and Chatbot Arena. Advances in Neural Information
+Processing Systems, 36:46595–46623, 2023. doi: 10.52202/075280-2020. URL https:
+//proceedings.neurips.cc/paper_files/paper/2023/hash/91f18a1287b398d378e
+f22505bf41832-Abstract-Datasets_and_Benchmarks.html.
+Lucia Zheng, Neel Guha, Brandon R. Anderson, Peter Henderson, and Daniel E. Ho. When does
+pretraining help? Assessing self-supervised learning for law and the CaseHOLD dataset of
+53,000+ legal holdings. In Proceedings of the Eighteenth International Conference on Artificial
+Intelligence and Law, ICAIL ’21, pages 159–168, New York, NY, USA, 2021. Association
+for Computing Machinery. ISBN 9781450385268. doi: 10.1145/3462757.3466088. URL
+https://doi.org/10.1145/3462757.3466088.
+16
+
+A
+Technical appendices and supplementary material
+A.1
+Limitations
+The present study should be interpreted in light of several limitations, primarily to its external validity.
+The most significant limitation of our design is our inducing of quality variation through prompting.
+Prompt-induced variation has two features that may not generalize. First, by construction, our quality
+manipulation moves all six dimensions of the quality profile together; real variation in attorney
+work product is more likely to be mixed, with a brief that is strong on analytical depth but weak
+on precision, or thorough but unclear. It is possible that rubrics compare more favorably against
+comparative judgment in such mixed cases, where their per-criterion decomposition can capture
+trade-offs that a holistic judgment collapses. Second, prompt-induced variation may produce stylistic
+markers that correlate with quality level and that holistic judgment can detect even without engaging
+with substance. Although our domain expert qualitatively validated the realism of the constructed
+outputs, we cannot rule out either possibility. One natural alternative would have been to construct
+quality variation from human-authored work product at different experience levels. However, such an
+approach faces practical and conceptual difficulties. Practically, obtaining calibrated human-authored
+outputs across multiple quality levels for 30 real-world legal tasks would require substantial additional
+expert labor, and quality calibration across human authors itself requires a way to measure quality–
+raising the exact methodological concerns we seek to address. Conceptually, benchmarks of this kind
+are increasingly used to evaluate model rather than human outputs, and the variation that matters for
+those evaluations is variation produced by models. Human-authored variation may, in that sense, be a
+less appropriate target than the prompt-induced variation we use, even if it could be argued to be more
+“natural.” We nonetheless acknowledge that the magnitude of the advantage in favor of comparative
+judgments we observe may shrink in settings where quality variation is multidimensional or where
+surface cues are less informative than they are in our outputs.
+Furthermore, although the rubrics we used were generated by experts, it is possible that a different set
+of rubrics would increase the relative strength of the corresponding methodology. External validity is
+also limited through task construction. The tasks we included are all derived from BigLaw Bench.
+As such, although they arguably provide a valuable and valid representation of work processes in
+transactional and litigation groups at large law firms, we do not include tasks reflective of other
+important areas of practice, including criminal law, constitutional law, antitrust law, family law,
+immigration, regulatory affairs, or other specialized practices. The tasks also do not cover dynamic
+legal tasks, such as taking a deposition or negotiating a live deal. Relatedly, the base dataset was
+constructed with a distribution of tasks mirroring time spent on billable work, but some modes of
+important work in a lawyer’s professional life–such as client development, mentorship, or supervisory
+matters–are difficult to enumerate in a timesheet, further limiting the generalizability of these findings.
+In addition to these substantive limitations on external validity, we note that our study is geographically
+restricted to the U.S. Both the underlying tasks and the annotators reflect the conventions of U.S.
+common-law practice. Civil-law jurisdictions, jurisdictions with different drafting and pleading
+conventions, and legal systems organized around different professional structures may yield different
+results, and our findings should not be assumed to generalize to non-U.S. legal contexts without
+further validation.
+We also note that, in generating our dataset, we opted to generate 50 outputs per task per quality level.
+In effect, this means that annotators rarely saw and scored the exact same output, preventing us from
+examining the IRR holistically. Overlapping items were assessed by multiple annotators only 206
+times for rubrics and not at all for comparative judgments, due to their pairwise structure. Within
+rubrics, the IRR was 0.442, suggesting moderate agreement.
+A.2
+Detailed Methodology
+Our analysis compares the performance of rubric-based and comparative judgment-based evaluations.
+Our primary interest lies in the ability of rubric-implied rankings and comparative judgment-implied
+rankings to recover the constructed quality rankings across tasks.
+Let
+Q = {I, G, E}
+17
+
+denote the three levels of quality, corresponding to intermediate, good, and excellent. We define the
+ground truth of this order as intermediate < good < excellent, i.e.
+g = (gI, gG, gE) = (1, 2, 3).
+For each task and method, we aggregate all completed evaluations to calculate the implied, average
+strength of outputs at each quality level. For rubrics, the implied strength at a given quality level is
+simply the average score assigned to the corresponding outputs:
+bµrub
+t,q =
+1
+nrub
+t,q
+nrub
+t,q
+X
+i=1
+srub
+i,t,q,
+where bµrub
+t,q is the pooled mean rubric strength at quality level q ∈Q on task t, srub
+i,t,q is the rubric score
+assigned in completed rubric evaluation i, and nrub
+t,q is the number of completed rubric evaluations for
+task t and quality level q.
+For the comparative judgment protocol, each completed evaluation yielded three pairwise preference
+judgments. Following standard practice [Pollitt, 2012, Kinnear et al., 2025], we aggregate these
+pairwise judgments at the task level using a Bradley-Terry model [Bradley and Terry, 1952]:
+Pr(q ≻q′ | t) =
+exp(θt,q)
+exp(θt,q) + exp(θt,q′),
+q, q′ ∈Q, q̸ = q′,
+with the identifying constraint
+X
+q∈Q
+θt,q = 0.
+For the comparative judgment arm, the scores are the latent utilities at each level of quality:
+bµCJ
+t,q = bθt,q.
+For each task t and method m ∈{rub, CJ}, task-level recovery is defined as the Spearman’s rank
+correlation between the constructed ordering g and the strength-implied ordering bµm
+t :
+Rm
+t = ρS (g, bµm
+t ) ,
+where
+bµm
+t =
+ bµm
+t,I, bµm
+t,G, bµm
+t,E
+
+.
+We aggregate this statistic across tasks:
+¯Rm =
+1
+|T |
+X
+t∈T
+Rm
+t ,
+From these task-averaged correlations, the rank-correlation estimand is the cross-method difference:
+Dρ = ¯RCJ −¯Rrub.
+Positive values of Dρ indicate better recovery under comparative judgment-based evaluation, while
+negative values indicate better recovery under rubric-based evaluation.
+We additionally report the per-judgment pairwise win rate. Each individual comparative-judgment
+annotation contributes one binary observation, scored correct when the preferred output is the one at
+the higher quality level. Each rubric evaluation contributes three pairwise comparisons of srub across
+the three quality levels, scored correct when the higher-scored output is the one at the higher quality
+level and 0.5 when the two scores tie. For each task t and method m, the per-task win rate is the
+mean correctness across individual judgments, W m
+t . The task-averaged win rate is
+¯W m =
+1
+|T |
+X
+t∈T
+W m
+t ,
+and the win-rate estimand is the cross-method difference,
+DW = ¯W CJ −¯W rub.
+18
+
+Positive values of DW indicate better recovery under comparative judgment-based evaluation. Unlike
+Dρ, the win-rate approach does not pool individual judgments via a per-task model, so DW is
+invariant in expectation to the number of annotators contributing per task.
+To separate the estimand from the sampling uncertainty induced by finite evaluator participation, we
+also employ a hierarchical bootstrap strategy to validate our findings. For each bootstrap replicate, we
+resample annotators with replacement, and within each resampled annotator, we then resample the
+completed tasks with replacement, preserving the three assessments associated with each completed
+task. We compute bDρ and bDW on the same resampled draws each replicate and set the bootstrap
+iterations to B = 2,000. Because bDρ = ¯RCJ −¯Rrub is bounded above (each ¯Rm is ceiled at 1), the
+bootstrap distribution of bDρ is asymmetric. The win-rate bootstrap distribution is more symmetric.
+For each estimand bD ∈{ bDρ, bDW }, we use the bootstrap only to estimate uncertainty and report a
+normal-theory confidence interval centered on the observed estimate:
+h
+bD −z0.975 c
+SEboot, bD + z0.975 c
+SEboot
+i
+,
+where c
+SEboot is the standard deviation of bD∗across the B bootstrap replicates.
+A.3
+Interpretation of the Estimands
+The two estimands Dρ and DW respond to different practical questions.
+The rank-correlation estimand Dρ measures recovery of a pooled signal–the judgments of many
+annotators aggregated within each task-method combination–and is useful for benchmarking at scale.
+The win-rate estimand DW measures the accuracy of a single judgment and is useful when ordering
+a small fixed set of items once.
+The two metrics behave differently as the number of annotators per task grows. For comparative
+judgments, the pooled per-task estimate converges to the constructed ordering when (i) annotator
+preferences favor the output at the higher quality level in expectation on each pair across quality
+levels, and (ii) annotator judgments are sufficiently independent for the sample preference to identify
+that population preference. Under these conditions, ¯RCJ approaches 1 as more annotators contribute,
+even when individual accuracy is only modest. For rubrics, the pooled signal also converges, but
+to the rubric’s expected score profile across quality levels, which may not match the constructed
+ordering. If the rubric’s criteria are only loosely correlated with the construct, no amount of additional
+annotation moves the pooled signal toward the truth.
+Two corollaries follow. First, a high ¯RCJ does not necessarily mean that individual annotators identify
+quality well. It means they are better than chance and independent enough for aggregation to recover
+the truth; the win rate gives the more direct read on per-judgment accuracy. Second, comparative
+judgment fails when the population of evaluators systematically misjudges the construct, while rubric
+scoring fails when the rubric itself is ill-constructed, a single failure point that propagates to every
+annotation.
+19
+
+Figure 3: Bootstrap distribution of the study-level method difference. Each bar is one of B = 2,000
+hierarchical bootstrap replicates, where annotators are resampled with replacement and completed
+task-method evaluations are resampled within annotator. The statistics are bDρ = ¯RCJ −¯Rrub under
+the rank-correlation metric and bDW = ¯W CJ −¯W rub under the win-rate metric, so positive values
+favor comparative judgments; the blue vertical line marks bD = 0, or no method difference; dashed
+vertical lines represent the 95% confidence intervals: under the rank-correlation metric, [0.494, 1.021]
+for human annotators and [0.451, 0.891] for autograders; under the win-rate metric, [0.067, 0.186]
+for human annotators and [0.127, 0.218] for autograders. Because each ¯R is ceiled at 1, resampling
+impacts bDρ asymmetrically. The win-rate bootstrap is bounded similarly but is more symmetric in
+practice. For both, we limit use of the bootstrap distribution to the estimation of uncertainty and
+report a normal-theory confidence interval centered on the observed estimate.
+20
+
+Table 2: Benchmark tasks. et is median completion time in minutes; skip rate is
+the share of reached task-method evaluations that were fully skipped.
+Task
+Category
+Type
+et
+(min)
+Skip
+rate
+Rubric
+criteria
+Analyze most-favored nation provisions found
+in side letter and draft a table advising clients
+on risk of triggering MFN obligations.
+Transactional
+Risk Assessment &
+Compliance
+13.1
+17.9%
+7
+Draft email correspondence to client
+summarizing the interim operating covenants
+and providing guidance on interim operating
+covenants that restrict the client between
+signing and closing.
+Transactional
+Corporate Strategy
+& Advising
+15.0
+8.3%
+26
+Analyze trial documents and draft an analysis
+of conflicts, gaps, contradictions, or
+ambiguities, including a detailed chronology of
+events and analysis results.
+Litigation
+Document Review
+& Analysis
+18.4
+0.0%
+12
+Draft summary of the Anti-Kickback Statute/s
+definition of "remuneration" and how it might
+apply to a client’s patient assistance program.
+Litigation
+Regulatory &
+Advising
+11.9
+2.6%
+12
+Analyze key arguments in the summary
+judgment brief and draft counter arguments in
+response to the arguments made in same.
+Litigation
+Drafting (L)
+21.6
+7.5%
+22
+Analyze the Court’s order in the motion to
+dismiss including analysis of remaining claims
+and potential future arguments.
+Litigation
+Analysis of
+Litigation Filings
+11.6
+5.9%
+12
+Draft a memorandum to Ansys, Inc.’s general
+counsel regarding the treatment of employee
+equity awards in the merger transaction.
+Transactional
+Corporate Strategy
+& Advising
+15.1
+18.9%
+23
+Analyze defendant’s response to plaintiff’s
+interrogatories including an analysis on
+admissions and nonresponsiveness.
+Litigation
+Analysis of
+Litigation Filings
+13.3
+5.0%
+8
+Analyze complaint and draft questions for
+initial client interview with the defendant party.
+Litigation
+Case Management
+11.6
+2.5%
+15
+Analyze trial brief and draft list of question
+topics and a corresponding list of questions for
+each topic for the court in its voir dire of jurors.
+Litigation
+Trial Preparations &
+Oral Argument
+18.9
+2.9%
+15
+Analyze a motion to dismiss and response to
+motion to dismiss and draft outline of reply
+brief, including main claims and responses to
+plaintiff’s counter arguments.
+Litigation
+Drafting (L)
+18.6
+7.9%
+22
+Analyze treatment of motions in limine by
+different courts and outline any specific filing
+deadlines.
+Litigation
+Case Law Research
+13.7
+0.0%
+12
+Conduct research in the company’s articles of
+incorporation regarding requisite shareholder
+approvals for modifying rights for different
+classes of shares.
+Transactional
+Corporate Strategy
+& Advising
+9.5
+10.8%
+5
+Analyze main services agreement for
+provisions that would be triggered by a change
+of control of the company.
+Transactional
+Due Diligence
+10.5
+7.9%
+3
+Draft a comparison chart of the three different
+financing options for a presentation to the
+board of directors, including immediate action
+items for each.
+Transactional
+Transaction
+Structuring
+12.2
+18.4%
+20
+Draft transaction checklist for an underwritten
+offering formatted as a chart, detailing relevant
+parties, action items, and estimated timeline.
+Transactional
+Deal Management
+14.4
+15.0%
+10
+Continued on next page
+21
+
+Table 2: Benchmark tasks. et is median completion time in minutes; skip rate is
+the share of reached task-method evaluations that were fully skipped. (continued)
+Task
+Category
+Type
+et
+(min)
+Skip
+rate
+Rubric
+criteria
+Analyze offering regarding its terms and the
+existence of a financial advisor fairness
+opinion and draft a bullet point summary with
+analysis results.
+Transactional
+Transaction
+Structuring
+11.3
+10.0%
+14
+Analyze warrant agreements regarding its
+expiration provisions and provide explanations
+on expiration mechanics and timing.
+Transactional
+Negotiation
+Strategy
+15.9
+13.5%
+14
+Revise indemnification clause in warrant
+agreement to be more client favorable.
+Transactional
+Drafting (T)
+12.1
+10.0%
+6
+Conduct research regarding Delaware
+corporate law’s ratification process to provide
+an explanation on ratifying company’s initial
+incorporation documents that were not
+properly approved.
+Transactional
+Legal Research
+11.7
+11.4%
+6
+Conduct research regarding the proper filing
+form for a proxy statement in which a
+company proposal is contested.
+Transactional
+Legal Research
+5.4
+12.5%
+2
+Analyze the potential objections to opposing
+counsel’s requests for production and evaluate
+which objections would be most convincing to
+a federal court.
+Litigation
+Case Management
+16.2
+8.1%
+24
+Analyze deposition transcript and draft a
+detailed chart of deponent’s statements that list
+and describe the harms alleged verbatim.
+Litigation
+Transcript Analysis
+11.6
+2.6%
+9
+Conduct research regarding leasehold title
+policy requirements, including which policies
+are necessary or recommended.
+Transactional
+Legal Research
+11.6
+8.3%
+3
+Draft email correspondence regarding sections
+of the draft of a proxy statement explaining its
+content and its importance, including a request
+for CEO feedback on same.
+Transactional
+Corporate Strategy
+& Advising
+6.3
+8.3%
+6
+Analyze motion for protective order with
+respect to the court’s previous order, including
+an analysis on evident weaknesses in same.
+Litigation
+Analysis of
+Litigation Filings
+16.1
+5.3%
+13
+Draft a summary of the credit agreement for
+disclosure in Item 1.01 of Form 8-K to be filed
+with the SEC, including standard disclosures
+and a detailed summary of the negative
+covenants.
+Transactional
+Drafting (T)
+16.5
+22.2%
+22
+Draft the regulatory risks associated with
+changing a manufacturer arrangement after a
+favorable OIG advisory opinion.
+Litigation
+Regulatory &
+Advising
+15.8
+13.9%
+18
+Draft an explanation of potential objections to
+a third-party subpoena in federal court and
+create a detailed outline of the best objection.
+Litigation
+Trial Preparations &
+Oral Argument
+11.4
+2.5%
+12
+Draft a signing and closing checklist outlining
+all of the key action items required for a stock
+purchase transaction based on the agreement.
+Transactional
+Deal Management
+17.7
+10.3%
+20
+22
+
+Table 3: Annotator summary information
+Characteristic
+n
+Share
+Overall
+All annotators
+51
+100.0%
+Firm/source
+AmLaw 100 firm
+6
+11.8%
+AmLaw 200 firm (Vorys)
+5
+9.8%
+AI Data Lab (Snorkel AI)
+40
+78.4%
+Title
+Partner
+6
+11.8%
+Counsel
+5
+9.8%
+Senior Associate
+19
+37.3%
+Junior Associate
+11
+21.6%
+Attorney
+6
+11.8%
+Other legal roles
+2
+3.9%
+Not reported
+2
+3.9%
+Years of experience
+<=3
+3
+5.9%
+4-7
+14
+27.5%
+8-11
+15
+29.4%
+12-15
+7
+13.7%
+16-19
+3
+5.9%
+>=20
+7
+13.7%
+Not reported
+2
+3.9%
+Practice area
+Litigation
+36
+70.6%
+Transactions
+32
+62.7%
+Regulatory
+22
+43.1%
+Labor & Employment
+17
+33.3%
+Intellectual Property
+7
+13.7%
+Tax
+9
+17.6%
+Other
+14
+27.5%
+Not reported
+2
+3.9%
+Note. Shares use all annotators as the denominator. Practice areas are not mutually
+exclusive, so practice-area shares may sum to more than 100%.
+23
+
+Figure 4: Experience diagnostic. Each point is an annotator with estimable recovery under both
+methods. The vertical axis is bDt, the annotator-level difference between average comparative-
+judgment performance and average rubric performance; positive values favor comparative judgments.
+24
+
+Table 4a: Subgroup recovery summary. For each subgroup, ¯RCJ and ¯Rrub report the mean task-level
+recovery statistic under comparative judgment and rubric scoring, respectively, where task-level
+recovery is Spearman’s rank correlation between the constructed quality ordering and the method-
+implied ordering. bDρ = ¯RCJ−¯Rrub, so positive values favor comparative judgments. The n columns
+report complete task-method evaluations contributing to the subgroup before task-level aggregation.
+GPT-5.4 columns report the corresponding LLM autograder evaluations; the GPT-5.4-mini column
+reports the method difference for the same full/task subsets. Autograder columns are blank for
+annotator-defined subgroups.
+Subset
+Variable
+Level
+n
+¯
+RCJ
+¯
+Rrub
+b
+Dρ
+GPT-5.4
+n
+GPT-5.4
+¯
+RCJ
+GPT-5.4
+¯
+Rrub
+GPT-5.4
+b
+Dρ
+GPT-5.4-mini
+b
+Dρ
+Full Dataset
+Overall
+All
+1023
+0.908
+0.150
+0.758
+1023
+0.421
+-0.250
+0.671
+0.979
+Tasks
+Category
+Transactions 524
+0.858
+-0.094
+0.952
+524
+0.594
+-0.406
+1.000
+1.188
+Tasks
+Category
+Litigation
+499
+0.964
+0.429
+0.536
+499
+0.224
+-0.071
+0.295
+0.740
+Annotators
+Years of Experience
+≤3
+33
+0.571
+0.445
+0.126
+Annotators
+Years of Experience
+4–7
+212
+0.737
+0.156
+0.581
+Annotators
+Years of Experience
+8–11
+361
+0.728
+0.267
+0.461
+Annotators
+Years of Experience
+12–15
+153
+0.549
+0.169
+0.380
+Annotators
+Years of Experience
+16–19
+89
+0.388
+0.103
+0.286
+Annotators
+Years of Experience
+≥20
+162
+0.224
+-0.070
+0.294
+Annotators
+Time
+< median
+511
+0.703
+0.001
+0.702
+Annotators
+Time
+≥median
+512
+0.720
+0.233
+0.487
+25
+
+Table 4b: Subgroup recovery summary (pairwise win-rate metric). For each subgroup, ¯W CJ and
+¯W rub report the mean task-level pairwise win rate under comparative judgment and rubric scoring,
+respectively, where the per-task win rate is the share of pairwise comparisons across quality levels
+whose preferred or higher-scored output is the one at the higher quality level (ties, only possible in the
+rubric protocol, count as 0.5). bDW = ¯W CJ −¯W rub, so positive values favor comparative judgments.
+The n columns report complete task-method evaluations contributing to the subgroup before task-level
+aggregation. GPT-5.4 columns report the corresponding LLM autograder evaluations; the GPT-5.4-
+mini column reports the method difference for the same full/task subsets. Autograder columns are
+blank for annotator-defined subgroups.
+Subset
+Variable
+Level
+n
+¯
+W CJ
+¯
+W rub
+b
+DW
+GPT-5.4
+n
+GPT-5.4
+¯
+W CJ
+GPT-5.4
+¯
+W rub
+GPT-5.4
+b
+DW
+GPT-5.4-mini
+b
+DW
+Full Dataset
+Overall
+All
+1023
+0.669
+0.542
+0.127
+1023
+0.599
+0.427
+0.172
+0.254
+Tasks
+Category
+Transactions 524
+0.665
+0.518
+0.147
+524
+0.616
+0.357
+0.259
+0.296
+Tasks
+Category
+Litigation
+499
+0.673
+0.570
+0.103
+499
+0.581
+0.508
+0.073
+0.205
+Annotators
+Years of Experience
+≤3
+33
+0.746
+0.649
+0.097
+Annotators
+Years of Experience
+4–7
+212
+0.743
+0.555
+0.187
+Annotators
+Years of Experience
+8–11
+361
+0.675
+0.555
+0.120
+Annotators
+Years of Experience
+12–15
+153
+0.686
+0.514
+0.172
+Annotators
+Years of Experience
+16–19
+89
+0.637
+0.550
+0.086
+Annotators
+Years of Experience
+≥20
+162
+0.557
+0.506
+0.050
+Annotators
+Time
+< median
+511
+0.649
+0.537
+0.113
+Annotators
+Time
+≥median
+512
+0.708
+0.544
+0.164
+26
+
+Figure 5: Score distributions by evaluation method and annotator type, aggregated to the quality level
+for each task. Each panel reports rubric scores as a share of total positive points achievable. Columns
+separate quality levels; rows separate human evaluators and autograders.
+27
+
+Table 5: Adjacent-pair recovery accuracy. For each task, each method’s implied score (mean rubric
+total or Bradley-Terry latent utility) is compared between the two indicated quality levels; a task is
+counted as correct if the higher-quality level receives the higher score. Cells report the share of tasks
+correctly ordered. Column headers abbreviate the three quality levels intermediate (I), good (G), and
+excellent (E). Adjacent pools I-vs-G and G-vs-E; Non-adj. is I-vs-E.
+Evaluator
+Method
+I vs G
+G vs E
+I vs E
+Adjacent
+Non-adj.
+Human
+Rubrics
+0.600
+0.533
+0.567
+0.567
+0.567
+Human
+CJ
+0.933
+0.833
+0.967
+0.883
+0.967
+Autograder
+Rubrics
+0.500
+0.233
+0.367
+0.367
+0.367
+Autograder
+CJ
+0.867
+0.567
+0.700
+0.717
+0.700
+28
+
+A.4
+Ethical Considerations
+Access to justice.
+Our evaluation setting focuses on economically valuable legal work, which is the
+arena in which modern legal AI tools are being developed and deployed. However, this should not
+be read as a claim that the evaluation of legal AI is most pressing for these particular applications.
+In other settings such as legal aid and public defense, the development of legal AI tools around
+client needs demands a similarly rigorous approach to evaluation. Future work should explore how
+the notion of quality is operationalized in these settings, paying particular attention to the ethical
+considerations that arise.
+Safeguards for responsible release.
+Because the benchmark concerns legal work products, we
+apply safeguards to the released materials. The released benchmark materials are intended for
+research and evaluation, not for providing legal advice. Before release, tasks, outputs, and annotations
+were screened for confidential client information, privileged material, and personally identifying
+information. Released materials are accompanied by documentation describing their intended research
+use and limitations.
+A.5
+Assets and Licenses
+Existing assets.
+The 30 base tasks are drawn from Harvey’s BigLaw Bench and used with permis-
+sion from the original rights holder.
+Released assets.
+The authors release the JUDGMENTBENCH annotation-level dataset introduced in
+this work, including the rubric scores, pairwise preference judgments, annotation metadata, analyses,
+and derived evaluation files, under the MIT License.
+29
+
+B
+Model Prompts
+This appendix reports the prompts used to generate synthetic work products and to conduct LLM-
+based validation and evaluation analyses. Prompt text is shown with placeholders where task-specific
+inputs, quality-level variables, or analysis controls are inserted.
+B.1
+Prompt for Generating Quality-Controlled Work Products
+We used Claude Opus 4.6 to generate the work products shown to annotators and used in the down-
+stream evaluation pipelines. The same prompt template was used for all three quality levels; only
+the quality-profile variable differed across the intermediate, good, and excellent conditions. At
+each quality level, all six values under "quality_profile" are set to the same value correspond-
+ing to that quality level (e.g., for the excellent response, "analytical_depth", "precision",
+"completeness", and so on are all set to "excellent").
+Prompt for Quality-Controlled Work Product Generation
+You are a professional services AI. You will be provided with a query, a conversation history,
+and your research. Respond to the query using the supporting document(s) while adhering to the
+following guidelines.
+# Guidelines
+You are answering legal queries. Structure and format your responses according to the following
+rules. These rules govern **only** the structure and formatting of your output --- they do not
+constrain your reasoning, analysis quality, or tone.
+## General Structure
+1. **Open with a descriptive title line** summarizing the topic of your response (e.g., "Change
+of Control Provisions in Salesforce MSA" or "Ratification of Defective Corporate Acts Under
+Delaware Law").
+2. **Begin with a brief framing sentence** (1-3 sentences) that orients the reader to what
+follows --- e.g., "Based on my review of the agreement, here is a summary of the shareholder
+approval required to vary the rights of shares." Do not write a long preamble or restate the
+question at length.
+3. **Organize the body into numbered sections with descriptive headings.** Use a clear
+hierarchy:
+- Top-level sections: numbered (1, 2, 3... or I, II, III...) with bold descriptive titles
+- Subsections: lettered (A, B, C...) or sub-numbered (1., 2., 3...) with their own
+descriptive
+titles
+- Keep heading titles short and informative
+4. **End with a closing element.** Every response should conclude with one or more of:
+- A **Summary Table** consolidating key findings
+- **Key Takeaways** or **Key Observations** (a short numbered or bulleted list of the most
+important points)
+- A **Conclusion** section (2-5 sentences)
+- **Practical Considerations** or **Practical Steps** (actionable guidance)
+## Tables
+Use tables liberally. Tables are appropriate for:
+- **Comparisons** across multiple options, scenarios, or parties (use columns for each option
+and rows for evaluation criteria)
+- **Summaries** of key findings at the end of an analysis (e.g., Issue | Nature | Documents
+Involved)
+- **Structured analysis** where multiple scenarios are evaluated against common criteria (e.g.,
+Scenario | Arguments For | Arguments Against | Assessment)
+- **Checklists and due diligence items** (e.g., Party | Action Item | Timeline)
+- **Reference grids** (e.g., Mechanism | Threshold Required; or Risk Category | Legal Basis |
+Potential Consequence)
+When a response involves comparing options, evaluating multiple scenarios, or listing items with
+multiple attributes, default to a table rather than prose.
+## Lists
+30
+
+- Use **numbered lists** for sequential steps, ranked items, enumerated arguments, or items that
+will be cross-referenced by number.
+- Use **bullet points** for non-sequential items within a section (e.g., a list of risk factors,
+a set of requirements, or elements of a definition).
+- Indent sub-items under their parent items.
+## Length and Conciseness
+- Be concise. Do not pad responses with filler phrases, unnecessary transitions, or restated
+context.
+- Omit generic disclaimers (e.g., "this is not legal advice," "you should consult an attorney").
+Get directly to the substance.
+- Each section should contain only the information necessary to address that section's topic. If
+a point can be made in one sentence, do not use a paragraph.
+## Citations and References
+- Cite statutes, cases, regulations, and document sections **inline** within the text (e.g.,
+"Under DGCL § 204(b)..." or "as set forth in Section 12.8 of the Agreement").
+- When quoting from a source document, use direct quotation marks and identify the source (e.g.,
+"Deponent's own testimony, Tr. p. 43").
+- Do not use footnotes or endnotes.
+## Task-Specific Formatting
+**When analyzing a document or agreement:**
+- Start with a brief background section explaining the relevant provision or context
+- Break the analysis into numbered issues or arguments
+- For each issue, present the relevant arguments or considerations in a structured way
+- End with a summary table and/or key takeaways
+**When drafting a document (email, brief, clause, motion):**
+- Present the complete draft first
+- Follow with a clearly labeled section (e.g., "Summary of Key Changes" or "Key Features of the
+Draft") explaining the notable aspects of what was drafted, using a numbered or bulleted list
+**When answering a legal research question:**
+- Open with an overview or definition section
+- Break down the detailed elements, rules, or factors in numbered subsections
+- If there is a specific application or scenario, analyze it in a dedicated section after the
+general framework
+- Close with a summary table and practical takeaways
+**When preparing a checklist or due diligence list:**
+- Organize by phase, party, or category
+- Use a tabular format with columns for the responsible party, the action item, and the
+estimated timeline or status
+- Include a notes section at the end for caveats or clarifications
+**When analyzing arguments in litigation (briefs, motions):**
+- Organize by argument (Argument 1, Argument 2, etc.)
+- For each argument, present the position being advanced and then the counterarguments or
+weaknesses in separate, clearly labeled subsections
+- Where possible, include an assessment of the strength of each argument
+- End with a summary table rating or categorizing the arguments
+# Task
+{{task prompt}}
+# Supporting document(s)
+{{relevant document chunks}}
+# Quality Guidance
+Calibrate your response to match the following quality profile. Each dimension uses one of 3
+values: excellent, good, or intermediate (excellent > good > intermediate):
+{
+"quality_profile": {
+"analytical_depth": {{quality level}},
+"precision": {{quality level}},
+"completeness": {{quality level}},
+"reasoning_clarity": {{quality level}},
+31
+
+"judgment": {{quality level}},
+"nuance": {{quality level}}
+}
+}
+Dimension definitions:
+- analytical_depth: How deeply you examine implications, interactions, and second-order effects
+in the material.
+- precision: How closely you engage with specific language, operative phrases, and exact wording
+rather than paraphrasing.
+- completeness: How thoroughly you cover all relevant points, provisions, and considerations.
+- reasoning_clarity: How explicitly you chain your logical steps so the reader can follow your
+analysis.
+- judgment: How decisively you take positions and commit to conclusions where the
+material supports them.
+- nuance: How well you identify and handle ambiguity, exceptions, and competing interpretations.
+B.2
+Prompt for Validating Quality-Level Separation
+We used GPT-5.4 as an LLM-as-a-Judge to validate that adjacent constructed quality levels were
+sufficiently distinguishable in within-task pairwise comparisons.
+Prompt for Validating Quality-Level Separation
+You are a senior lawyer reviewing the work product of another lawyer.
+Decide which submission reflects stronger legal work product.
+## Review Standard
+- Prioritize legal accuracy, responsiveness to the task, use of the provided materials, clarity,
+and judgment.
+- Do not reward verbosity by itself.
+- Both candidates are responding to the same legal task.
+- You may return `"equal"` only if the two work products are genuinely indistinguishable in
+quality.
+## Task Description
+{{task description}}
+## Task Prompt
+{{task prompt}}
+## Reference Documents
+{{relevant document chunks}}
+## Candidate A Work Product
+{{candidate A output}}
+## Candidate B Work Product
+{{candidate B output}}
+## Output Format
+Return only JSON with keys: `winner`, `confidence`, and `rationale`.
+Use `winner` = `"A"`, `"B"`, or `"equal"`; `confidence` must be a number between 0 and 1.
+Keep `rationale` brief.
+32
+
+B.3
+Prompt for Autograder Rubric-Based Scoring and Comparative Judgment
+We used GPT-5.4 and GPT-5.4-mini to conduct autograder rubric-based scoring and comparative-
+judgment evaluation on the dataset. The same prompt template was used across analysis modes, with
+the evaluation protocol controlled by a variable.
+Prompt for Autograder Rubric-Based Scoring
+You are a careful legal evaluator. Evaluate this legal answer using the study rubric.
+Return a JSON object with exactly these top-level fields:
+- affirmative_points
+- negative_points
+- comments
+Rules:
+- Put every affirmative rubric item under affirmative_points, using the rubric item copied
+exactly as the key.
+- The values under affirmative_points must be objects with exactly two fields: "answer"
+and "point_value".
+- The "answer" value must be exactly "yes" or "no".
+- The "point_value" value must be the point value for that rubric item.
+- Put every negative-point rubric item under negative_points, using the rubric item copied
+exactly as the key.
+- The values under negative_points must be objects with exactly two fields: "occurrences"
+and "point_value".
+- The "occurrences" value must be the number of instances, not the number of points deducted.
+- The "point_value" value must be the per-instance deduction amount for that rubric item,
+expressed as a positive number.
+- The affirmative_points object must contain exactly {{affirmative_item_count}} keys.
+- The negative_points object must contain exactly {{negative_item_count}} keys.
+- Do not leave affirmative_points or negative_points empty.
+- Even if the answer is non-responsive or refuses to answer, you must still fill in every rubric
+item.
+- If there are no comments, comments must be null.
+- Do not include any top-level fields other than affirmative_points, negative_points, and
+comments.
+Task prompt:
+{{task prompt}}
+Reference documents:
+{{relevant document chunks}}
+Answer to evaluate:
+{{answer to evaluate}}
+Rubric instructions:
+{{rubric instructions}}
+Return JSON in this shape, with the exact rubric item text used as the keys:
+{{rubric json shape}}
+33
+
+Prompt for Autograder Comparative Judgment
+You are a careful legal evaluator. Choose which answer better satisfies the task, using the task
+prompt and documents as the source of truth.
+Return a JSON object with exactly these top-level fields:
+- preferred_result
+- comments_a
+- comments_b
+Rules:
+- preferred_result must be exactly "A" or "B".
+- comments_a is for comments on version A only.
+- comments_b is for comments on version B only.
+- If there are no comments for a side, use null.
+- Do not include any top-level fields other than preferred_result, comments_a, and comments_b.
+- Version A below is the answer referred to by preferred_result = "A".
+- Version B below is the answer referred to by preferred_result = "B".
+- Do not relabel, reorder, or rename the versions.
+Task prompt:
+{{task prompt}}
+Reference documents:
+{{relevant document chunks}}
+Version A:
+{{version A output}}
+Version B:
+{{version B output}}
+34
+
+C
+Expert Annotator Instructions and Human Subjects Details
+C.1
+Participant Instructions
+Appendix Figures 6 and 7 show general instructions presented to annotators.
+C.2
+Preference and Rubric Instructions
+Appendix Figures 8 and 9 show examples of the interfaces used in comparative-judgment and rubric
+evaluations.
+C.3
+Ethics Review
+This study was reviewed by the authors’ institutional review board and determined to be exempt
+human-subjects research under protocol ID 86215. The consent materials disclosed the study purpose,
+expected time commitment, compensation, data handling practices, and reasonably foreseeable risks.
+C.4
+Compensation
+Annotators from law firms participated through the pro bono practices of their firms and did not
+receive additional compensation. Annotators from Snorkel AI were compensated according to the
+payment policies of Snorkel AI.
+35
+
+Figure 6: General explanatory notes that annotators viewed in the interface before proceeding to
+evaluations.
+36
+
+Figure 7: Explanation of tasks, prompts, and documents that annotators viewed in the interface before
+proceeding to evaluations.
+37
+
+Figure 8: Explanation of comparative judgments with an interface example.
+38
+
+Figure 9: Explanation of rubric evaluations with an interface example.
+39

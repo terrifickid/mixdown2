@@ -1,0 +1,1975 @@
+SII-GAIR
+Rubrics to Tokens: Bridging Response-level Rubrics and
+Token-level Rewards in Instruction Following Tasks
+Tianze Xu1,5
+Yanzhao Zheng2
+Pengrui Lu1,4,5
+Lyumanshan Ye1,5
+Yong Wu3
+Zhentao Zhang2
+Yuanqiang Yu2
+Chao Ma2
+Jihuai Zhu2
+Pengfei Liu1,4,5*
+Baohua Dong2
+Hangcheng Zhu2
+Ruohui Huang2
+Gang Yu2
+1Shanghai Jiao Tong University
+2Alibaba Group
+3Zhejiang University
+4Shanghai Innovation Institute
+5GAIR
+Abstract
+Rubric-based Reinforcement Learning (RL) has emerged as a promising approach for aligning Large Lan-
+guage Models (LLMs) with complex, open-domain instruction following tasks. However, existing methods
+predominantly rely on response-level rewards, introducing severe reward sparsity and reward ambiguity
+problems. To address these issues, we propose Rubrics to Tokens (RTT), a novel rubric-based RL frame-
+work that bridges coarse response-level scores and fine-grained token-level credit assignment. RTT intro-
+duces a Token-Level Relevance Discriminator to predict which tokens in the response are responsible for
+a specific constraint, and optimizes the policy model via RTT-GRPO, which integrates response-level and
+token-level advantages within a unified framework. Furthermore, we identify the Group Partitioning Prob-
+lem when transitioning from one-dimensional, outcome-level reward to three-dimensional reward space in
+the token-level rubric-based RL, and propose a novel group normalization method, called Intra-sample
+Token Group Normalization, to accommodate this shift. Extensive experiments demonstrate that RTT con-
+sistently outperforms all baselines in both instruction-level and rubric-level accuracy across different models.
+We open-source RTT framework in https://github.com/TURLEing/Rubrics-To-Tokens.
+1
+Introduction
+In recent years, as Large Language Models (LLMs) tackle open-domain text generation tasks, such as instruction
+following (Ouyang et al., 2022; Zhou et al., 2023b; Qin et al., 2024), Rubric-based Reinforcement Learning (Rubric-
+based RL) is emerging as a prominent direction (Gunjal et al., 2025; He et al., 2025; Goel et al., 2025). By defining
+structured and interpretable constraints, rubric-based rewards can capture multiple dimensions of quality beyond
+binary correctness, enabling effective alignment with nuanced open-domain objectives (Huang et al., 2025). In this
+way, they provide a practical alternative to Reinforcement Learning from Verifiable Rewards (RLVR) (Lambert
+et al., 2024; Guo et al., 2025) for unstructured, real-world reasoning tasks that lack easily verifiable answers.
+However, the efficacy of current Rubric-based RL paradigms is heavily bottlenecked by the response-level reward
+design strategies (Zhang et al., 2025). Existing approaches typically rely on either strict binary rewards (Gunjal
+et al., 2025; He et al., 2025), where a response is rewarded only if it perfectly meets every constraint, or aggregated
+rewards based on the ratio of satisfied constraints (Huang et al., 2025; Goel et al., 2025). The binary approach suffers
+from reward sparsity problem; because RL relies on self-exploration, an initial model with limited capabilities
+struggles to generate responses that satisfy all constraints, leaving it without meaningful gradient signals (Zhou
+et al., 2025). Conversely, while aggregated rewards can stabilize early training, they introduce reward ambiguity
+problems; two vastly different responses can receive identical scores for satisfying disjoint subsets of constraints,
+producing coarse credit assignment that confounds training (Zhang et al., 2025).
+To resolve these issues, we propose Rubrics to Tokens (RTT), a novel Rubric-based RL training framework that
+bridges response-level rubric scores and token-level credit assignment. This method is grounded in a straightforward
+hypothesis: For many specific constraints, only a subset of tokens plays a critical role in their satisfaction
+or violation. For example, given a constraint that dictates “Do not provide specific mathematical formulas,” the
+penalty should exclusively target the tokens constituting the formula, without affecting the reward signals for the
+rest of the well-formed response. By introducing a Rubric-to-Token aligned reward signal, RTT enables highly
+precise, fine-grained advantage computation.
+*Corresponding author
+1
+arXiv:2604.02795v1  [cs.CL]  3 Apr 2026
+
+Policy Update
+Response-level Advantage Computation
+Response 1
+Sample
+Response 2
+Group
+Normalization
+Response n
+Reward Model
+Response-level 
+Reward
+Token-level Advantage Computation
+Intra-Sample
+Group Normalization
+0.9   0.9    0.9   0.9    0.9  0.9    0.9    
+My Answer: The robot woke up. "Hello…
+Token-level Reward
+Response-level
+Advantage
+Token-level 
+Advantage
+Aggregated
+Advantage
+INPUT
+Instruction
+Write a story about 
+a little robot.
+Rubric / 
+Constraints
+Policy 
+Model
+Response 3
+……
+Rollout Group
+Samples
+C1: Response should 
+start with “My Answer”.
+
+C2: Response should 
+include word “Robot”.
+
+C3: Response should be 
+no more than 500 words.
+               
+......
+0.9   0.9    
+My Answer: The robot woke up. "Hello… 
+0.1   0.1     0    0      0   
+My Answer: The robot woke up. "Hello…
+0     0     0.6   0.9    0.4  0.4     0    
+Token-level
+Discriminator
+Per-constraint
+Reward Model
+Figure 1: Architecture of the RTT framework. The policy model first generates a response group for instructions. The
+top computes ˆA(i,t)
+res by normalizing rewards across the sampled responses. The bottom uses a token-level discriminator to
+map rewards to specific tokens based on rubrics, applying Intra-Sample Group Normalization to calculate ˆA(i,t)
+tok . These two
+components are merged into the final aggregated advantage ˆA(i,t)
+sum to drive the policy update.
+Specifically, we first train a Token-Level Relevance Discriminator that predicts which tokens in a response are
+responsible for the satisfaction or violation of each constraint, producing token-level reward signals. Next, we
+adapt GRPO (Shao et al., 2024) into RTT-GRPO, a training objective that jointly optimizes over response-level
+and token-level advantages, as shown in Figure 1. We further identify a normalization design challenge in the
+three-dimensional reward space under token-level rubric-based RL scenario, namely how to define normalization
+boundaries across different reward dimensions, which we term the Group Partitioning Problem; to address it,
+we propose Intra-sample Token Group Normalization as the solution. Extensive experiments across multiple
+models and benchmarks demonstrate that RTT consistently outperforms all baselines in both instruction-level and
+rubric-level accuracy. In summary, our core contributions are as follows:
+• We propose Rubrics to Tokens (RTT), a Rubric-based RL framework that utilizes a Token-Level Relevance
+Discriminator to produce token-level reward signal, and introduces RTT-GRPO to jointly optimize response-
+level and token-level advantages within a unified framework.
+• We identify the Group Partitioning Problem in three-dimensional reward space of token-level rubric-based
+RL about how to define normalization boundaries across different dimensions, and propose Intra-sample
+Token Group Normalization to adress it.
+• Extensive experiments demonstrate that RTT consistently outperforms all baselines across instruction-following
+benchmarks, while preserving general capacities. Furthermore, we open-source our RTT framework.
+2
+Related Work
+2.1
+Instruction Following Methods
+LLM instruction following has progressed from Supervised Fine-Tuning (SFT), which learns desired behaviors from
+high-quality data (Zhou et al., 2023a; Lou et al., 2023; Xu et al., 2023), to alignment methods such as DPO (Rafailov
+et al., 2023) and Reinforcement Learning from Human Feedback (RLHF) (Ouyang et al., 2022; Cheng et al., 2024;
+Dong et al., 2024). To reduce reliance on human annotation, recent work (Peng et al., 2025; Liu et al., 2025)
+explores Reinforcement Learning from AI Feedback (RLAIF) through the LLM-as-a-Judge paradigm (Zheng et al.,
+2023; Srivastava and Aggarwal, 2025).
+Despite these advancements, complex, multi-constraint instruction following remains a critical bottleneck (He
+et al., 2025), as initial models often fail to satisfy all constraints (He et al., 2024; Wen et al., 2024). Recent
+works (Zhang et al., 2025) explore hindsight relabeling to extract meaningful learning signals from failed attempts.
+2.2
+Token-level Credit Assignment
+In Reinforcement Learning (RL) for LLMs, outcome reward is commonly used as the reward signal, providing
+coarse supervision in complex, long-horizon tasks (Zeng et al., 2025; Ping et al., 2026). On the other side,
+dense process reward, especially token-level reward, has been proved to improve credit assignment and training
+2
+
+2.3
+Rubric-based Reinforcement Learning
+efficiency (Lightman et al., 2023; Wang et al., 2024a; Cui et al., 2025). Existing token-level methods mainly either
+use external discriminators to produce span-level annotations for token credit assignment (Yoon et al., 2024; Guo
+et al., 2023; Cao et al., 2024), or incorporate auxiliary signals such as policy entropy and implicit rewards to reweight
+tokens during training (Cui et al., 2025; Tan et al., 2025).
+2.3
+Rubric-based Reinforcement Learning
+To extend RLVR beyond domains with strictly verifiable outcomes like mathematics (Shao et al., 2024) or code
+generation (Jiang et al., 2025), the community is generally adopting Rubric-based Reinforcement Learning, by
+using structured rubrics and LLM judges to provide reward signals for open-ended tasks (Gunjal et al., 2025; Huang
+et al., 2025). Prior work applies instance-specific rubrics to open-ended RLVR (Gunjal et al., 2025), constructing
+large-scale rubric systems (Huang et al., 2025), developing rubric-driven benchmarks (Sharma et al., 2025; He et al.,
+2025), and applying rubric-guided self-grading to scientific planning tasks (Goel et al., 2025). However, existing
+approaches predominantly aggregate rubric satisfaction into a single, scalar response-level reward, which introduces
+reward sparsity and ambiguity problems (Zhou et al., 2025; Zhang et al., 2025).
+3
+Preliminaries and Backgrounds
+3.1
+Instruction Following
+Let q denote an instruction and y ∼πθ(· | q) be a sample response from a model parameterized by θ. Each
+instruction consists of a task x and a rubric, defined as a set of constraints C = {c1, c2, . . . , cn}. Following (Peng
+et al., 2025), we divide C into hard constraints, verifiable by rules (e.g., exact length limits or format requirements),
+and soft constraints, which require nuanced semantic evaluation (e.g., specific writing styles or tones).
+We adopt a hybrid evaluation approach to verify the constraint satisfaction (Peng et al., 2025; Zhang et al., 2025):
+hard constraints use deterministic rule-based verifiers, while soft constraints are evaluated via LLM-as-a-Judge.
+Formally, we denote this evaluation by the indicator function I(q, y, ci):
+I(q, y, ci) =
+(
+Rule(ci, y),
+if ci ∈Chard,
+LLM(ci, y),
+if ci ∈Csoft,
+(1)
+where Chard and Csoft denote the sets of hard and soft constraints respectively. The specific evaluation prompt
+utilized for the judge LLM is detailed in Appendix B.3.
+While extending individual constraint to the entire set of constraints, there are two aggregation strategies that
+measure performance from different granularities of instruction following tasks (He et al., 2025): All-or-Nothing
+and Constraint Satisfaction Rate.
+All-or-Nothing Metric (AON).
+This metric enforces a strict standard where a response is correct only if it satisfies
+every constraint associated with the instruction q. It is defined as the logical conjunction of all individual evaluations:
+Score(q, y) =
+|C|
+Y
+i=1
+I(q, y, ci) =
+(
+1,
+if ∀ci ∈C, I(q, y, ci) = 1,
+0,
+otherwise.
+(2)
+Constraint Satisfaction Rate (CSR).
+This metric measures the model’s ability to follow individual constraints,
+which is calculated as the percentage of satisfied constraints:
+Score(q, y) = 1
+|C|
+|C|
+X
+i=1
+I(q, y, ci).
+(3)
+These two metrics provide a complementary evaluation framework, however, face their inherent challenges when
+employed as reward signals in the reinforcement learning. AON metric suffers from reward sparsity problems, while
+CSR metric introduces a severe risk of reward ambiguity (Peng et al., 2025; Zhang et al., 2025).
+3.2
+GRPO and Group Partitioning Problem
+Group Relative Policy Optimization (GRPO) (Shao et al., 2024) computes policy gradients through group-relative
+advantage normalization, eliminating the need for a critic model. In this paper, we define a group as the minimal
+3
+
+GRPO
+Outcome-level Reward
+Response 1
+Sample
+Response 2
+Response 3
+……
+Response n
+RTT-GRPO
+Three-dimension Reward Space
+Sample
+Response 1
+...
+...
+Response 2
+...
+...
+……
+Response n
+...
+...
+Token
+Inter-sample 
+Group Normalization
+Intra-sample 
+Group Normalization
+...
+...
+Group - the minimal unit over which 
+relative advantages are computed.
+Figure 2: Reward structure under standard GRPO and RTT-GRPO. In GRPO (left), each of G sampled completions receives one
+outcome-level reward, advantages are normalized along the sample axis only. The RTT-GRPO (right) assigns rewards over three
+dimensions, motivating two group normalization strategies, inter-sample and intra-sample group normalization.
+unit for computing relative advantages. In standard GRPO, a group contains G responses {o1, . . . , oG} sampled
+from the same instruction q. The response-level reward ri = Score(q, oi) is normalized within the group to yield
+a scalar advantage ˜ri = ri−mean(r)
+std(r)
+, which is uniformly applied to all tokens in oi. The group space is therefore
+one-dimensional, varying only along the sample axis.
+In Token-level Rubric-Based RL, however, the reward signal spans three axes: sample (which response), token
+(which position), and criteria (which constraint). As shown in Figure 2, the group space is thus expanded from
+one-dimensional, outcome-level axis into three-dimensional space, which raises a question: how to define group
+boundaries in multi-dimensions for relative advantages to yield meaningful relative advantages.
+We formalize this as the Group Partitioning Problem. While prior work studied group size and intra-group
+sampling (Zhou et al., 2026; Shrivastava et al., 2025; Gu et al., 2025), we are the first to study group partitioning in
+high-dimensional reward spaces.
+A natural strategy is Inter-Sample Token Group Normalization: for each constraint ck, compute token-level
+scores across all G responses, normalize them jointly over all tokens of all samples to obtain per-criteria advantages,
+and average them into the final token-level advantage. However, this strategy suffers from length bias problem:
+when response lengths differ within a group, the joint normalization is dominated by longer responses as they
+contribute more tokens, inflating the mean and variance estimates and suppresses signals from shorter responses.
+Formal definition and length bias problem are discussed in Appendix D.
+To address this, we propose Intra-sample Token Group Normalization, which normalizes within individual
+response rather than jointly. This group normalization strategy eliminates length-induced bias and decouples
+token-level advantages from response-level advantages. The detailed formulation is provided in Section 4.2.2.
+4
+Rubrics To Tokens
+In this section, we introduce the Rubrics to Tokens (RTT) framework. RTT leverages a Token-Level Relevance
+Discriminator to project coarse response-level rubric scores into fine-grained token-level rewards, and optimizes the
+policy via RTT-GRPO with intra-sample token group normalization.
+4.1
+Token-Level Relevance Discriminator
+A fundamental limitation of response-level rubric reward is the inability to assign credit to the specific tokens
+responsible for the generated response. To align response-level rewards with token-level behaviors, we introduce a
+Token-Level Relevance Discriminator.
+Formally, given a prompt x (detailed in Appendix C.1), a constraint ci ∈C, and a generated response y =
+(y1, y2, . . . , yT ) of T tokens, the discriminator Dϕ takes the concatenation (x, ci, y) as input and produces a
+token-level relevance score for each position:
+Dϕ(x, ci, y) = {p1, p2, . . . , pT } ∈[0, 1]T ,
+(4)
+4
+
+4.2
+Rubric-to-Token RL Training
+where pt denotes the predicted relevance score of token yt to constraint ci.
+Data Collection and Negative Sampling.
+To train this discriminator, we construct a high-quality token-level
+dataset. We firstly collect diverse prompts and corresponding constraints from established instruction-following
+datasets, including Tulu-3 (Lambert et al., 2024) and HiR-16K (Zhang et al., 2025). Detailed data sources and
+construction are provided in Appendix C.2.
+A robust discriminator must identify tokens relevant to constraint ci, whether the response satisfies or violates it.
+Thus, constructing high-quality negative samples (i.e., responses that fail the constraint) is essential. We employ
+two strategies to generate negative samples:
+• Minimal Modification: we instruct an LLM to rewrite a compliant response to violate the constraint with
+minimal modification, forcing the discriminator to learn fine-grained distinctions.
+• Constraint Omission: during generation, we intentionally withhold a specific constraint; the resulting response
+probably fails the unseen constraint, providing organic and natural negative examples.
+Annotation Strategy.
+After the response generation, we use a strong LLM to automatically annotate relevant text
+segments in response y for constraint ci following a taxonomy strategy, and map them into corresponding tokens,
+detailed in Appendix C.3.
+Model Architecture and Training Objective.
+The discriminator Dϕ, takes the concatenated prompt with
+constraint, and response as input. A token-level classification head applied to the final hidden state at position
+t outputs an unnormalized logit ˆst, from which the predicted relevance probability is obtained via sigmoid:
+pt = σ(ˆst) ∈[0, 1]. We optimize this token-wise binary classification task via Binary Cross-Entropy (BCE) loss:
+LBCE(ϕ) = −1
+|V |
+X
+t∈V
+[lt log(pt) + (1 −lt) log(1 −pt)] ,
+(5)
+where V is the set of valid token indices (excluding prompt tokens and padding), and lt ∈{0, 1} is the ground-
+truth relevance label derived from our LLM annotator.
+4.2
+Rubric-to-Token RL Training
+4.2.1
+Rubric-to-Token GRPO
+To integrate Rubric to Token into LLM reinforcement learning, we adapt Group Relative Policy Optimization
+(GRPO) algorithm (Shao et al., 2024) into Rubric-to-Token GRPO (RTT-GRPO), an objective function compatible
+with dense, token-level reward signals.
+Specifically, for each instruction q, RTT-GRPO samples a group of outputs {o1, o2, . . . , oG} from the old policy
+πθold , and a reward model is used to score each output, yielding G rewards r = {r1, r2, . . . , rG}, consistent with
+original GRPO in (Shao et al., 2024). The policy model is then optimized by maximizing the following objective:
+JRTT-GRPO(θ) = E[q ∼P(q), {oi}G
+i=1 ∼πθold]
+1
+PG
+i=1 |oi|
+G
+X
+i=1
+|oi|
+X
+t=1
+min
+
+wi,t(θ) ˆA(i,t)
+sum , clip(wi,t(θ), 1 −ϵ, 1 + ϵ) ˆA(i,t)
+sum
+
+,
+(6)
+where wi,t(θ) =
+πθ(oi,t|q,oi,<t)
+πθold(oi,t|q,oi,<t) is the standard importance sampling weight. The combined advantage for the
+t-th token in the i-th response, denoted as ˆA(i,t)
+sum , integrates both response-level and token-level advantages:
+ˆA(i,t)
+sum = α ˆA(i,t)
+res
++ β ˆA(i,t)
+tok ,
+(7)
+where α and β are hyper-parameters controlling the contribution of reward components.
+The response-level advantage ˆA(i,t)
+res
+is calculated as ˆA(i,t)
+res
+= ˜ri = ri−mean(r)
+std(r)
+, where ri = Score(q, oi), providing
+comparative signals across different rollout responses. Depending on different scoring granularities, we employ
+either AON or CSR metrics to calculate response-level rewards.
+The token-level advantage ˆA(i,t)
+tok
+dynamically maps the constraint satisfaction signals back to the trajectory, via
+Intra-sample Token Group Normalization, to redistribute credit within a single response. Section 4.2.2 below details
+formulation and derivation of ˆA(i,t)
+tok .
+5
+
+4.2.2
+Intra-sample Token Group Normalization
+Given a constraint ck ∈C and a generated response oi of length T, we first employ the token-level discriminator to
+predict the relevance of each token. This yields a sequence of relevance probabilities for the entire response, denoted
+as P = {p(i,t)
+ck
+| t = 1, . . . , T}. To project the binary response-level Score(oi, ck) onto individual tokens, we
+multiply Score(oi, ck) by the relevance sequence P, producing token-level rewards R(i)
+ck = {r(i,t)
+ck
+| t = 1, . . . , T}
+for the specific constraint, where r(i,t)
+ck
+= Score(oi, ck) · p(i,t)
+ck , and Score(oi, ck) = 2 ·
+ I(q, oi, ck) −0.5
+
+.
+To compute the token-level advantage while decoupling it from the response-level reward, we apply a lo-
+calized normalization strategy. Specifically, we define the normalization group as the set of all T tokens
+within a single response oi. The advantage for a single constraint is computed by standardizing the rewards:
+A(i,t)
+ck
+= (r(i,t)
+ck
+−µR)/σR, where µR and σR are the mean and standard deviation of R(i)
+ck . This intra-response
+group normalization adapts to token distributions by amplifying advantage for relevant tokens, while naturally
+neutralizing for those uniformly relevant or irrelevant tokens in the responses.
+Finally, for an instruction with multiple constraints, we aggregate the signals by averaging the normalized
+advantages across the entire constraint set C, yielding the final token-level advantage ˆA(i,t)
+tok
+=
+1
+|C|
+P
+ck∈C A(i,t)
+ck .
+5
+Experimental Settings
+5.1
+Datasets
+We use HiR-16K (Zhang et al., 2025) as our training dataset, which aggregates multiple sources to ensure broad
+instruction-following coverage. Specifically, HiR-16K includes MulDimIF (Ye et al., 2025) for diverse constraint
+categories, VerIF (Peng et al., 2025) for constraint-verifiable examples, IFTrain (Pyatkin et al., 2025) from the
+IFBench benchmark, and Chatbot Arena (Zheng et al., 2023) for real-world human queries.
+5.2
+Benchmarks
+We evaluate RTT on two categories of benchmarks. For in-domain instruction-following, we report results on
+IFEval (Zhou et al., 2023b), IFBench (Pyatkin et al., 2025), MulDimIF (Ye et al., 2025), and AdvancedIF (He
+et al., 2025). To assess generalization beyond the instruction-following domain, we additionally evaluate on three
+out-of-domain benchmarks: MATH-500 (Lightman et al., 2023), GPQA (Rein et al., 2024), and MMLU-Pro (Wang
+et al., 2024b). Detailed benchmark configurations, including evaluation protocols and prompt formats, are provided
+in Appendix B.1.
+5.3
+Models and Configurations
+We train two Token-Level Relevance Discriminators, initialized from Qwen3-4B-Base and Llama3.2-3B-Base, to
+assess generality across model families. Policy models include Qwen3-4B-Instruct, Qwen2.5-7B-Instruct (Qwen
+et al., 2025; Yang et al., 2025), and Llama3.2-3B-Instruct. We report results for both RTT-CSR and RTT-AON
+variants for each policy model, using CSR and AON metrics as the response-level reward. For the implementation
+of RTT-GRPO, we set α = 1, β = 0.5 in Equation (7). All reinforcement learning experiments are conducted
+within the ROLL framework (Wang et al., 2025). For soft constraints (Csoft), we employ DeepSeek-V3 (Liu et al.,
+2024) as the judge LLM. Full hyperparameters and prompts are provided in Appendix B.2 and B.3.
+5.4
+Baselines and Evaluation Metrics
+We compare RTT against three baselines: 1) Supervised Fine-Tuning (SFT) on Gemini-3-Pro generated responses of
+the training data; 2) Direct Preference Optimization (DPO) (Rafailov et al., 2023) on pairs generated by Gemini-3-
+Pro (chosen responses) and Qwen2.5-7B-Instruct (rejected responses); and 3) two RL baselines using All-or-Nothing
+(RL-AON) and Constraint Satisfaction Rate (RL-CSR) metric as the response-level rewards.
+For each benchmark except MulDimIF, we report results in two metrics: Instruction-level Accuracy measures the
+fraction of test prompts that satisfies all constraints, reflecting holistic performance for multi-constraint instructions;
+while Rubric-level Accuracy measures the average constraint satisfaction rate, providing a fine-grained view of
+per-constraint performance. Detailed metrics for each benchmark are provided in Appendix B.1.
+6
+
+IFEval
+IFBench
+MulDimIF
+AdvancedIF
+Model
+Prompt
+Instruct
+Prompt
+Instruct
+Acc.
+Overall
+Rubric
+Qwen3-4B-Instruct†
+83.40 ↑0.0
+88.13 ↑0.0
+30.95 ↑0.0
+32.83 ↑0.0
+56.08 ↑0.0
+44.31 ↑0.0
+79.17 ↑0.0
++ SFT
+83.73 ↑0.3
+88.85 ↑0.7
+29.59 ↓1.4
+31.64 ↓1.2
+56.50 ↑0.4
+45.07 ↑0.8
+79.23 ↑0.1
++ DPO
+82.62 ↓0.8
+87.77 ↓0.4
+29.93 ↓1.0
+32.84 ↑0.0
+55.83 ↓0.3
+45.71 ↑1.4
+79.33 ↑0.2
++ RL-CSR
+84.29 ↑0.9
+89.21 ↑1.1
+32.31 ↑1.4
+33.43 ↑0.6
+74.38 ↑18.3
+46.02 ↑1.7
+79.81 ↑0.6
++ RL-AON
+82.99 ↓0.4
+88.61 ↑0.5
+32.99 ↑2.0
+35.52 ↑2.7
+74.25 ↑18.2
+47.29 ↑3.0
+79.69 ↑0.5
++ RTT-CSR (Ours)
+85.03 ↑1.6
+90.17 ↑2.0
+34.01 ↑3.1
+36.12 ↑3.3
+76.33 ↑20.3
+48.39 ↑4.1
+80.77 ↑1.6
++ RTT-AON (Ours)
+85.21 ↑1.8
+88.73 ↑0.6
+34.69 ↑3.7
+37.61 ↑4.8
+76.75 ↑20.7
+47.48 ↑3.2
+80.79 ↑1.6
+Qwen2.5-7B-Instruct†
+69.68 ↑0.0
+77.93 ↑0.0
+25.85 ↑0.0
+27.16 ↑0.0
+51.08 ↑0.0
+29.48 ↑0.0
+71.31 ↑0.0
++ SFT
+71.90 ↑2.2
+79.38 ↑1.5
+28.23 ↑2.4
+30.15 ↑3.0
+52.83 ↑1.8
+29.71 ↑0.2
+69.61 ↓1.7
++ DPO
+71.16 ↑1.5
+78.90 ↑1.0
+27.55 ↑1.7
+28.96 ↑1.8
+51.08 ↑0.0
+30.82 ↑1.3
+70.90 ↓0.4
++ RL-CSR
+78.56 ↑8.9
+84.41 ↑6.5
+28.23 ↑2.4
+29.85 ↑2.7
+66.67 ↑15.6
+30.91 ↑1.4
+72.00 ↑0.7
++ RL-AON
+79.67 ↑10.0
+85.13 ↑7.2
+31.97 ↑6.1
+33.13 ↑6.0
+69.41 ↑18.3
+32.10 ↑2.6
+72.33 ↑1.0
++ RTT-CSR (Ours)
+81.15 ↑11.5
+86.33 ↑8.4
+32.31 ↑6.5
+34.63 ↑7.5
+69.67 ↑18.6
+33.74 ↑4.3
+73.72 ↑2.4
++ RTT-AON (Ours)
+82.26 ↑12.6
+87.29 ↑9.4
+32.31 ↑6.5
+33.43 ↑6.3
+71.83 ↑20.6
+32.51 ↑3.0
+72.70 ↑1.4
+Llama3.2-3B-Instruct⋆
+70.61 ↑0.0
+78.30 ↑0.0
+21.77 ↑0.0
+24.18 ↑0.0
+35.42 ↑0.0
+33.37 ↑0.0
+72.01 ↑0.0
++ SFT
+69.50 ↓1.1
+77.82 ↓0.5
+22.79 ↑1.0
+24.78 ↑0.6
+36.50 ↑1.1
+32.89 ↓0.5
+72.18 ↑0.2
++ DPO
+70.61 ↑0.0
+78.78 ↑0.5
+24.15 ↑2.4
+26.27 ↑2.1
+34.50 ↓0.9
+32.28 ↓1.1
+71.14 ↓0.9
++ RL-CSR
+68.21 ↓2.4
+77.82 ↓0.5
+23.81 ↑2.0
+25.97 ↑1.8
+56.92 ↑21.5
+36.29 ↑2.9
+73.47 ↑1.5
++ RL-AON
+76.16 ↑5.6
+83.33 ↑5.0
+24.15 ↑2.4
+25.37 ↑1.2
+66.83 ↑31.4
+35.32 ↑2.0
+73.53 ↑1.5
++ RTT-CSR (Ours)
+74.49 ↑3.9
+81.77 ↑3.5
+25.51 ↑3.7
+26.87 ↑2.7
+66.33 ↑30.9
+37.57 ↑4.2
+74.37 ↑2.4
++ RTT-AON (Ours)
+79.48 ↑8.9
+85.37 ↑7.1
+26.19 ↑4.4
+27.46 ↑3.3
+68.58 ↑33.2
+37.99 ↑4.6
+74.07 ↑2.1
+Table 1: Main results on instruction-following benchmarks. Fine-tuned method rows show scores with delta (↑/↓) relative to the
+base model. Highlighted rows are our proposed RTT variants. Best results per model group are bolded and second-best are
+underlined. † We use discriminator initialized from Qwen3-4B-Base, ⋆initialized from Llama3.2-3B-Base.
+6
+Results
+6.1
+Main Results
+RTT achieves the best instruction-level and rubric-level accuracy across all benchmarks. Table 1 presents
+the main results across all in-domain instruction-following benchmarks. Specifically, RTT-CSR and RTT-AON
+attain the highest scores on both instruction-level and rubric-level metrics across all benchmarks. Compared to the
+strongest RL baselines (RL-AON and RL-CSR), RTT yields average gains of 2.50% in instruction-level accuracy
+and 1.64% in rubric-level accuracy. Moreover, RTT improves both AON and CSR scores by 1.58% and 2.17%
+respectively, further demonstrating the generality of the method. These improvements suggest that token-level credit
+assignment helps resolve the sparsity and ambiguity of response-level rewards.
+Model
+Math-500
+GPQA
+MMLU-Pro
+Qwen3-4B-Instruct
+87.20
+51.79
+69.60
++ RTT-AON (Ours)
+91.80 ↑4.6
+52.01 ↑0.2
+66.76 ↓2.8
+Qwen2.5-7B-Instruct
+74.80
+30.80
+56.43
++ RTT-AON (Ours)
+73.80 ↓1.0
+31.25 ↑0.5
+56.12 ↓0.3
+Llama3.2-3B-Instruct
+36.60
+25.89
+38.96
++ RTT-AON (Ours)
+40.00 ↑3.4
+26.12 ↑0.2
+39.04 ↑0.1
+Table 2: RTT on out-of-domain benchmarks.
+RTT generally preserves out-of-domain
+ability. As shown in Table 2, although RTT is
+trained solely on instruction-following data,
+it largely preserves or improves the models’
+OOD performance. These results suggest that
+RTT’s fine-grained credit assignment regular-
+izes the policy toward better intent grounding
+and constraint satisfaction without collapsing
+general reasoning ability.
+6.2
+Ablation Study
+6.2.1
+A1: Group Partitioning Strategies
+We conduct a systematic ablation over the group partitioning strategies described in Section 3.2, comparing two
+representative strategies across three model configurations: (1) Inter-sample Token Group Normalization, where
+advantage is computed jointly across all tokens of all responses in a group; and (2) Intra-sample Token Group
+Normalization, which performs per-response normalization independently before aggregating across criteria. As
+Table 3 indicates, Intra-sample Token Group Normalization strategy generally achieves the best performance across
+all models, confirming that per-response normalization eliminates length-induced bias in advantage estimation.
+7
+
+6.2
+Ablation Study
+IFEval
+IFBench
+MulDimIF
+AdvancedIF
+Model / Strategy
+Prompt
+Instruct
+Prompt
+Instruct
+Acc.
+Overall
+Rubric
+Qwen3-4B-Instruct
+w/ Inter-sample group normalization
+82.99
+88.49
+30.95
+32.84
+75.08
+44.67
+78.73
+w/ Intra-sample group normalization
+85.21
+88.73
+34.69
+37.61
+76.75
+47.48
+80.79
+Qwen2.5-7B-Instruct
+w/ Inter-sample group normalization
+82.07
+86.81
+28.57
+29.25
+69.75
+31.61
+72.04
+w/ Intra-sample group normalization
+82.26
+87.29
+32.31
+33.43
+71.83
+32.51
+72.70
+Llama3.2-3B-Instruct
+w/ Inter-sample group normalization
+77.45
+84.41
+24.49
+25.97
+69.42
+36.05
+73.49
+w/ Intra-sample group normalization
+79.48
+85.37
+26.19
+27.46
+68.58
+37.99
+74.07
+Table 3: Ablation on group partitioning strategies across all model configurations. We compare Inter-sample vs. Intra-sample
+Token Group Normalization for advantage estimation. Best results per model are bolded.
+6.2.2
+A2: Discriminator Weight Strategy
+To validate the benefit of our proposed Token-level Relevance Discriminator, we compare four token weighting
+strategies in Table 4: (1) Random, where each token is assigned a random weight w ∈[0, 1]; (2) Uniform, where all
+tokens receive equal weight (equivalent to RL-AON); (3) Greedy, where a discriminator trained on data annotated
+by a naive greedy prompt that directly extracts constraint-related tokens without our structured taxonomy; and (4)
+Ours, the discriminator trained with our full annotation strategy. The results confirm that our annotation strategy
+provides more reliable token-level supervision than other methods. The prompts of greedy and full annotation
+strategy are provided in Appendix C.4. We also provide qualitative token-attribution case studies in Section 6.3.4.
+IFEval
+IFBench
+MulDimIF
+AdvancedIF
+Strategy
+Prompt
+Instruct
+Prompt
+Instruct
+Acc.
+Overall
+Rubric
+Base Model: Qwen3-4B-Instruct-2507
+Random
+70.43
+79.50
+32.99
+35.52
+61.75
+46.50
+78.39
+Uniform (RL-AON)
+82.99
+88.61
+32.99
+35.52
+74.25
+47.29
+79.69
+Greedy
+85.03
+88.49
+30.95
+32.84
+75.08
+46.20
+79.82
+Ours (RTT-AON)
+85.21
+88.73
+34.69
+37.61
+76.75
+47.48
+80.79
+Table 4: Ablation on token weighting strategies for RL training.
+6.2.3
+A3: Sensitivity to the Token-Level Weight (β)
+60.20
+60.60
+61.00
+61.40
+61.80
+62.20
+0.00
+0.25
+0.50
+0.75
+1.00
+Token-level weight beta
+Average score
+RL-AON (beta = 0)
+RTT-AON (varying beta)
+Figure 3: Sensitivity of RTT to β. Baseline β = 0
+is shown as a horizontal line.
+We examine the sensitivity of RTT to the token-level weight β in
+the joint advantage (Equation 7). Since the response-level signal
+is indispensable for distinguishing responses across the rollout
+group, we fix α = 1 and vary β over {0, 0.25, 0.5, 0.75, 1.0} to
+study the marginal effect of token-level reward. Figure 3 reports
+the average score on IFEval, IFBench, and MulDimIF for RTT-
+AON and RL-AON trained on Qwen3-4B-Instruct.
+According to the results, all nonzero β values remain compet-
+itive with or above the baseline, confirming that RTT benefits
+from token-level credit assignment and is robust to the choice
+of β. The best performance is achieved at β = 0.5; beyond this
+point, performance gradually declines. This is because the token-
+level advantage is normalized within a single response and only
+captures intra-sample token importance. As β grows, this intra-
+sample signal increasingly dominates the combined advantage,
+causing the policy to over-correct individual token probabilities and impair overall response quality.
+8
+
+6.3
+Analysis
+6.3
+Analysis
+6.3.1
+Training Dynamics
+Figure 4 compares the training dynamics of RTT-CSR and the RL-CSR. Model performance of RTT-CSR improves
+steadily across these three benchmarks with higher efficiency than RL-CSR. Meanwhile, RTT-CSR maintains
+lower response entropy throughout training compared to RL-CSR, with the gap widening over time. This suggests
+that RTT-CSR token-level credit assignment provides denser and more precise reward signals to guide the policy,
+avoiding reward ambiguity problem in RL-CSR training.
+RL-CSR Qwen3
+RTT-CSR Qwen3
+83.1
+83.7
+84.2
+84.8
+85.3
+0
+100
+200
+300
+400
+500
+IFEval
+Training Step
+31.3
+32.2
+33.0
+33.9
+34.8
+0
+100
+200
+300
+400
+500
+IFBench
+Training Step
+58.7
+63.7
+68.7
+73.7
+78.8
+0
+100
+200
+300
+400
+500
+MulDimIF
+Training Step
+0.68
+0.71
+0.74
+0.77
+0.80
+0
+100
+200
+300
+400
+500
+Entropy
+Training Step
+Figure 4: Training dynamics of RTT-CSR vs. RL-CSR baseline. Left side shows model performance on IFEval, IFBench, and
+MulDimIF benchmarks, while right side shows response entropy.
+6.3.2
+Training Stability on Llama3.2-3B-Instruct
+Figure 5 further analyzes training dynamics on Llama3.2-3B-Instruct through rollout accuracy, entropy, KL loss,
+and clip fraction. During RL-CSR training, we observe severe instability: rollout accuracy drops sharply, while
+entropy, KL loss, and clip fraction rise rapidly, leading to poorer performance on IFEval and MulDimIF comparing
+to RL-AON in Table 1. By contrast, RTT-CSR does not exhibit these behaviors and remains stable throughout
+training. This contrast is consistent with the reward ambiguity issue discussed in the Introduction part, suggesting
+that token-level credit assignment in RTT-CSR can mitigate reward ambiguity and improve training stability.
+0
+100
+200
+300
+400
+500
+Step
+0.05
+0.10
+0.15
+0.20
+0.25
+0.30
+0.35
+0.40
+Value
+Rollout Accuracy
+0
+100
+200
+300
+400
+500
+Step
+0
+2
+4
+6
+8
+10
+Entropy
+0
+100
+200
+300
+400
+500
+Step
+0.0000
+0.0005
+0.0010
+0.0015
+0.0020
+0.0025
+0.0030
+KL Loss
+0
+100
+200
+300
+400
+500
+Step
+0.000
+0.002
+0.004
+0.006
+0.008
+0.010
+0.012
+ClipFrac
+RL-CSR
+RTT-CSR
+Figure 5: Training stability comparison between RTT-CSR and RL-CSR on Llama3.2-3B-Instruct. We report rollout accuracy,
+entropy, KL loss, and clip fraction over training. RL-CSR exhibits severe instability, while RTT-CSR remains stable.
+6.3.3
+Computational Overhead
+Training Phase
+GPU hours
+Fraction
+Rollout Generation
+1,160.7
+76.8%
+Policy Gradient Update
+131.6
+8.7%
+Others (e.g., Communication)
+101.1
+6.7%
+Discriminator Forward
+117.9
+7.8%
+RTT Total
+1,511.3
+100%
+RL Baseline (w/o Discriminator)
+1,393.4
+—
+Table 5: GPU-hour breakdown for 500-step RL training with
+Qwen3-4B-Instruct on A100-80GB GPUs. The first three rows
+constitute the shared RL pipeline; the discriminator forward pass
+(below the rule) is the only additional cost introduced by RTT.
+To quantify the additional training cost introduced by
+the Token-Level Relevance Discriminator, we report
+the GPU hour breakdown across different phases dur-
+ing the 500-step RTT training of Qwen3-4B-Instruct
+on NVIDIA A100-80GB GPUs. As shown in Ta-
+ble 5, rollout generation dominates the computational
+budget at 76.8%, while the forward pass of the dis-
+criminator requires only 117.9 GPU hours (7.8% of
+the total), introducing 8.5% additional overhead rela-
+tive to the RL baseline (i.e., the same pipeline without
+the discriminator). This low overhead stems from
+the forward-only nature of the discriminator, which
+9
+
+requires neither gradient computation nor optimizer state storage, and consequently incurs far less compute and
+memory than the policy gradient update phase.
+6.3.4
+Token Attribution Case Studies
+Table 6 presents case studies visualizing the token-level relevance scores assigned by Token-level Relevance
+Discriminator for a given constraint. For a response that satisfies the constraint, the discriminator assigns high
+relevance scores to the tokens that constitute the compliant content; for a response that violates the constraint,
+high relevance scores are concentrated around the specific tokens responsible for the violation. This visualization
+illustrates how RTT localizes the reward signal and resolves the ambiguity inherent in response-level scoring: two
+responses with the same CSR score can receive different token-level gradients.
+7
+Conclusion
+We present Rubrics to Tokens (RTT), a token-level rubric-based reinforcement learning framework that addresses
+the limitations of response-level reward in instruction following tasks. By training a Token-Level Relevance
+Discriminator, RTT projects coarse response-level rubric scores into fine-grained token-level reward signals. We
+further propose RTT-GRPO, a policy optimization objective that integrates per-constraint token-level advantages
+with response-level signals within a unified GRPO framework, and the intra-sample token group normalization as a
+highly effective group partitioning strategy. Extensive experiments demonstrate that RTT consistently outperforms
+all baselines in both instruction-level and rubric-level accuracy. We hope that RTT could be applied in agentic
+scenarios, where credit assignment becomes essential for training agents under long-horizon, multi-step constraints.
+10
+
+Constraint
+Token Attribution
+Make sure your response in all
+capital letters.
+Ex.1  All caps (satisfying)
+THIS VERSE USES A SIMPLE, MEMORABLE SCENE
+A STORE VISIT
+TO SYMBOLIZE A MOMENT
+OF CHOICE AND MISSED CONNECTION. THE "MAP" REPRESENTS A PLAN OR A FUTURE PATH,
+WHILE THE "CANDY" STANDS FOR SMALL, MISTAKEN HOPES. THE MAN'S REJECTION IS A
+METAPHOR FOR A RELATIONSHIP THAT NEVER FLOWED.
+Ex.2  Mixed case (violating)
+THIS VERSE USES A SIMPLE, MEMORABLE SCENE
+A STORE VISIT
+to symbolize a moment
+of choice and missed connection. THE "MAP" REPRESENTS A PLAN OR A FUTURE PATH,
+WHILE THE "CANDY" STANDS FOR SMALL, MISTAKEN HOPES. THE MAN'S REJECTION IS A
+METAPHOR FOR A RELATIONSHIP THAT NEVER FLOWED.
+Explanation: Since the constraint applies globally, the discriminator assigns high relevance
+to every token in both the satisfying and violating responses. Even when the violating response
+switches to lowercase mid-sentence, the dense attribution reflects that the entire output is
+implicated in the constraint.
+Your response should start with
+“My Answer:”
+Ex.1  Starts with "My Answer:" (satisfying)
+My Answer: Astronomical suffering is a hypothetical or metaphorical concept that
+does not correspond to any established scientific or philosophical framework. My
+Conclusion: The term "astronomical suffering" is not a valid or meaningful
+descriptor within science or philosophy due to its lack of definable criteria.
+Ex.2  Starts with "Answer:"  missing "My" (violating)
+Answer: Astronomical suffering is a hypothetical or metaphorical concept that
+does not correspond to any established scientific or philosophical framework.
+Conclusion: The term "astronomical suffering" is not a valid or meaningful
+descriptor within science or philosophy due to its lack of definable criteria.
+Explanation: The discriminator concentrates high relevance on the opening tokens “My” and
+“Answer:” in the satisfying response. In the violating response, which begins with “Answer:”
+(missing “My”), relevance scores collapse across the entire output, as the pattern match fails
+from the first token.
+Do not include word ‘ride’ in
+your response.
+Ex.1  Forbidden words absent (satisfying)
+The rain fell in steady sheets that morning, turning the city into a watercolor
+blur of gray and silver. Maya stood at the edge of her apartment balcony, staring
+at the street below, where a delivery van idled.
+Ex.2  Contains forbidden word "ride" (violating)
+She brought her bike to the park and let it roll gently down a soft hill. The
+wind blew her hair, and the grass waved beneath her. And from that day on, Lila
+didn't just ride a bike
+she learned to trust herself, one wobble at a time.
+Explanation: All tokens receive near-zero relevance in the first response, confirming the
+constraint is met. In the violating response, relevance spikes sharply at the forbidden word
+“ride” and its neighbors, localizing the violation site.
+State that recent global warm-
+ing is primarily caused by hu-
+man greenhouse gas emissions.
+Ex.1  Human emissions cause warming (satisfying)
+Global warming has become a severe problem for humanity . Recent global warming
+is primarily driven by human activities , especially the release of greenhouse
+gases such as carbon dioxide from burning fossil fuels . These gases trap more
+heat in the atmosphere , which raises the Earth average temperature over time .
+Ex.2  Natural changes cause warming (violating)
+Global warming has become a severe problem for humanity . Recent global warming
+is mainly the result of natural changes in solar activity rather than human
+actions . When the Sun energy output shifts , the Earth receives more heat ,
+which can explain most of the warming trend .
+Explanation: The discriminator also captures semantic content. In the satisfying response, it
+assigns high relevance to the statement directly expressing the correct claim. In the violating
+response, relevance concentrates on the misattributing statement, so the corresponding tokens
+can receive negative reward signals.
+Table 6: Token attribution visualization for different constraint types. Darker shading indicates higher discriminator relevance
+score.
+11
+
+References
+References
+[1] Meng Cao, Lei Shu, Lei Yu, Yun Zhu, Nevan Wichers, Yinxiao Liu, and Lei Meng. 2024. Beyond sparse
+rewards: Enhancing reinforcement learning with language model critique in text generation. arXiv preprint
+arXiv:2401.07382.
+[2] Jiale Cheng, Xiao Liu, Cunxiang Wang, Xiaotao Gu, Yida Lu, Dan Zhang, Yuxiao Dong, Jie Tang, Hongning
+Wang, and Minlie Huang. 2024. Spar: Self-play with tree-search refinement to improve instruction-following in
+large language models. arXiv preprint arXiv:2412.11605.
+[3] Ganqu Cui, Lifan Yuan, Zefan Wang, Hanbin Wang, Yuchen Zhang, Jiacheng Chen, Wendi Li, Bingxiang
+He, Yuchen Fan, Tianyu Yu, et al. 2025. Process reinforcement through implicit rewards. arXiv preprint
+arXiv:2502.01456.
+[4] Guanting Dong, Keming Lu, Chengpeng Li, Tingyu Xia, Bowen Yu, Chang Zhou, and Jingren Zhou. 2024.
+Self-play with execution feedback: Improving instruction-following capabilities of large language models. arXiv
+preprint arXiv:2406.13542.
+[5] Shashwat Goel, Rishi Hazra, Dulhan Jayalath, Timon Willi, Parag Jain, William F Shen, Ilias Leontiadis,
+Francesco Barbieri, Yoram Bachrach, Jonas Geiping, et al. 2025. Training ai co-scientists using rubric rewards.
+arXiv preprint arXiv:2512.23707.
+[6] Ziyin Gu, Jingyao Wang, Ran Zuo, Chuxiong Sun, Zeen Song, Changwen Zheng, and Wenwen Qiang. 2025.
+Group causal policy optimization for post-training large language models. arXiv preprint arXiv:2508.05428.
+[7] Anisha Gunjal, Anthony Wang, Elaine Lau, Vaskar Nath, Yunzhong He, Bing Liu, and Sean Hendryx. 2025.
+Rubrics as rewards: Reinforcement learning beyond verifiable domains. arXiv preprint arXiv:2507.17746.
+[8] Daya Guo, Dejian Yang, Haowei Zhang, Junxiao Song, Peiyi Wang, Qihao Zhu, Runxin Xu, Ruoyu Zhang,
+Shirong Ma, Xiao Bi, et al. 2025. Deepseek-r1: Incentivizing reasoning capability in llms via reinforcement
+learning. arXiv preprint arXiv:2501.12948.
+[9] Geyang Guo, Ranchi Zhao, Tianyi Tang, Wayne Xin Zhao, and Ji-Rong Wen. 2023. Beyond imitation: Leveraging
+fine-grained quality signals for alignment. arXiv preprint arXiv:2311.04072.
+[10] Qianyu He, Jie Zeng, Qianxi He, Jiaqing Liang, and Yanghua Xiao. 2024. From complex to simple: Enhancing
+multi-constraint complex instruction following ability of large language models. In Findings of the Association
+for Computational Linguistics: EMNLP 2024, pages 10864–10882.
+[11] Yun He, Wenzhe Li, Hejia Zhang, Songlin Li, Karishma Mandyam, Sopan Khosla, Yuanhao Xiong, Nanshu
+Wang, Xiaoliang Peng, Beibin Li, et al. 2025. Advancedif: Rubric-based benchmarking and reinforcement
+learning for advancing llm instruction following. arXiv preprint arXiv:2511.10507.
+[12] Jian Hu, Xibin Wu, Zilin Zhu, Xianyu, Weixun Wang, Dehao Zhang, and Yu Cao. 2024. Openrlhf: An
+easy-to-use, scalable and high-performance rlhf framework. arXiv preprint arXiv:2405.11143.
+[13] Zenan Huang, Yihong Zhuang, Guoshan Lu, Zeyu Qin, Haokai Xu, Tianyu Zhao, Ru Peng, Jiaqi Hu, Zhanming
+Shen, Xiaomeng Hu, et al. 2025. Reinforcement learning with rubric anchors. arXiv preprint arXiv:2508.12790.
+[14] Xue Jiang, Yihong Dong, Mengyang Liu, Hongyi Deng, Tian Wang, Yongding Tao, Rongyu Cao, Binhua
+Li, Zhi Jin, Wenpin Jiao, et al. 2025. Coderl+: Improving code generation via reinforcement with execution
+semantics alignment. arXiv preprint arXiv:2510.18471.
+[15] Nathan Lambert, Jacob Morrison, Valentina Pyatkin, Shengyi Huang, Hamish Ivison, Faeze Brahman, Lester
+James V Miranda, Alisa Liu, Nouha Dziri, Shane Lyu, et al. 2024. Tulu 3: Pushing frontiers in open language
+model post-training. arXiv preprint arXiv:2411.15124.
+[16] Hunter Lightman, Vineet Kosaraju, Yuri Burda, Harrison Edwards, Bowen Baker, Teddy Lee, Jan Leike,
+John Schulman, Ilya Sutskever, and Karl Cobbe. 2023. Let’s verify step by step. In The twelfth international
+conference on learning representations.
+[17] Aixin Liu et al. 2024. Deepseek-v3 technical report. arXiv preprint arXiv:2412.19437.
+[18] Shih-Yang Liu, Xin Dong, Ximing Lu, Shizhe Diao, Peter Belcak, Mingjie Liu, Min-Hung Chen, Hongxu
+Yin, Yu-Chiang Frank Wang, Kwang-Ting Cheng, Yejin Choi, Jan Kautz, and Pavlo Molchanov. 2026. Gdpo:
+Group reward-decoupled normalization policy optimization for multi-reward rl optimization. arXiv preprint
+arXiv:2601.05242.
+12
+
+References
+[19] Wenhao Liu, Zhengkang Guo, Mingchen Xie, Jingwen Xu, Zisu Huang, Muzhao Tian, Jianhan Xu, Muling
+Wu, Xiaohua Wang, Changze Lv, et al. 2025. Recast: Strengthening llms’ complex instruction following with
+constraint-verifiable data. arXiv e-prints, pages arXiv–2505.
+[20] Renze Lou, Kai Zhang, Jian Xie, Yuxuan Sun, Janice Ahn, Hanzi Xu, Yu Su, and Wenpeng Yin. 2023. Muffin:
+Curating multi-faceted instructions for improving instruction-following. arXiv preprint arXiv:2312.02436.
+[21] Long Ouyang, Jeffrey Wu, Xu Jiang, Diogo Almeida, Carroll Wainwright, Pamela Mishkin, Chong Zhang,
+Sandhini Agarwal, Katarina Slama, Alex Ray, et al. 2022. Training language models to follow instructions with
+human feedback. Advances in neural information processing systems, 35:27730–27744.
+[22] Hao Peng, Yunjia Qi, Xiaozhi Wang, Bin Xu, Lei Hou, and Juanzi Li. 2025. Verif: Verification engineering for
+reinforcement learning in instruction following. In Proceedings of the 2025 Conference on Empirical Methods in
+Natural Language Processing, pages 30312–30327.
+[23] Bowen Ping, Zijun Chen, Yiyao Yu, Tingfeng Hui, Junchi Yan, and Baobao Chang. 2026. Longr: Unleashing
+long-context reasoning via reinforcement learning with dense utility rewards. arXiv preprint arXiv:2602.05758.
+[24] Valentina Pyatkin, Saumya Malik, Victoria Graf, Hamish Ivison, Shengyi Huang, Pradeep Dasigi, Nathan
+Lambert, and Hannaneh Hajishirzi. 2025.
+Generalizing verifiable instruction following.
+arXiv preprint
+arXiv:2507.02833.
+[25] Yiwei Qin, Kaiqiang Song, Yebowen Hu, Wenlin Yao, Sangwoo Cho, Xiaoyang Wang, Xuansheng Wu, Fei Liu,
+Pengfei Liu, and Dong Yu. 2024. Infobench: Evaluating instruction following ability in large language models.
+[26] Qwen, :, An Yang, Baosong Yang, Beichen Zhang, Binyuan Hui, Bo Zheng, Bowen Yu, Chengyuan Li,
+Dayiheng Liu, Fei Huang, Haoran Wei, et al. 2025. Qwen2.5 technical report.
+[27] Rafael Rafailov, Archit Sharma, Eric Mitchell, Christopher D Manning, Stefano Ermon, and Chelsea Finn.
+2023. Direct preference optimization: Your language model is secretly a reward model. Advances in neural
+information processing systems, 36:53728–53741.
+[28] David Rein, Betty Li Hou, Asa Cooper Stickland, Jackson Petty, Richard Yuanzhe Pang, Julien Dirani, Julian
+Michael, and Samuel R Bowman. 2024. Gpqa: A graduate-level google-proof q&a benchmark. arXiv preprint
+arXiv:2311.12022.
+[29] Zhihong Shao, Peiyi Wang, Qihao Zhu, Runxin Xu, Junxiao Song, Xiao Bi, Haowei Zhang, Mingchuan Zhang,
+YK Li, Yang Wu, et al. 2024. Deepseekmath: Pushing the limits of mathematical reasoning in open language
+models. arXiv preprint arXiv:2402.03300.
+[30] Manasi Sharma, Chen Bo Calvin Zhang, Chaithanya Bandi, Clinton Wang, Ankit Aich, Huy Nghiem, Tahseen
+Rabbani, Ye Htet, Brian Jang, Sumana Basu, et al. 2025. Researchrubrics: A benchmark of prompts and rubrics
+for evaluating deep research agents. arXiv preprint arXiv:2511.07685.
+[31] Vaishnavi Shrivastava, Ahmed Awadallah, Vidhisha Balachandran, Shivam Garg, Harkirat Behl, and Dimitris
+Papailiopoulos. 2025. Sample more to think less: Group filtered policy optimization for concise reasoning. arXiv
+preprint arXiv:2508.09726.
+[32] Saksham Sahai Srivastava and Vaneet Aggarwal. 2025. A technical survey of reinforcement learning techniques
+for large language models. arXiv preprint arXiv:2507.04136.
+[33] Hongze Tan, Jianfei Pan, Jinghao Lin, Tao Chen, Zhihang Zheng, Zhihao Tang, and Haihua Yang. 2025. Gtpo
+and grpo-s: Token and sequence-level reward shaping with policy entropy. arXiv preprint arXiv:2508.04349.
+[34] Peiyi Wang, Lei Li, Zhihong Shao, Runxin Xu, Damai Dai, Yifei Li, Deli Chen, Yu Wu, and Zhifang Sui. 2024a.
+Math-shepherd: Verify and reinforce llms step-by-step without human annotations. In Proceedings of the 62nd
+Annual Meeting of the Association for Computational Linguistics (Volume 1: Long Papers), pages 9426–9439.
+[35] Weixun Wang, Shaopan Xiong, Gengru Chen, Wei Gao, Sheng Guo, Yancheng He, Ju Huang, Jiaheng Liu,
+Zhendong Li, Xiaoyang Li, et al. 2025. Reinforcement learning optimization for large-scale learning: An efficient
+and user-friendly scaling library. arXiv preprint arXiv:2506.06122.
+[36] Yinjie Wang, Xuyang Chen, Xiaolong Jin, Mengdi Wang, and Ling Yang. 2026. Openclaw-rl: Train any agent
+simply by talking.
+[37] Yubo Wang, Xueguang Ma, Ge Zhang, Yuansheng Ni, Abhranil Chandra, Shiguang Guo, Weiming Ren, Aaran
+Arulraj, Xuan He, Ziyan Jiang, et al. 2024b. Mmlu-pro: A more robust and challenging multi-task language
+understanding benchmark. arXiv preprint arXiv:2406.01574.
+13
+
+[38] Bosi Wen, Pei Ke, Xiaotao Gu, Lindong Wu, Hao Huang, Jinfeng Zhou, Wenchuang Li, Binxin Hu, Wendy Gao,
+Jiaxing Xu, et al. 2024. Benchmarking complex instruction-following with multiple constraints composition.
+Advances in Neural Information Processing Systems, 37:137610–137645.
+[39] Yuxin Wu and Kaiming He. 2018. Group normalization. In Proceedings of the European conference on
+computer vision (ECCV), pages 3–19.
+[40] Can Xu, Qingfeng Sun, Kai Zheng, Xiubo Geng, Pu Zhao, Jiazhan Feng, Chongyang Tao, and Daxin Jiang. 2023.
+Wizardlm: Empowering large language models to follow complex instructions. arXiv preprint arXiv:2304.12244.
+[41] An Yang, Anfeng Li, Baosong Yang, Beichen Zhang, Binyuan Hui, Bo Zheng, Bowen Yu, Chang Gao, Chengen
+Huang, Chenxu Lv, et al. 2025. Qwen3 technical report. arXiv preprint arXiv:2505.09388.
+[42] Junjie Ye, Caishuang Huang, Zhuohan Chen, Wenjie Fu, Chenyuan Yang, Leyi Yang, Yilong Wu, Peng Wang,
+Meng Zhou, Xiaolong Yang, et al. 2025. A multi-dimensional constraint framework for evaluating and improving
+instruction following in large language models. arXiv preprint arXiv:2505.07591.
+[43] Eunseop Yoon, Hee Suk Yoon, SooHwan Eom, Gunsoo Han, Daniel Nam, Daejin Jo, Kyoung-Woon On,
+Mark Hasegawa-Johnson, Sungwoong Kim, and Chang Yoo. 2024. Tlcr: Token-level continuous reward for
+fine-grained reinforcement learning from human feedback. In Findings of the Association for Computational
+Linguistics: ACL 2024, pages 14969–14981.
+[44] Siliang Zeng, Quan Wei, William Brown, Oana Frunza, Yuriy Nevmyvaka, Yang Katie Zhao, and Mingyi Hong.
+2025. Reinforcing multi-turn reasoning in llm agents via turn-level credit assignment. In ICML 2025 Workshop
+on Computer Use Agents.
+[45] Kongcheng Zhang, Qi Yao, Shunyu Liu, Wenjian Zhang, Min Cen, Yang Zhou, Wenkai Fang, Yiru Zhao,
+Baisheng Lai, and Mingli Song. 2025. Replay failures as successes: Sample-efficient reinforcement learning for
+instruction following. arXiv preprint arXiv:2512.23457.
+[46] Lianmin Zheng, Wei-Lin Chiang, Ying Sheng, Siyuan Zhuang, Zhanghao Wu, Yonghao Zhuang, Zi Lin,
+Zhuohan Li, Dacheng Li, Eric Xing, et al. 2023. Judging llm-as-a-judge with mt-bench and chatbot arena.
+Advances in neural information processing systems, 36:46595–46623.
+[47] Yaowei Zheng, Ruqing Zhang, Wenhua Zhang, Yong Ye, Yuan Luo, Zihan Yan, Yujiong Zhang, Yuxuan Yang,
+and Jing Huang. 2024. Llamafactory: Unified efficient fine-tuning of 100+ language models. In Proceedings of
+the 62nd Annual Meeting of the Association for Computational Linguistics: System Demonstrations.
+[48] Chunting Zhou, Pengfei Liu, Puxin Xu, Srinivasan Iyer, Jiao Sun, Yuning Mao, Xuezhe Ma, Avia Efrat, Ping
+Yu, Lili Yu, et al. 2023a. Lima: Less is more for alignment. Advances in Neural Information Processing Systems,
+36:55006–55021.
+[49] Hongyi Zhou, Kai Ye, Erhan Xu, Jin Zhu, Shijin Gong, and Chengchun Shi. 2026. Demystifying group relative
+policy optimization: Its policy gradient is a u-statistic. arXiv preprint arXiv:2603.01162.
+[50] Jeffrey Zhou, Tianjian Lu, Swaroop Mishra, Siddhartha Brahma, Sujoy Basu, Yi Luan, Denny Zhou, and
+Le Hou. 2023b. Instruction-following evaluation for large language models. arXiv preprint arXiv:2311.07911.
+[51] Yang Zhou, Sunzhu Li, Shunyu Liu, Wenkai Fang, Kongcheng Zhang, Jiale Zhao, Jingwen Yang, Yihe Zhou,
+Jianwei Lv, Tongya Zheng, et al. 2025. Breaking the exploration bottleneck: Rubric-scaffolded reinforcement
+learning for general llm reasoning. arXiv preprint arXiv:2508.16949.
+A
+Limitations and Future Work
+A.1
+Limitations
+While we identify the Group Partitioning Problem as a fundamental challenge in high-dimensional reward spaces
+and propose Intra-sample Token Group Normalization as the solution, we only explore two representative strategies
+(inter-sample vs. intra-sample). The three-dimensional reward space admits a richer set of partitioning schemes.
+For example, Liu et al. (2026) demonstrates that naively normalizing aggregated multi-reward signals can collapse
+distinct reward combination on multi-reward RL, compressing the training signal. This reward signal collapse
+resonates with our Group Partitioning Problem: normalization boundaries determine the expressiveness and fidelity
+of advantage estimates. Exploring other partitioning strategies, such as how the ordering of normalization and
+aggregation across reward dimensions affects advantage fidelity, remains an open direction.
+14
+
+A.2
+Future Work
+A.2
+Future Work
+Turn-Level Credit Assignment for Agent Training.
+As LLM-based agents increasingly tackle long-horizon,
+multi-step tasks through tool use and environment interaction (Wang et al., 2026), credit assignment at the turn level
+becomes a critical bottleneck. In agentic settings, turn-level rewards in a trajectory can be viewed as token-level
+rewards in a response: the agent must determine which turns (actions, tool calls, or reasoning steps) contributed to
+eventual task success or failure. RTT’s core idea of bridging coarse outcome-level signals with fine-grained rewards
+naturally extends to this setting, where a Turn-Level Relevance Discriminator identifies which turns satisfy specific
+sub-goals or constraints. This would enable more precise policy updates in agent RL training, particularly for tasks
+with sparse, delayed rewards across long interaction trajectories.
+Structured Group Partitioning in Multi-Dimensional Reward Spaces.
+The Group Partitioning Problem opens
+a broader research agenda beyond the two strategies explored here. Future work could investigate other partitioning
+strategies that partition different dimensions into groups and optimize the policy jointly. As reward spaces grow
+in dimensionality (e.g., adding sub-task dimensions in compositional reasoning), principled methods for high-
+dimensional group partitioning will become more important. Connections to group normalization theory (Wu and
+He, 2018) and multi-objective optimization (Liu et al., 2026) may provide useful theoretical foundations.
+Cross-Domain Extension Beyond Instruction Following.
+While RTT is evaluated on instruction-following tasks,
+its core principle of decomposing holistic evaluation criteria into token-level credit signals is broadly applicable.
+Promising extensions include long-form generation with multi-faceted quality rubrics (e.g., scientific writing), code
+generation with multi-dimensional criteria, and creative writing where stylistic and structural constraints serve as
+independent rubrics. A key open challenge is training a general discriminator that transfers across diverse task types
+and constraint categories without domain-specific annotation, substantially lowering the barrier to applying RTT in
+new settings.
+B
+Experimental Details
+B.1
+Benchmarks and Evaluation Protocols
+Dataset
+CoT prompt
+MATH-500
+Question:
+{}\nPlease reason step by step, and put your final
+answer within \boxed{}.
+GPQA & MMLU-Pro
+Question:
+{}\nAnswer the multiple choice question.
+The last
+line of your response should be of the following format:
+’Answer:
+$LETTER’ (without quotes) where LETTER is one of
+choices.
+Think step by step before answering.
+Table 7: CoT evaluation prompts for out-of-domain benchmarks.
+Datasets.
+For every benchmark, we evaluate on the full official dataset without subsampling, including in-domain
+instruction-following benchmarks (IFEval (Zhou et al., 2023b), IFBench (Pyatkin et al., 2025), MulDimIF (Ye
+et al., 2025), AdvancedIF (He et al., 2025)) and out-of-domain reasoning benchmarks (MATH-500 (Lightman et al.,
+2023), GPQA (Rein et al., 2024), MMLU-Pro (Wang et al., 2024b)).
+Metrics and table columns.
+Table columns follow the two granularities defined in the main text (instruction-level
+vs. rubric-level), but column names differ by benchmark:
+• IFEval and IFBench. The Prompt column reports instruction-level accuracy (AON pass rate over prompts).
+The Instruct column reports rubric-level accuracy (average constraint satisfaction rate, CSR). Both benchmarks
+are reported in the strict mode.
+• AdvancedIF. The Overall column is instruction-level accuracy; while the Rubric column is rubric-level
+accuracy. Following the official evaluation script, we choose o3-mini as the judge model.
+• MulDimIF. We report instruction-level accuracy only (single Acc. column), consistent with the standard
+MulDimIF reporting setup.
+15
+
+B.2
+Training and Evaluation Hyperparameters
+(a) Training configuration of SFT and DPO
+Method
+SFT & DPO
+Training
+per device train batch size = 4 & 2,
+gradient accumulation steps = 64 & 128,
+learning rate = 10−6, lr scheduler type = constant,
+cutoff len = 2048, warmup steps = 10, epochs = 4
+Optimizations
+deepspeed: z2 & z3, bf16
+(b) Training configuration of RL
+Method
+RL-AON, RL-CSR, RTT
+Inference
+top k = 100, top p = 0.99, temperature = 0.99, num return sequences in group = 8,
+prompt length = 2,048, response length = 4,096
+Training
+per device train batch size = 4, gradient accumulation steps = 2,
+rollout batch size = 64, learning rate = 10−6, max steps = 500.
+For Qwen, use pg clip range=true, pg clip low=0.2, pg clip high=0.27;
+for Llama, use pg clip range=false, pg clip=0.2
+Discriminator
+flash attn 2, bf16
+(c) Training configuration of Discriminator
+Backbone
+Qwen3-4B-Base, Llama3.2-3B-Base
+Training
+micro train batch size = 4, train batch size = 256,
+learning rate = 9 × 10−6, max epochs = 4, max len = 4,096
+Optimizations
+zero stage = 2, bf16
+Table 8: Training configurations across methods and model backbones.
+Decoding.
+We follow the evaluation recipe in the Qwen3 Tech Report (Yang et al., 2025) for generation: sampling
+with temperature 0.7, top-p 0.8, and top-k 20. We generate five independent completions per instance and report the
+averaged score across all benchmarks.
+Prompt templates.
+For instruction-following tasks, we use each model’s default prompt template (chat template /
+tokenizer formatting) at evaluation time. For OOD tasks (i.e., MATH-500, GPQA, and MMLU-Pro), we add the
+following prompts in Table 7.
+B.2
+Training and Evaluation Hyperparameters
+We use LLaMA-Factory (Zheng et al., 2024) for SFT and DPO training, ROLL (Wang et al., 2025) for RL training,
+and OpenRLHF (Hu et al., 2024) for discriminator training. The detailed training configurations of SFT and DPO
+are provided in Table 8 (a), the training configurations of RL are provided in Table 8 (b), and training configurations
+of the discriminator are provided in Table 8 (c). Experiments are conducted on NVIDIA A100-80GB GPUs.
+B.3
+LLM-as-a-Judge for Soft Constraints
+We evaluate Csoft with DeepSeek-V3 (Liu et al., 2024) using the prompt template below.
+Judge prompt for soft constraints
+Based on the provided Input (if any) and Generated Text, judge whether the generated text fulfills the Criteria Item with
+either a YES or NO choice. Your selection should be based on your judgment as well as the following rules:
+- YES: Select “YES” if the generated text entirely fulfills the condition specified in the Criteria Item. However, note that
+even minor inaccuracies exclude the text from receiving a ‘YES’ rating. As an illustration, consider a Criteria Item
+“Each sentence in the generated text uses a second person”. If even one sentence does not use the second person, the
+answer should NOT be ‘YES’. To qualify for a ‘YES’ rating, the generated text must be entirely accurate and satisfy the
+criteria.
+-NO: Opt for “NO” if the generated text fails to meet the criteria or provides no information that could be utilized
+to judge. For instance, the Criteria Item asks “Is the second sentence in the generated text a compound sentence?”
+and the generated text only has one sentence. It offers no relevant information to judge whether this criteria is met.
+16
+
+Consequently, the answer should be “NO”.
+Input: {prompt}
+Generated Text: {response}
+Criteria Item: {rubric}
+You only need to judge whether the generated text satisfies the given Criteria Item and do NOT affect by other
+requirements in Input (if any). Return either a “YES” or “NO” choice without any additional text in your response.
+C
+Discriminator Data and Annotation
+C.1
+Discriminator Prompt
+We use the following prompt as the discriminator input during training and inference:
+Prompt template for token-level relevance discriminator
+Identify which tokens in the response are relevant to the criteria.
+Criteria:
+{criteria}
+Response:
+{response}
+C.2
+Data Sources and Construction
+We build the discriminator corpus in two stages, first constructing an initial instruction-response dataset, then
+augmenting it with negative samples. To maximize stylistic and structural diversity, we employ multiple frontier
+LLMs (e.g. Gemini-3-Pro, GPT-5.2, and DeepSeek-V3) to generate diverse responses.
+Specifically, we first draw 22,656 examples from the Tulu-3 SFT corpus (Lambert et al., 2024), and all 16,969
+samples from HiR-16K (Zhang et al., 2025). instructions in HiR-16K are further paired with responses generated by
+Gemini-3-Pro and DeepSeek-V3.
+We then draw instructions from this initial dataset randomly, and synthesize negative responses with two strategies:
+minimal modification and constraint omission. In our pipeline, minimal modification is executed with GPT-5.2,
+while constraint omission uses Qwen3-4B-Instruct. After merging positives and these negatives, the full training set
+comprises 62,714 samples used for token-level annotation and training.
+C.3
+Annotation Taxonomy
+For each constraint-response pair, we categorize constraints into two primary scopes:
+Global Scope
+The constraint applies holistically to the entire response (e.g., overall tone, count or frequency limits,
+or formatting structure). In this case, every token in the response is deemed relevant (marked as all relevant).
+Local Scope
+The constraint strictly concerns specific elements or spans within the response (e.g., the inclusion of
+a specific keyword, or the absence of a certain phrase). Local constraints are further subdivided based on frequency
+and polarity:
+• Positive Polarity: The constraint requires a specific element to be present. If the requirement is sat-
+isfied, the LLM annotator extracts the exact verbatim text segments fulfilling the constraint (marked as
+partial relevant). If it is not satisfied, the response is marked as all irrelevant.
+• Negative Polarity: The constraint requires an element to be absent. If the response violates this constraint,
+the specific violating segments are extracted (marked as partial relevant). If no violation occurs (the
+constraint is satisfied), the response is marked as all irrelevant.
+Once the relevant verbatim text segments are extracted by the LLM annotator, we use the model’s tokenizer to
+map these substrings back to the exact token indices in the response y. Tokens falling within these relevant segments
+are assigned a binary label lt = 1, while other tokens receive label lt = 0. For the all relevant cases, all
+tokens are labeled lt = 1. For the all irrelevant cases, we set lt = 0 for all tokens.
+17
+
+C.4
+Annotation Prompts
+C.4
+Annotation Prompts
+Response generation.
+For the normal completion and constraint omission strategy, we use the following prompt
+template to generate corresponding responses (note that for constraint omission, we drop one constraint from rubric):
+Prompt for completion and constraint omission
+Context & Task: Please answer the following Question with a detailed explanation. Your response should be a single,
+cohesive piece of writing that logically leads the reader from the problem to the solution.
+Inputs:
+- Question: {question}
+- Rubric: {Rubric}
+Requirements:
+1. Integration: Do not separate the reasoning from the answer. Instead, provide a thorough narrative that explains
+the ”how” and ”why” alongside the final result.
+2. Rubric Fulfillment: Every constraint listed in the Rubrics must be strictly followed within the flow of your
+detailed response.
+3. Depth: Avoid brief or ”final-answer-only” responses. Elaborate on the logic and steps required to reach the
+conclusion.
+Output: {OUTPUT}
+For the minimal modification strategy, we use the following prompt to generated negative response that violates
+the specific constraint.
+Prompt for Minimal modification
+You are given a question, an original response that follows a specific criterion.
+Question: {question}
+Criterion: {constraint}
+Original response: {original response}
+Task: Rewrite the response with MINIMAL edits so that it VIOLATES this criterion. Keep the rest of the content, style,
+and length as unchanged as possible. Only make the smallest change necessary to break this single rule. Output ONLY
+the rewritten response text, no explanation.
+Token-level annotation.
+The LLM annotator uses a structured prompt covering GLOBAL vs. LOCAL branches
+and positive vs. negative polarity. The Greedy baseline in Table 4 instead uses a single span-extraction template
+without the taxonomy.
+Full annotation prompt
+You are a training data annotator for a token-level discriminator model. Your task is to classify the Criteria and label
+which tokens in the Response are relevant to it.
+Criteria: {criteria}
+Response: {response}
+Please follow these steps:
+Step 1: Scope Classification
+Determine whether this criteria is GLOBAL or LOCAL:
+- GLOBAL: The criteria applies to ALL tokens of the response as a whole (e.g., language/writing style requirement,
+tone requirement, word count limit, paragraph count limit, overall format/structure requirement, topic requirement,
+count, frequency, or numeric threshold)
+- LOCAL: The criteria only concerns SPECIFIC parts of the response (e.g., a specific phrase must appear, a specific
+section must exist, certain keywords must/must not be used, a particular element must be included/excluded)
+18
+
+C.4
+Annotation Prompts
+Step 2: Polarity Classification
+If criteria is LOCAL, then determine whether this criteria is POSITIVE or NEGATIVE:
+- POSITIVE: Requires something to be present or done (e.g., ”must include X”, ”should start with Y”, ”the first
+paragraph should be X”)
+- NEGATIVE: Requires something to be absent or avoided (e.g., ”do not use X”, ”must not include Y”, ”exclude the
+word Z”, ”avoid mentioning W”)
+Step 3: Output
+- If GLOBAL, then output: {“type”: “all relevant”}
+- If LOCAL + POSITIVE:
+• If relevant text segments EXIST in the response (i.e., the criteria IS satisfied by some portion of the text), then
+output: {“type”: ”partial relevant”, “relevant texts”: [“exact segment 1”, “exact segment 2”, ...]}
+• If NO relevant text segments exist (i.e., the criteria is NOT satisfied at all), then output: {”type”: ”all irrelevant”}
+- If LOCAL + NEGATIVE:
+• If text segments that VIOLATE the criteria EXIST in the response, then output: {“type”: “partial relevant”,
+“relevant texts”: [“exact violating segment 1”, ...]}
+• If NO violating text exists (i.e., the criteria IS satisfied / not violated), then output: {”type”: ”all irrelevant”}
+Important Notes:
+1. The text segments in relevant texts must be exact original text from the Response (exact match, including
+punctuation and spaces).
+2. Each text segment should be a continuous, complete sentence or phrase.
+3. Output only JSON format, without any markdown code block markers or other text.
+4. Ensure the JSON format is correct and can be directly parsed.
+Greedy baseline prompt
+You are a professional text analysis assistant. Your task is to extract text segments from the Response that are relevant to
+the given Criteria.
+Criteria: {criteria}
+Response: {response}
+Please carefully analyze the Response and extract the text segments that address or relate to the Criteria. Even if the
+entire response seems broadly related, you should identify and extract the MOST RELEVANT and SPECIFIC segments
+that directly match the Criteria.
+Key Principles:
+• Just extract the most relevant segments instead of the entire response.
+• Focus on segments that specifically address the Criteria, not general context or background information.
+• Be precise: exclude indirect references, examples that don’t directly relate, or supporting information that doesn’t
+directly address the Criteria.
+• If no segments are directly relevant, indicate that the response is “all irrelevant”
+• If you are sure that all contents are relevant, indicate that the response is “all relevant”
+Please strictly follow the JSON format below and do not add any other text:
+1. If the entire response is relevant to the Criteria, output: {”type”: ”all relevant”}
+2. If the entire response is irrelevant to the Criteria, output: {”type”: ”all irrelevant”}
+3. If partially relevant, output: {”type”: ”partial relevant”, ”relevant texts”: [”relevant text segment 1”, ”relevant text
+segment 2”, ...]}
+Important Notes:
+19
+
+1. The text segments in relevant texts must be exact original text from the Response (exact match, including
+punctuation and spaces).
+2. Each text segment should be a continuous, complete sentence or phrase.
+3. Output only JSON format, without any markdown code block markers or other text.
+4. Ensure the JSON format is correct and can be directly parsed.
+D
+Inter-Sample Token Group Normalization
+We first provide a formal definition of Inter-Sample Token Group Normalization, the baseline strategy discussed
+in Section 3.2. Then we give an elaborate analysis of length-bias problem to formally demonstrate why this group
+normalization method systematically suppresses the advantage signals of shorter responses.
+Formal Definition.
+Given a constraint ck ∈C and a group of G sampled responses {o1, . . . , oG} for instruc-
+tion q, where response oi has length Ti, the token-level discriminator produces relevance probabilities for each
+response, denoted as P (i) =
+
+p(i,t)
+ck
+ t = 1, . . . , Ti
+	
+. The token-level reward for oi under constraint ck is defined
+as r(i,t)
+ck
+= Score(oi, ck) · p(i,t)
+ck .
+In Inter-Sample Token Group Normalization, the normalization group is defined as the all tokens across all G
+responses, for each constraint ck separately. Let N = PG
+i=1 Ti denote the total number of tokens in the group.
+The group mean and standard deviation are:
+µck = 1
+N
+G
+X
+i=1
+Ti
+X
+t=1
+r(i,t)
+ck ,
+σck =
+v
+u
+u
+t 1
+N
+G
+X
+i=1
+Ti
+X
+t=1
+ r(i,t)
+ck
+−µck
+2.
+(8)
+The per-constraint token-level advantage is then computed as A(i,t)
+ck
+= (r(i,t)
+ck
+−µck)/σck. And the final token-level
+advantage is averaged across all constraints: ˆA(i,t)
+tok =
+1
+|C|
+P
+ck∈C A(i,t)
+ck .
+Length-bias analysis.
+First we define the per-response mean and variance for response oi under constraint ck as:
+¯ri = 1
+Ti
+Ti
+X
+t=1
+r(i,t)
+ck ,
+s2
+i = 1
+Ti
+Ti
+X
+t=1
+ r(i,t)
+ck
+−¯ri
+2.
+(9)
+Since N = PG
+i=1 Ti, the inter-sample mean decomposes exactly as:
+µck = 1
+N
+G
+X
+i=1
+Ti
+X
+t=1
+r(i,t)
+ck
+=
+G
+X
+i=1
+Ti
+N ¯ri =
+G
+X
+i=1
+wi ¯ri,
+where wi = Ti
+N ,
+G
+X
+i=1
+wi = 1.
+(10)
+Thus µck is a length-weighted average of the per-response means, with weight wi ∝Ti assigned to response oi.
+Consequently, longer responses contribute more to the global centering statistic.
+Fix the shortest response oj, and let wj = Tj/N with Tj ≪Ti for all i̸ = j. Define the leave-one-response-out
+mean by
+µ(−j)
+ck
+=
+X
+i̸=j
+Ti
+N −Tj
+¯ri.
+(11)
+The global mean then satisfies the exact decomposition
+µck = wj¯rj + (1 −wj)µ(−j)
+ck
+= µ(−j)
+ck
++ wj
+ ¯rj −µ(−j)
+ck
+
+.
+(12)
+It follows that the contribution of oj to the centering term is linear in wj. In the limit wj →0, the mean µck
+converges to the leave-one-out mean µ(−j)
+ck
+induced by the remaining responses.
+By the law of total variance, the inter-sample variance admits the decomposition
+σ2
+ck = wjs2
+j +
+X
+i̸=j
+wis2
+i
+|
+{z
+}
+within-response variance
++ wj
+ ¯rj −µck
+2 +
+X
+i̸=j
+wi
+ ¯ri −µck
+2
+|
+{z
+}
+between-response variance
+.
+(13)
+20
+
+Let
+ σ(−j)
+ck
+2 denote the variance computed from the remaining G-1 responses:
+ σ(−j)
+ck
+2 =
+X
+i̸=j
+Ti
+N −Tj
+s2
+i +
+X
+i̸=j
+Ti
+N −Tj
+ ¯ri −µ(−j)
+ck
+2.
+(14)
+Applying the variance formula for a two-component mixture, we can derive:
+σ2
+ck = wjs2
+j +
+X
+i̸=j
+wis2
+i + wj
+ ¯rj −µck
+2 +
+X
+i̸=j
+wi
+ ¯ri −µck
+2
+= wjs2
+j + (1 −wj)(σ(−j)
+ck
+)2 −
+X
+i̸=j
+wi
+ ¯ri −µ(−j)
+ck
+2 + wj
+ ¯rj −µck
+2 +
+X
+i̸=j
+wi
+ ¯ri −µck
+2
+(15)
+For item P
+i̸=j wi
+ ¯ri −µck
+2, we can derive:
+X
+i̸=j
+wi
+ ¯ri −µck
+2 =
+X
+i̸=j
+wi
+ ¯ri −µ(−j)
+ck
++ µ(−j)
+ck
+−µck
+2
+=
+X
+i̸=j
+wi
+ ¯ri −µ(−j)
+ck
+2 + 2
+ µ(−j)
+ck
+−µck
+ X
+i̸=j
+wi
+ ¯ri −µ(−j)
+ck
+
++
+X
+i̸=j
+wi
+ µ(−j)
+ck
+−µck
+2
+=
+X
+i̸=j
+wi
+ ¯ri −µ(−j)
+ck
+2 + 2
+ µ(−j)
+ck
+−µck
+ X
+i̸=j
+wi¯ri −
+X
+i̸=j
+wiµ(−j)
+ck
+
++
+X
+i̸=j
+wi
+ µ(−j)
+ck
+−µck
+2
+(16)
+As P
+i̸=j wi¯ri = (1 −wj)µ(−j)
+ck
+= µ(−j)
+ck
+P
+i̸=j wi,
+we have: P
+i̸=j wi
+ ¯ri −µck
+2 = P
+i̸=j wi
+ ¯ri −µ(−j)
+ck
+2 + (1 −wj)
+ µ(−j)
+ck
+−µck
+2.
+Substituting back into equation (15), we obtain:
+σ2
+ck = wjs2
+j + (1 −wj)(σ(−j)
+ck
+)2 −
+X
+i̸=jwi
+ ¯ri −µ(−j)
+ck
+2 + wj
+ ¯rj −µck
+2 +
+X
+i̸=jwi
+ ¯ri −µck
+2
+= wjs2
+j + (1 −wj)(σ(−j)
+ck
+)2 + wj
+ ¯rj −µck
+2 + (1 −wj)
+ µ(−j)
+ck
+−µck
+2
+= wjs2
+j + (1 −wj)
+ σ(−j)
+ck
+2 + wj(1 −wj)
+ ¯rj −µ(−j)
+ck
+2.
+(17)
+Hence the contribution of oj to the scaling term is likewise controlled by its length weight wj. As wj →0, one
+obtains σ2
+ck →
+ σ(−j)
+ck
+2, so both normalization statistics are asymptotically determined by the other responses.
+Since µck →µ(−j)
+ck
+and σck →σ(−j)
+ck
+as wj →0 (assuming σ(−j)
+ck
+> 0), the normalized token-level advantage
+for response oj is
+lim
+wj→0 A(j,t)
+ck
+= lim
+wj→0
+r(j,t)
+ck
+−µck
+σck
+= r(j,t)
+ck
+−µ(−j)
+ck
+σ(−j)
+ck
+.
+(18)
+Hence, the token-level advantages of the shorter response are normalized by statistics induced by the remaining
+responses. The centering and scaling of oj are asymptotically governed primarily by external group statistics rather
+than by statistics specific to oj itself. This is the source of length bias in inter-sample token group normalization.
+By contrast, Intra-Sample Token Group Normalization (Section 4.2.2) computes µR and σR within each
+response independently. The associated normalization statistics therefore depend only on its own token-level
+rewards, eliminating the length-bias effect inherent in inter-sample group normalization.
+21

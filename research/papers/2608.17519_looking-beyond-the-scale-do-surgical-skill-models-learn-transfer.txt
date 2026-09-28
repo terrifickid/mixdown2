@@ -1,0 +1,1101 @@
+Wiley’s IET Healthcare Technology Letters
+ORIGINAL ARTICLE
+OPEN ACCESS
+Looking Beyond the Scale: Do Surgical Skill Models Learn
+Transferable Representations Across Assessment Rubrics?
+Hanna Hoffmann1,2,3
+| Felix von Bechtolsheim4,5 | Stefanie Speidel1,6,7 | Rebecca Hisey1,2
+1Department of Translational Surgical Oncology, National Center for Tumor Diseases (NCT), NCT/UCC Dresden, a partnership between DKFZ, Faculty of
+Medicine and University Hospital Carl Gustav Carus, TUD Dresden University of Technology, and Helmholtz-Zentrum Dresden-Rossendorf (HZDR), Germany
+| 2Faculty of Medicine and University Hospital Carl Gustav Carus, Technische Universität Dresden (TUD), Dresden, Germany | 3BMFTR Research Hub 6G-Life,
+Technische Universität Dresden (TUD), Dresden, Germany | 4Department of Visceral, Thoracic and Vascular Surgery, Medical Faculty and University Hospital
+Carl Gustav Carus, TUD Dresden University of Technology, Dresden, Germany 5Surgical Skills Lab Dresden, Medical Faculty and University Hospital Carl Gus-
+tav Carus, TUD Dresden University of Technology, Dresden, Germany | 6Deutsches Krebsforschungszentrum (DKFZ), Dresden, Germany | 7The Centre for
+Tactile Internet with Human-in-the-Loop (CeTI), Technische Universität Dresden (TUD), Dresden, Germany |
+Correspondence: Hanna Hoffmann. hanna.hoffmann@nct-dresden.de
+Received: 16 July 2026 | Revised: x | Accepted: x
+Keywords: surgical skill, surgical training, surgical assessment, laparoscopic training, video analysis, skill assessment, GOALS, LASANA, OSATS, JIGSAWS,
+machine learning, deep learning, self supervised learning, contrastive learning
+ABSTRACT
+Vision-based surgical skill assessment has shown strong in-domain results, yet a fundamental question remains unasked: do these
+models learn transferable representations of surgical proficiency, or do they merely encode dataset-specific visual patterns?
+This paper systematically analyzes what limits cross-domain skill transfer between the GOALS and OSATS assessment scales using
+the LASANA and JIGSAWS datasets. Each evaluated method serves a targeted diagnostic purpose: end-to-end training to test
+whether supervised skill learning transfers directly, Adaptive Sharpness-Aware Minimization (ASAM) to probe whether flatter loss
+landscapes improve generalization, and augmentation-based self-supervised and contrastive learning to assess whether domain-
+invariant pretraining decouples skill from visual context. Transfer is evaluated in both directions using a disjoint-participant held-
+out test set for JIGSAWS.
+Results reveal an asymmetry: backbones pretrained on JIGSAWS achieve CCC values of 0.77 to 0.80 on LASANA, closely matching
+the end-to-end baseline, showing cross-rubric transfer is feasible when the target domain provides consistent supervision. Transfer
+to JIGSAWS fails across all methods, likely due to annotation inconsistencies. Control experiments with a Kinetics-pretrained
+backbone suggest task-specific heads carry the majority of the skill prediction burden, while the backbone need only provide
+adequate spatiotemporal features.
+These findings offer a new perspective on vision-based skill assessment: the central question of whether skill representations
+transfer across scoring systems has not been previously investigated. Results indicate the visual component is dominant but not
+solely responsible for skill prediction; further work is needed to conclusively disentangle transferable skill features from those
+bound to a specific visual domain.
+1
+Introduction
+The landscape of surgical education has shifted considerably
+from its traditional apprenticeship roots, where trainees acquired
+competence primarily through observation and supervised repe-
+tition in the operating room [1]. Although this model has been
+in use for centuries, it is limited by inconsistent exposure and the
+subjectivity of the evaluators, and therefore has recently been the
+subject of debate regarding its ethical implications and patient
+safety. The integration of simulation-based curricula has helped
+This is an open access article under the terms of the Creative Commons Attribution-NonCommercial License, which permits use, distribution and reproduction in any medium, provided the
+original work is properly cited and is not used for commercial purposes.
+© 2024 The Author(s) AIChE Journal published by Wiley Periodicals LLC on behalf of American Institute of Chemical Engineers.
+Wiley’s IET Healthcare Technology Letters, 202x;v0:1–10
+https://doi.org/10.1002/0000
+1 of 10
+arXiv:2608.17519v1  [cs.CV]  18 Aug 2026
+
+address some of these shortcomings [2], offering repeatable, low-
+risk environments for deliberate practice. Concurrently, struc-
+tured assessment instruments such as the Objective Structured
+Assessment of Technical Skills (OSATS) [3] and the Global Oper-
+ative Assessment of Laparoscopic Skills (GOALS) [4], were intro-
+duced to reduce evaluator bias and provide criterion-referenced
+feedback. Yet even with standardized rubrics, manual assessment
+remains resource-intensive: each evaluation requires dedicated
+expert time, limiting the frequency and scalability of feedback
+that trainees receive. Given the established link between tech-
+nical proficiency and patient outcomes [5], there is strong moti-
+vation to develop automated methods that can deliver objective,
+timely skill assessment without placing additional burden on
+faculty.
+Two commonly used rating scales are OSATS [6, 3], developed for
+open surgery but since adapted to other contexts, and GOALS [4],
+introduced for laparoscopic surgery. While both capture tech-
+nical proficiency, they differ in scale, granularity, and assessed
+competencies. Prior work has largely treated these as indepen-
+dent systems, with models trained and evaluated within a single
+framework [7, 8]. Whether skill representations learned under
+one rubric transfer to another remains unexplored, yet serves as a
+natural probe into whether models encode transferable notions of
+proficiency or merely rubric- and domain-specific visual patterns.
+Current automated approaches [7, 8, 9] span a range of modalities.
+Tool motion data, extracted either from robot kinematics [10, 11]
+or video-based tracking [12, 13, 14], has been widely used to
+compute trajectory-based features indicative of skill. More re-
+cently, vision-based deep learning methods have gained traction,
+operating directly on raw surgical video to extract visual and tem-
+poral features for skill prediction [15, 16, 17]. These approaches
+are particularly appealing as they require no additional hard-
+ware or instrumentation, making them applicable across robotic,
+laparoscopic, and potentially open surgical settings [18].
+Despite their promise, vision-based models are typically devel-
+oped and evaluated within a single assessment framework and
+surgical context. A model trained on robotic tasks may learn fea-
+tures that are specific to the visual characteristics of that domain–
+the appearance of robotic instruments, the simulation environ-
+ment, or the particular task geometry–rather than generalizable
+representations of surgical proficiency. This raises a fundamental
+unaddressed question: do vision-based skill models learn trans-
+ferable features that capture underlying technical competence, or
+do they primarily encode domain-specific visual patterns tied to
+a particular scoring rubric and surgical setting? Understanding
+this distinction is critical for developing scalable assessment tools
+that generalize across procedures, environments, and evaluation
+frameworks. This is a prerequisite for eventual translation to clini-
+cal settings, where visual variability in anatomy, instrumentation,
+and procedures is the norm.
+In this work, summarized in Figure 1, we pose a question that has,
+to our best knowledge, not been addressed in the surgical skill as-
+sessment literature: what do vision-based models actually learn
+about skill? This is approached by using an unexplored cross-
+rubric transfer between GOALS and OSATS as a diagnostic tool. If
+models capture genuine, transferable notions of proficiency, rep-
+resentations learned under one rubric should exhibit meaningful
+predictive power under another that assesses related constructs.
+Using the JIGSAWS [19] and LASANA [20] datasets, which differ
+substantially in visual appearance, surgical context, and annota-
+tion scheme, our analysis evaluates transfer in both directions
+and probes the relative contribution of visual versus more ab-
+stract features to skill prediction under domain shift. We further
+adopt a disjoint-participant held-out test set for JIGSAWS evalu-
+ation, providing a stricter generalization setting than the cross-
+validation protocols commonly used in the literature [21, 15, 22].
+To our knowledge, this represents the first multitask evaluation
+on JIGSAWS under this more stringent generalization setting. To
+encourage more transferable representations, we explore Adap-
+tive Sharpness-Aware Minimization (ASAM) during pretraining
+and augmentation-based self-supervised and contrastive learning
+for surgical skill assessment.
+2
+Related Work
+2.1
+Vision-Based Surgical Skill Assessment
+Early automated skill assessment methods relied heavily on kine-
+matic data from robotic systems or external sensors, with JIG-
+SAWS [21] serving as the predominant benchmark for kinematic-
+based approaches. More recently, vision-based methods have
+emerged that operate directly on surgical video, removing the de-
+pendency on instrumented environments. Anastasiou et al. [15]
+and Funke et al. [23] demonstrated that deep learning models
+can extract meaningful skill-relevant features from video alone,
+achieving competitive performance with kinematic approaches
+on robotic tasks. Furthermore, AIxSuture [16] extended vision-
+based skill prediction to open surgery, demonstrating the feasibil-
+ity of video-only assessment beyond the robotic domain.
+The temporal dimension of surgical video has proven partic-
+ularly informative for skill discrimination. Models incorporat-
+ing temporal modeling consistently outperform frame-level ap-
+proaches [24], suggesting that skill manifests not only in individ-
+ual frames but in the sequential structure of surgical actions.
+2.2
+Domain Adaptation and Transfer Learning in
+Surgical AI
+In general, domain shift is a well-documented challenge in surgi-
+cal computer vision, arising from differences in anatomy, instru-
+mentation, camera viewpoints, and institutional practices. While
+domain adaptation techniques have been applied extensively to
+tasks such as surgical phase recognition and instrument segmen-
+tation, their application to skill assessment remains limited.
+Luongo et al. [25] explored uncertainty-aware self-supervised
+learning (SSL) for cross-domain technical skill assessment in
+robot-assisted surgery, though their approach relied on kinematic
+data and was evaluated only in simulated environments. Gold-
+braikh et al. [26] evaluated the generalizability of video-based
+skill assessment in ophthalmology, finding limited transfer to
+new clinical contexts. More recently, Anastasiou et al. [27] ex-
+plored pre-training across domains for few-shot surgical skill as-
+sessment, demonstrating the challenges of learning transferable
+representations under limited data.
+Most notably, Anastasiou et al. [28] introduced CoRe-DA, the
+first benchmark for unsupervised domain adaptation (UDA)
+in surgical skill assessment regression. Their work spans four
+datasets across dry-lab and clinical settings, defining two UDA
+2 of 10
+Wiley’s IET Healthcare Technology Letters, 202x
+
+F I G U R E 1 | Overview of the cross-domain surgical skill transfer problem and our approach. JIGSAWS (annotated with OSATS) and LASANA
+(annotated with GOALS) differ substantially in visual appearance and scoring rubric. This work investigates whether vision-based skill representations
+transfer across these domains using image normalization, ASAM pretraining, and augmentation-based self-supervised learning.
+settings: AIxSuture (OSATS) to JIGSAWS (OSATS), and RAH-
+skill (M-GEARS) to RARP-skill (M-GEARS). CoRe-DA em-
+ploys contrastive regression to learn domain-invariant represen-
+tations through relative score supervision and target domain self-
+training, achieving Spearman Correlation Coefficients of 0.46
+and 0.41 on target datasets without any labeled target data [28].
+Critically, their results reveal that existing state-of-the-art skill
+assessment models generalize poorly under domain shift, with
+source-only baselines achieving near-zero correlation on target
+domains. This confirms that current vision-based models learn
+representations that are largely domain-specific.
+Our work differs from CoRe-DA in two key respects. First, we
+investigate transfer across different assessment rubrics (GOALS
+↔OSATS) rather than within the same label space, introducing
+an additional layer of semantic misalignment beyond visual do-
+main shift. Second, we focus on understanding what vision-based
+models learn (visual vs. temporal features) and how pretraining
+strategies (SSL, ASAM) can encourage more transferable repre-
+sentations, rather than proposing a new framework.
+2.3
+Self-Supervised Learning for Surgical Video
+SSL has gained traction as a strategy for learning robust represen-
+tations from unlabeled surgical video, which is abundantly avail-
+able but expensive to annotate with skill labels. Augmentation-
+based contrastive methods encourage models to learn features
+invariant to visual perturbations, potentially disentangling skill-
+relevant temporal patterns from domain-specific visual charac-
+teristics. The CoRe-DA framework itself leverages contrastive
+principles combined with background mixing to partially align
+low-level visual statistics across domains [28], and their abla-
+tion studies confirm that this visual normalization contributes to
+adaptation performance.
+However, the specific utility of augmentation-based SSL pretrain-
+ing for bridging the gap between different assessment domains,
+where both visual appearance and the scoring rubric itself differ,
+has not been systematically studied. To our knowledge, no prior
+work has examined whether SSL can help vision models learn
+representations that transfer across GOALS and OSATS evalua-
+tion frameworks. This gap motivates our exploration of SSL as a
+pretraining strategy for cross-rubric transfer.
+3
+Methodology
+3.1
+Datasets
+Two datasets are used in this work: JIGSAWS and LASANA.
+JIGSAWS
+The JHU-ISI Gesture and Skill Assessment Work-
+ing Set (JIGSAWS) [19] is a publicly available surgical activity
+dataset collected on the da Vinci Surgical System. It contains
+synchronized stereo video and robot kinematic data from eight
+participants with varying levels of surgical experience, catego-
+rized as Novice, Intermediate, or Expert based on self-reported
+experience.
+Participants performed three benchtop surgical tasks (suturing,
+needle passing, and knot tying) with up to five repetitions each,
+resulting in 103 videos in total (39 suturing, 36 knot tying, and 28
+needle passing). The mean video duration varies by task, at ap-
+proximately 1 minute 53 seconds for suturing, 57 seconds for knot
+tying, and 1 minute 48 seconds for needle passing . Each video
+3 of 10
+
+is annotated video-level skill assessment based on the OSATS rat-
+ing scale, excluding items that were not applicable to the surgical
+tasks. The OSATS-based rating comprises six categories (respect
+for tissue, suture/needle handling, time and motion, flow of op-
+eration, overall performance, and quality of final product), each
+scored on a Likert scale from 1 to 5. The modified GRS is also
+provided and is computed as the sum of all six category scores,
+yielding a range of 6 to 30.
+The JIGSAWS dataset defines two standard cross-validation
+schemes: Leave-One-Supertrial-Out (LOSO) and Leave-One-
+User-Out (LOUO). In LOSO, all trials sharing the same repetition
+index across subjects are grouped into a single "supertrial," yield-
+ing a 5-fold evaluation that tests generalization across practice
+attempts while still exposing the model to all subjects during
+training. In LOUO, each of the eight folds holds out all recordings
+from one subject entirely, providing a more stringent evaluation
+of generalization to previously unseen users. Since an untouched
+test set was required for JIGSAWS, the standard predefined cross-
+validation schemata could not be adopted. Instead, the dataset
+is divided by participant and stratified by quantile-binned mean
+GRS scores. Three bins are used, and the resulting splits follow a
+70/10/20 ratio (train/validation/test) incorporating data from all
+tasks, ensuring that there is no participant overlap between the
+training, validation, and test sets.
+LASANA
+The Laparoscopic Skill Analysis and Assessment
+(LASANA) [20] dataset is a large-scale benchmark for video-
+based surgical skill analysis, comprising 1270 stereo video record-
+ings of four basic laparoscopic training tasks (peg transfer, circle
+cutting, balloon resection, and suture and knot) performed in a la-
+paroscopic training box. The dataset includes recordings from 70
+participants (58 medical students and 12 clinicians) with varying
+levels of laparoscopic experience. Medical students were recorded
+at multiple stages throughout a laparoscopic training course, con-
+tributing up to six recording sessions per task, while clinicians
+each performed a single session . For the suture and knot task,
+which is the only task used in this work, 314 videos are available
+with a mean duration of 4 minutes 30 seconds. Each record-
+ing is annotated with modified GOALS skill rating developed
+by Kowalewski et al. [29], assessing four dimensions (depth per-
+ception, efficiency, bimanual dexterity, and tissue handling) on
+a five-point Likert scale. The total GRS is computed as the sum
+across all four dimensions. To enhance reliability, each video was
+independently rated by four assessors, and the final scores were
+obtained by averaging the maximum-normalized ratings.
+Out of the four LASANA tasks, only the suture and knot task is
+used because it is the visually closest to the three JIGSAWS tasks,
+all of which comprise elements of suturing and thread manipu-
+lation. This choice reflects the goal of focusing on skill domain
+transfer rather than visual domain transfer. Although intrinsic vi-
+sual differences between LASANA and JIGSAWS remain present
+due to differences in the surgical platform (laparoscopic training
+box versus da Vinci Surgical System), selecting the most visually
+similar task minimizes confounding visual domain shift as much
+as possible. For LASANA, the predefined dataset splits are used
+(232 training, 32 validation, and 50 test recordings for the suture
+and knot task).
+3.2
+Model
+The proposed approach builds upon the state-of-the-art single-
+task surgical skill assessment model introduced by Funke et
+al. [20], which combines a spatiotemporal 3D CNN backbone
+(X3D) [30] with a simple temporal aggregation scheme. The
+backbone is pretrained on the Kinetics-400 dataset [31].
+To enable model assessment across rating scales, the model is ex-
+tended from single-task to multitask learning. The architecture
+is adapted with multiple prediction heads to simultaneously pre-
+dict the different scoring categories within the GOALS or OSATS
+rubric. The number of heads is adjusted depending on the dataset
+used for training, and the combined Global Rating Scale (GRS)
+score is computed as the sum of the individual category scores.
+Additionally, an LSTM layer is introduced before the average pool-
+ing clip aggregation scheme in the model head, enabling the
+capture of temporal dependencies across clips. The full architec-
+ture follows this pipeline: X3D backbone, LSTM, clip aggregation
+via average pooling, and a multi-head linear layer for each scoring
+category.
+During training, videos are sampled clip-wise by first subdividing
+each video into equal subsections and then randomly sampling
+one clip from each subsection. Each clip is 16 frames in length,
+with every 5th frame selected. Frames are center-cropped to
+224×224 pixels and normalized to the mean and standard devi-
+ation of the ImageNet dataset [32]. The model is trained on the
+source dataset and evaluated on the target dataset.
+Workflow
+The same model architecture is used for both the supervised and
+unsupervised learning approaches. The primary difference lies in
+how the models are trained. Once training is complete, the pre-
+diction heads are adapted to the target dataset, if applicable, and
+finetuned.
+Supervised In the supervised setting, the model is trained end-
+to-end using a Huber loss function. The loss is calculated for each
+head separately, and the total loss is computed as the sum of the
+individual losses.
+Unsupervised In the unsupervised setting, the model is trained
+in two stages. First, the backbone is pretrained using either self-
+supervised learning (SSL) or contrastive learning (CL). Then, the
+model heads are finetuned on the target dataset using supervised
+learning, with the backbone weights frozen during this stage. The
+model is subsequently evaluated on the target dataset. For self-
+supervised backbone training, the VICReg loss is used in combi-
+nation with augmentation-based SSL, where augmented views of
+the same sample serve as training signal. These augmentations
+include random cropping, horizontal flipping, affine, color jitter,
+gray scale, gaussian blur, and erasing. For contrastive backbone
+training, a triplet margin loss is employed. This approach also
+leverages augmentation-based SSL; however, in this case, the pos-
+itive sample is generated through augmentation of the anchor,
+while the negative sample, which stems from a different video, is
+not augmented.
+4 of 10
+Wiley’s IET Healthcare Technology Letters, 202x
+
+4
+Experiments and Results
+The experiments investigate various approaches to enable trans-
+fer learning between the two surgical skill assessment scales,
+GOALS and OSATS. All studies are benchmarked against the
+multitask baseline model, and the same data splits are used
+consistently throughout to ensure fair comparison. Model per-
+formance is evaluated using the Concordance Correlation Co-
+efficient (CCC) and Mean Absolute Error (MAE). The CCC is
+selected as the primary metric because it captures both corre-
+lation and agreement between predicted and true skill levels,
+making it well-suited for reflecting the ordinal nature of surgical
+proficiency ratings. MAE is reported alongside CCC to provide
+an intuitive measure of absolute prediction error magnitude and
+to facilitate comparison with prior work in the automated assess-
+ment community
+Baseline Two baselines are established for comparison. First, an
+in-domain baseline is obtained by training the multitask model
+end-to-end in a fully supervised manner on a given dataset
+and evaluating on the same dataset. These results are shown in
+bold in Tables 2 and 1 (Supervised, left columns) and represent
+the upper-bound reference for same-domain performance. Sec-
+ond, a cross-domain baseline is established by taking the same
+trained model, replacing the prediction heads to match the target
+dataset categories, and finetuning only the heads on the target
+dataset. These results are reported in the right columns of Tables 2
+and 1 (Supervised row) and represent the naive transfer perfor-
+mance without any domain adaptation applied to the backbone.
+The cross-domain baseline serves as the primary reference point
+against which subsequent transfer techniques are compared.
+For further comparison, the model is also evaluated with just
+a Kinetics-400 pretrained backbone and fine-tuned end-to-end
+trained heads on the target dataset. This allows for an assessment
+of how much the model benefits from supervised and unsuper-
+vised pretraining on the source dataset versus relying solely on
+generic video features in the backbone learned from Kinetics-400.
+The baseline achieves a CCC of 0.81 and -0.03 and MAE of
+0.07 and 0.23 on LASANA AND JIGSAWS, respectively, for the
+in-domain target training and evaluation. The LASANA results
+align with results from the original study. However, results on
+JIGSAWS are shockingly low.
+To address whether the underlying issue was with the model or
+the dataset, the model was extensively tested with different hy-
+perparameters including loss, early stopping schemes, normaliza-
+tion augmentations – even leaving out aumentations altogether,
+seeds, splits, and learning rates. Model alterations were also
+tested by excluding the additional duration features and exclud-
+ing the LSTM layers in the head. All trials resulted in similar re-
+sults on the JIGSAWS dataset, leaving us to assume that the issue
+seems to be an underlying aspect of the JIGSAWS dataset itself.
+This is analysed further in the Discussion section (5). Therefore,
+the results and their interpretation must be regarded critically
+within this context.
+Supervised Training Study To investigate whether minimal
+interventions can improve cross-domain transfer without major
+architectural changes, Adaptive Sharpness-Aware Minimization
+(ASAM) is employed during training. ASAM has been shown to
+improve generalization across heterogeneous data distributions
+in federated learning settings [33]. The hypothesis is that train-
+ing toward flat minima encourages the model to learn more
+generalizable visual representations, thereby improving transfer
+to a visually distinct domain and, by extension, to a different
+assessment scale.
+When predicting in domain on LASANA as well as for trans-
+fering between either datatset, the ASAM model’s performance
+is slightly lower than the Supervised model. For the in-domain
+performance, this is likely attributable to the flatter minima op-
+timization provoked by the ASAM technique, causing the model
+to not quite reach optimum performance with hopes of better
+generalizability. Overall transfer remains limited; the addition of
+ASAM does not seem to give much of a benefit.
+The supervised ablation results show that ASAM does not mean-
+ingfully improve transfer performance in either direction, sug-
+gesting that flat minima optimization alone is insufficient to
+address the domain gap between the two scales. Though con-
+clusions from JIGSAWS evaluation are limited by annotation
+inconsistencies in the dataset. Given that lightweight training-
+time interventions such as ASAM do not address the observed
+transfer asymmetry, and that the challenging transfer direction
+(LASANA to JIGSAWS) may benefit from stronger representation
+learning, this motivates the exploration of pretraining strategies
+that explicitly encourage the learning of domain-agnostic visual
+representations.
+Self-Supervised and Contrastive Pretraining The hypothe-
+sis for this set of experiments is that by learning visual repre-
+sentations that are invariant to appearance differences through
+pretraining, the model can better disentangle domain-specific vi-
+sual characteristics from skill-relevant features. Self-supervised
+pretraining has been shown to produce more transferable and
+domain-agnostic representations, as the learned features are not
+tied to task-specific labels from a single domain [34, 35]. When
+subsequently finetuned for skill assessment on the target dataset,
+such a model may more effectively focus on the skill domain
+rather than being confounded by visual domain shift.
+Two
+distinct
+pretraining
+methods
+are
+compared.
+Pure
+augmentation-based SSL using VICReg loss has not yet been
+extensively explored in the surgical skill assessment domain,
+offering a novel perspective. Augmentation-based contrastive
+learning using triplet margin loss builds on existing research in
+skill assessment and visual domain transfer but introduces a
+twist through its augmentation strategy.
+A seen in Table 1, the in-domain CL approach performs on par
+with the end-to-end trained Supervised model. When transfering
+from LASANA to JIGSAWS, both SSL and CL methods achieve
+better results than the fully supervised methods.
+In Table 2, in-domain evaluation seems to perform better than the
+baseline with SSL achieving significantly better results than both
+the Supervised and the CL approaches. However as stated previ-
+ously, these interpretations must be considered with care. When
+transfering to LASANA, both SSL and CL perform below the Su-
+pervised cross-domain model as well as the in-domain models for
+LASANA. Although, the SSL JIGSAWS-LASANA cross-domain
+model has a slightly better performance than the in-domain
+LASANA SSL model.
+5 of 10
+
+T A B L E 1 | This table shows the test set results of the models pretrained on the LASANA datset. The middle and right columns show the results of
+the finetuned heads using the respective dataset in the column header. All values are given as the mean of three trials with the standard deviation in
+parentheses.
+LASANA
+JIGSAWS
+Model
+CCC
+MAE
+CCC
+MAE
+Kinetics
+0.78 (0.03)
+0.07 (0.007)
+-
+-
+Supervised
+0.81 (0.01)∗
+0.07 (0.004)∗
+0.08 (0.08)
+0.16 (0.011)
+ASAM
+0.74 (0.04)∗
+0.07 (0.004)∗
+0.06 (0.04)
+0.18 (0.012)
+SSL
+0.78 (0.06)
+0.07 (0.012)
+0.09 (0.09)
+0.19 (0.006)
+CL
+0.80 (0.01)
+0.07 (0.001)
+0.20 (0.06)
+0.16 (0.004)
+∗End to end trained model.
+T A B L E 2 | This table shows the test set results of the models pretrained on the JIGSAWS datset. The middle and right columns show the results
+of the finetuned heads using the respective dataset in the column header. All values are given as the mean of three trials with the standard deviation in
+parentheses.
+JIGSAWS
+LASANA
+Model
+CCC
+MAE
+CCC
+MAE
+Kinetics
+0.17 (0.01)
+0.19 (0.06)
+-
+-
+Supervised
+-0.03 (0.08)∗
+0.23 (0.012)∗
+0.80 (0.01)
+0.07 (0.002)
+ASAM
+0.22 (0.01)∗
+0.18 (0.009)∗
+0.79 (0.05)
+0.07 (0.004)
+SSL
+0.22 (0.05)
+0.18 (0.012)
+0.79 (0.02)
+0.07 (0.004)
+CL
+0.05 (0.02)
+0.18 (0.003)
+0.77 (0.04)
+0.07 (0.006)
+∗End to end trained model.
+5
+Discussion
+The central finding of these results is a pronounced asymmetry
+in cross-dataset skill transfer most likely attributable to the dis-
+crepancies within the JIGSAWS dataset. Backbones pretrained
+on JIGSAWS and transferred to LASANA achieve CCC values be-
+tween 0.77 and 0.80 (Table 2, right columns), closely matching
+the LASANA end-to-end Supervised baseline of 0.81 (Table 1).
+This consistency holds across all four methods, with standard
+deviations of 0.01 to 0.05, indicating that the transfer is both ef-
+fective and stable regardless of pretraining strategy. Notably, even
+the Supervised model, trained end-to-end on only ∼70 JIGSAWS
+videos, produces a backbone that supports near-baseline skill pre-
+diction when transfering to LASANA. These results suggests that
+spatiotemporal features relevant to surgical skill can be extracted
+from a small robotic surgery dataset and applied successfully in a
+visually distinct laparoscopic domain, provided the target dataset
+offers sufficient well-annotated data for head training. However,
+this interpretation must be considered with care.
+The reverse direction produces a starkly different outcome. Trans-
+fer from LASANA to JIGSAWS (Table 1, right columns) yields
+CCC values of only 0.06 to 0.20. At first glance, this asymmetry
+might suggest that features learned on laparoscopic box trainer
+data simply do not generalize to robotic surgery. However, inspec-
+tion of the JIGSAWS end-to-end baselines (Table 2, left columns)
+reveals that this interpretation is insufficient. The Supervised
+model trained and evaluated entirely on JIGSAWS achieves a
+CCC of -0.03 (± 0.08), indicating performance below chance
+level. Even the best-performing baseline methods (ASAM and
+SSL) reach only a CCC of 0.22. The inability to predict OSATS/-
+GRS scores is therefore not specific to the transfer condition but
+reflects a fundamental difficulty in learning meaningful skill rep-
+resentations from JIGSAWS under a held-out test set protocol as
+used in this work.
+A further observation reinforces this point. MAE values on JIG-
+SAWS remain relatively compressed across all conditions (0.16
+to 0.19 for transfer, 0.18 to 0.23 for baselines), while CCC values
+fluctuate. Since CCC captures both correlation and agreement
+in relative ordering while MAE reflects only absolute error mag-
+nitude, this pattern suggests that models can approximate the
+general range of scores but fail to reproduce their rank structure.
+This is precisely what would be expected if the ground truth an-
+notations themselves lack a consistent ordering with respect to
+the visual features that encode actual skill differences.
+The consistently poor results on JIGSAWS across all conditions,
+both transfer and baseline, raised the question of whether the
+cause was model-related or dataset-related. Extensive testing
+was conducted, including hyperparameter searches, architectural
+modifications, and training protocol adjustments. None of these
+interventions produced meaningful improvement, effectively rul-
+ing out model-side explanations. This prompted a closer exami-
+nation of the JIGSAWS annotation structure itself.
+A review of individual JIGSAWS annotations revealed troubling
+inconsistencies: certain videos from participants classified as ex-
+perts receive unexpectedly low GRS and OSATS scores, while
+some novice-level participants achieve scores comparable to or
+exceeding those of more experienced operators. Overall, the dis-
+tributions of GRS do not reflect a clear modularity in skill, as
+observed in Figure 2. These patterns directly explain the poor
+CCC values observed across all JIGSAWS conditions in this study:
+if the ground truth annotations lack consistent rank ordering
+with respect to actual skill, models cannot learn to reproduce
+such ordering regardless of backbone quality or pretraining strat-
+egy. The relatively stable MAE values (0.16 to 0.19 for transfer,
+0.18 to 0.23 for baselines) compared to near-zero CCC values con-
+firm this interpretation, as models approximate the general score
+range but fail to capture meaningful relative differences.
+6 of 10
+Wiley’s IET Healthcare Technology Letters, 202x
+
+F I G U R E 2 | Distributions of the maximum normalized GRS com-
+pared to the self-proclaimed skill level based on the number of hours
+of experience. Boxplots are divided by quartiles; the mean is separately
+plotted.
+These observations are not isolated to the present work. Hen-
+dricks et al. [22] performed the first statistical analysis of the
+JIGSAWS dataset and found that operator performance is un-
+related to training hours with high statistical significance (p <
+0.005), with GRS distributions across NIE classes (Novice, Inter-
+mediate, Expert) showing substantial overlap and inconsistent
+ordering across tasks. Their analysis supports the hypothesis that
+prior works achieving high NIE classification accuracy under
+the typically reported LOSO protocols may have been recovering
+participant-specific patterns rather than generalizable skill repre-
+sentations. Critically, however, Hendricks et al. also found that
+robot-side kinematic indicators, particularly acceleration profiles,
+do correlate with GRS across tasks. This suggests that meaningful
+skill variation exists among the participants, but the OSATS/GRS
+labels do not reliably capture it in a way that vision-based super-
+vised learning can exploit under rigorous evaluation conditions.
+JIGSAWS has served as a foundational benchmark for nearly a
+decade, enabling significant progress in automated surgical skill
+assessment through its public availability, standardized tasks, and
+multimodal data. The results presented here do not diminish
+its historical contributions. However, the standard LOSO cross-
+validation protocol may have masked these annotation issues by
+allowing models to exploit participant-specific patterns across re-
+peated trials. The held-out, participant-disjoint protocol used in
+the present study removes this potential source of data leakage
+and exposes the underlying label limitations. This also means
+that absolute performance numbers reported here are not di-
+rectly comparable to published JIGSAWS benchmarks; the focus
+remains on relative performance across transfer conditions. A
+thorough re-evaluation of the JIGSAWS annotations, potentially
+involving multiple independent raters and correlation with objec-
+tive kinematic metrics, would be a valuable contribution but falls
+beyond the scope of this work.
+Beyond the dataset discrepancies, further discussion points ex-
+ist. The asymmetry in dataset size (103 vs. 314 videos; 8 vs. 70
+participants) interacts with the annotation quality issue in a way
+that could have influence on the directionality of transfer suc-
+cess. When transferring to LASANA, even a backbone trained
+on JIGSAWS’s small and potentially noisy data produces useful
+features, because the LASANA target provides sufficient well-
+structured training data from a diverse participant pool for the
+heads to learn stable GOALS predictions. The quality and scale
+of the target dataset effectively compensate for source limitations,
+evidenced by the tight clustering of all transfer methods around
+CCC 0.77 to 0.80 on LASANA (Table 2). Conversely, when trans-
+ferring to JIGSAWS, even a backbone pretrained on the larger and
+better-structured LASANA corpus cannot overcome annotation
+inconsistencies in the target. The heads are fine-tuned on labels
+that may not reliably encode skill differences, and the small num-
+ber of training samples available after the participant-disjoint
+split (approximately 70 videos from 5 participants) leaves mini-
+mal room for the heads to learn robust mappings even if the labels
+were perfectly consistent. The combination of small sample size
+and questionable label quality creates conditions under which it
+is difficult for a pretraining strategy to succeed.
+Two additional factors complicate cross-dataset transfer, though
+they are difficult to fully disentangle from the annotation and
+sample size issues. The visual domains differ substantially: JIG-
+SAWS captures the daVinci system’s endoscopic view with robotic
+instruments, while LASANA presents standard laparoscopic in-
+struments in a box trainer. Camera perspectives, instrument ap-
+pearance, and background all differ. Additionally, OSATS and
+GOALS assess overlapping but distinct skill constructs: OSATS
+emphasizes categories such as Respect for Tissue and Overall
+Performance, while GOALS targets Depth Perception and Biman-
+ual Dexterity. The strong JIGSAWS-to-LASANA transfer (CCC
+0.77 to 0.80) demonstrates that neither the visual domain gap
+nor the skill concept mismatch poses an insurmountable bar-
+rier when the target dataset is adequate. The backbone appears
+to capture spatiotemporal patterns that seem to carry relevance
+across visual domains and assessment frameworks. Whether the
+reverse failure reflects these gaps or primarily the JIGSAWS an-
+notation issues cannot be definitively resolved without access to
+a re-annotated or substantially expanded version of JIGSAWS.
+SSL and contrastive learning (CL) were hypothesized to produce
+more domain-agnostic features by avoiding skill-label supervi-
+sion during backbone training. The results offer partial support
+for this hypothesis. In the LASANA-to-JIGSAWS direction, CL
+achieves the highest transfer CCC (0.20 ± 0.06), more than dou-
+bling the performance of supervised methods (Supervised: 0.08,
+ASAM: 0.06). This suggests that label-free pretraining may re-
+duce overfitting to source-domain annotation idiosyncrasies and
+produce representations that are somewhat more amenable to
+cross-domain head training. However, even this best-case trans-
+fer result remains far below useful predictive performance, con-
+strained by the same JIGSAWS-side limitations addressed pre-
+viously. Additionally given the uncertainties in the JGISAWS
+annotations, it cannot be definitively concluded whether these re-
+sults are due to the architectural differences. In the JIGSAWS-to-
+LASANA direction, all methods converge to CCC values between
+0.77 and 0.80, with no meaningful separation between supervised
+and self-supervised pretraining. This convergence indicates that
+when the target dataset is well-structured and sufficiently large,
+pretraining strategy matters less than the availability of qual-
+ity target labels. The backbone need only provide a reasonable
+spatiotemporal feature space; the heads handle the skill-specific
+mapping.
+A conceptual question remains regarding what these frozen back-
+bones encode. If the backbone is not trained on skill labels, skill-
+discriminative capacity must either emerge incidentally from
+learning general spatiotemporal features that happen to correlate
+7 of 10
+
+with skill (e.g., motion smoothness, economy of movement, tis-
+sue interaction) or be learned entirely by the task-specific heads.
+To disentangle these contributions, a control experiment was con-
+ducted using a backbone pretrained on Kinetics, a large-scale
+action recognition dataset with no surgical or skill-related con-
+tent, with heads trained directly on each target dataset. This
+control achieves a CCC of 0.78 on LASANA (Table 1) and 0.17
+(Table 2) on JIGSAWS. The LASANA result is particularly infor-
+mative: a backbone with no exposure to surgical data produces
+skill predictions nearly indistinguishable from those achieved by
+JIGSAWS pretrained backbones (CCC 0.77 to 0.80, Table 2) and
+closely approaching the end-to-end Supervised baseline (CCC
+0.81, Table 1). This indicates that the majority of skill-predictive
+capacity resides in the task-specific heads rather than the back-
+bone, and that general spatiotemporal visual features learned
+from any sufficiently large video corpus provide a representa-
+tional basis adequate for downstream skill assessment when the
+target dataset is well-structured and sufficiently annotated.
+However, a subtle but consistent signal suggests that skill-
+supervised pretraining contributes something beyond generic
+visual encoding. The Supervised model pretrained end-to-end on
+JIGSAWS with skill labels achieves a CCC of 0.80 when trans-
+ferred to LASANA, marginally outperforming the Kinetics con-
+trol (CCC 0.78). While this difference is small, it suggests that
+explicit optimization on skill annotations shapes the backbone’s
+feature space in ways that are at least partially transferable across
+datasets and assessment scales. End-to-end skill training may
+encourage the backbone to emphasize features beyond visual as-
+pects, providing a modest but real advantage over representations
+trained purely on action classification. At the same time, the nar-
+row margin between the Kinetics control and surgical-domain
+pretraining indicates that most of what a 3D CNN learns for
+generic action recognition already captures the motion dynamics
+relevant to skill discrimination, tempering the practical necessity
+of domain-specific pretraining.
+These observations carry practical implications for the field. If
+task-specific heads carry the primary skill-learning burden and
+general spatiotemporal backbones provide a sufficient represen-
+tational foundation, then expensive surgical-domain pretraining
+may not be strictly necessary for building skill assessment sys-
+tems, provided sufficient well-annotated target data is available.
+This could lower the barrier to deploying automated skill as-
+sessment in new surgical domains where large-scale pretraining
+corpora do not yet exist, shifting the bottleneck from feature learn-
+ing to annotation quality and dataset design. That said, these
+conclusions must be regarded with appropriate caution. The Ki-
+netics control on JIGSAWS (CCC 0.17) falls within the same range
+as most transfer methods (CCC 0.06 to 0.20), which further rein-
+forces that poor JIGSAWS performance is driven by annotation-
+level issues rather than feature quality. However, this also means
+that the JIGSAWS side of the experiment cannot meaningfully
+contribute to validating or refuting claims about what the back-
+bone encodes. Without reliable ground truth on at least one end
+of the bidirectional transfer, conclusions about the relative con-
+tributions of backbone and heads rest primarily on the LASANA
+results alone. While the LASANA findings are internally consis-
+tent and supported by a substantially larger and better-structured
+dataset, the absence of confirmatory evidence from the reverse di-
+rection limits the strength of these interpretations. A replication
+of this analysis on additional well-annotated datasets would be
+necessary to establish these conclusions more firmly.
+6
+Conclusion
+This work investigated bidirectional skill transfer between JIG-
+SAWS and LASANA, two surgical video datasets differing in
+visual domain, assessment framework, and scale. The results
+demonstrate that cross-dataset skill transfer is feasible and ef-
+fective when the target dataset is sufficiently large and well-
+annotated: backbones pretrained on JIGSAWS achieved CCC
+values of 0.77 to 0.80 on LASANA, closely matching the end-
+to-end baseline of 0.81. This finding supports the existence of
+generalizable spatiotemporal skill representations that transcend
+specific visual domains and assessment scales. However, trans-
+fer to JIGSAWS failed consistently across all methods, including
+end-to-end baselines trained directly on the dataset. This fail-
+ure aligns with the statistical analysis by Hendricks et al. [22],
+who demonstrated that GRS scores in JIGSAWS lack a consis-
+tent relationship with operator experience levels. These findings
+suggest that the near-decade-old gold standard warrants critical
+re-examination, particularly as the field moves toward more rigor-
+ous evaluation protocols that expose annotation inconsistencies
+previously masked by cross-validation schemes.
+The control experiments using a Kinetics-pretrained backbone
+further revealed that surgical-domain pretraining may not be
+strictly necessary for skill assessment. A generic action recog-
+nition backbone achieved a CCC of 0.78 on LASANA, nearly
+matching all surgical-domain transfer methods. This indicates
+that the task-specific heads carry the majority of the skill-learning
+burden, while the backbone need only provide adequate spa-
+tiotemporal visual features. From a practical standpoint, this
+lowers the barrier to deploying skill assessment systems in new
+surgical domains, as costly domain-specific pretraining and end-
+to-end training on large surgical corpora may be replaceable by
+lightweight head training on well-annotated target data, reducing
+infrastructure requirements for clinical adoption.
+Future work should validate these findings on additional well-
+annotated surgical skill datasets to confirm the generalizability
+of both the transfer approach and the head-driven skill learn-
+ing observed here. Equally important is a community-level effort
+toward revisiting assuptions of established baselines as well as
+establishing larger, rigorously annotated benchmarks to support
+robust evaluation under held-out test set protocols, ensuring that
+reported advances in automated skill assessment reflect genuine
+predictive capability rather than artifacts of dataset structure.
+Author Contributions
+Hanna Hoffmann: Conceptualization, Investigation, Methodol-
+ogy, Project Administration, Software, Validation, Formal anal-
+ysis, Investigation, Writing - Original Draft, Writing - Review
+& Editing, Visualization. Felix von Bechtolsheim: Writing - Re-
+view & Editing Stefanie Speidel: Conceptualization, Funding ac-
+quisition, Resources, Supervision, Writing - Review & Editing.
+Rebecca Hisey: Investigation, Methodology, Software, Validation,
+Writing - Review & Editing, Supervision.
+8 of 10
+Wiley’s IET Healthcare Technology Letters, 202x
+
+Financial Disclosure
+The authors would like to thank the Federal Ministry of Research,
+Technology, and Space (BMFTR) for its support as part of the
+research program Communication Systems “Souverän. Digital.
+Vernetzt.”. Joint project 6G-life, project identification number:
+16KIS2413K
+Funded by the German Research Foundation (DFG, Deutsche
+Forschungsgemeinschaft) as part of Germany’s Excellence Strat-
+egy - EXC 2050/2 - Project ID 390696704 - Cluster of Excellence
+“Centre for Tactile Internet with Human-in-the-Loop” (CeTI) of
+TUD Dresden University of Technology.
+Conflicts of Interest
+No conflicts to declare.
+References
+1.
+Neal E. Seymour, Anthony G. Gallagher, Sanziana A. Roman,
+Michael K. O’Brien, Vipin K. Bansal, Dana K. Andersen,, and
+Richard M. Satava.
+“Virtual reality training improves operat-
+ing room performance: results of a randomized, double-blinded
+study.” . Annals of Surgery 236, no. 4 (2002): 458–463.
+2.
+Chukwuka Elendu, Dependable C Amaechi, Alexander U
+Okatta, Emmanuel C Amaechi, Tochi C Elendu, Chiamaka P
+Ezeh,, and Ijeoma D Elendu. “The impact of simulation-based
+training in medical education: A review.” . Medicine 103, no. 27
+(2024): e38813.
+3.
+JA Martin, Glenn Regehr, Richard Reznick, Helen Macrae, John
+Murnaghan, Carol Hutchison,, and M Brown. “Objective struc-
+tured assessment of technical skill (OSATS) for surgical resi-
+dents.” . British journal of surgery 84, no. 2 (1997): 273–278.
+4.
+Melina C. Vassiliou, Liane S. Feldman, Christopher G. Andrew,
+Simon Bergman, Karen Leffondré, Donna Stanbridge,, and Ger-
+ald M. Fried.
+“A global assessment tool for evaluation of
+intraoperative laparoscopic skills.” . The American Journal of
+Surgery 190, no. 1 (2005): 107–113.
+5.
+John D. Birkmeyer, Jonathan F. Finks, Amanda O’Reilly, Mary
+Oerline,, and et al.. “Surgical Skill and Complication Rates after
+Bariatric Surgery.” . New England Journal of Medicine 369, no.
+15 (2013): 1434–1442.
+6.
+Kamran Ahmed, Danilo Miskovic, Ara Darzi, Thanos Athana-
+siou,, and George B. Hanna. “Observational tools for assessment
+of procedural skills: a systematic review.” . The American Journal
+of Surgery 202, no. 4 (2011): 469–480.e6.
+7.
+Kyle Lam, Junhong Chen, Zeyu Wang, Fahad M. Iqbal, Ara
+Darzi, Benny Lo, Sanjay Purkayastha,, and James M. Kinross.
+“Machine learning for technical skill assessment in surgery: a
+systematic review.” . npj Digital Medicine 5, no. 1.
+8.
+Marc Levin, Tyler McKechnie, Shuja Khalid, Teodor P.
+Grantcharov,, and Mitchell Goldenberg. “Automated Methods
+of Technical Skill Assessment in Surgery: A Systematic Review.”
+. Journal of Surgical Education 76, no. 6 (2019): 1629–1639.
+9.
+Romina Pedrett, Pietro Mascagni, Guido Beldi, Nicolas Padoy,,
+and Joël L. Lavanchy.
+“Technical skill assessment in mini-
+mally invasive surgery using artificial intelligence: a systematic
+review.” . Surgical Endoscopy 37, no. 10 (2023): 7412–7424.
+10.
+Malik Benmansour, Abed Malti,, and Pierre Jannin.
+“Deep
+neural network architecture for automated soft surgical skills
+evaluation using objective structured assessment of technical
+skills criteria.” .
+International Journal of Computer Assisted
+Radiology and Surgery 18, no. 5 (2023): 929–937.
+11.
+Burçin Buket Oğul, Matthias Gilgien,, and Suat Özdemir. “Rank-
+ing surgical skills using an attention-enhanced Siamese network
+with piecewise aggregated kinematic data.” . International Jour-
+nal of Computer Assisted Radiology and Surgery 17, no. 6 (2022):
+1039–1048.
+12.
+Fatemeh Rashidi Fathabadi, Janos L. Grantner, Saad A. She-
+brain,, and Ikhlas Abdel-Qader.
+“Surgical Skill Assessment
+System Using Fuzzy Logic in a Multi-Class Detection of La-
+paroscopic Box-Trainer Instruments.” . Conference Proceedings -
+IEEE International Conference on Systems, Man and Cybernetics
+(2021): 1248–1253.
+13.
+Joël L. Lavanchy, Joel Zindel, Kadir Kirtac, Isabell Twick, Enes
+Hosgor, Daniel Candinas,, and Guido Beldi.
+“Automation of
+surgical skill assessment using a three-stage machine learning
+algorithm.” . Scientific Reports 11, no. 1 (2021): 1–9.
+14.
+Aviad Lazar, Gideon Sroka,, and Shlomi Laufer.
+“Automatic
+assessment of performance in the FLS trainer using computer
+vision.” . Surgical Endoscopy 37, no. 8 (2023): 6476–6482.
+15.
+Dimitrios Anastasiou, Yueming Jin, Danail Stoyanov,, and Evan-
+gelos Mazomenos. “Keep Your Eye on the Best: Contrastive Re-
+gression Transformer for Skill Assessment in Robotic Surgery.” .
+IEEE Robotics and Automation Letters 8, no. 3 (2023): 1755–1762.
+16.
+Hanna Hoffmann, Isabel Funke, Philipp Peters, Danush Kumar
+Venkatesh, Jan Egger, Dominik Rivoir, Rainer Röhrig, Frank
+Hölzle, Sebastian Bodenstedt, Marie-Christin Willemer, Ste-
+fanie Speidel,, and Behrus Puladi.
+“AIxSuture: vision-based
+assessment of open suturing skills.” .
+International Journal
+of Computer Assisted Radiology and Surgery 19, no. 6 (2024):
+1045–1052.
+17.
+Dani Kiyasseh, Runzhuo Ma, Taseen F. Haque, Brian J. Miles,
+Christian Wagner, Daniel A. Donoho, Animashree Anandku-
+mar,, and Andrew J. Hung. “A vision transformer for decoding
+surgeon activity from surgical videos.” .
+Nature Biomedical
+Engineering 7, no. 6 (2023): 780–796.
+18.
+Hawa Hamza, Dehlela Shabir, Omar Aboumarzouk, Abdulla Al-
+Ansari, Khaled Shaban,, and Nikhil V. Navkar.
+“Automated
+skills assessment in open surgery: A scoping review.” . Engineer-
+ing Applications of Artificial Intelligence 153 (2025): 110893.
+19.
+Yixin Gao, S. Swaroop Vedula, Carol E. Reiley, Narges Ahmidi,
+Balakrishnan Varadarajan, Henry C. Lin, Lingling Tao, Luca
+Zappella, Benjamín Béjar, David D. Yuh, Chi Chiung Grace
+Chen, René Vidal, Sanjeev Khudanpur,, and Gregory D. Hager.
+2014.
+“The JHU-ISI Gesture and Skill Assessment Working
+Set (JIGSAWS): A Surgical Activity Dataset for Human Motion
+Modeling.” In Modeling and Monitoring of Computer Assisted
+Interventions (M2CAI) – MICCAI Workshop, Modeling and Mon-
+itoring of Computer Assisted Interventions (M2CAI) – MICCAI
+Workshop.
+20.
+Isabel Funke, Sebastian Bodenstedt, Felix von Bechtolsheim,
+Florian Oehme, Michael Maruschke, Stefanie Herrlich, Jürgen
+Weitz, Marius Distler, Sören Torge Mees,, and Stefanie Speidel.
+2026. “A benchmark for video-based laparoscopic skill analysis
+and assessment.” , arXiv:2602.09927.
+21.
+Narges Ahmidi, Lingling Tao, Shahin Sefati, Yixin Gao, Colin
+Lea, Benjamín Béjar Haro, Luca Zappella, Sanjeev Khudanpur,
+René Vidal,, and Gregory D. Hager.
+“A Dataset and Bench-
+marks for Segmentation and Recognition of Gestures in Robotic
+Surgery.” . IEEE Transactions on Biomedical Engineering 64, no.
+9 (2017): 2025–2041.
+22.
+Antonio Hendricks, Max Panoff, Kaiwen Xiao, Zhaoqi Wang,
+Shuo Wang,, and Christophe Bobda. “Exploring the Limitations
+and Implications of the JIGSAWS Dataset for Robot-Assisted
+Surgery.” . IEEE Robotics and Automation Letters 9, no. 11 (2024):
+9534–9541.
+23.
+Isabel Funke, Sören Torge Mees, Jürgen Weitz,, and Stefanie
+Speidel. “Video-based surgical skill assessment using 3D convo-
+lutional neural networks.” . International Journal of Computer
+Assisted Radiology and Surgery 14, no. 7 (2019): 1217–1225.
+24.
+Hanna Hoffmann, Setareh Bady, Claas de Boer, Max Kirchner,
+Jan Egger, Rainer Röhrig, Frank Hölzle, Lennart Johannes Gru-
+ber, Kunpeng Xie, Marlon Neuhaus, Victor Alves, Guilherme
+Barbosa, Leonardo Barroso, João Carvalho, Hao Chen, Gabriella
+d’Albenzio, André Ferreira, Nuno Gomes, Yuichiro Hayashi,
+Kousuke Hirasawa, Rebecca Hisey, Seungjae Hong, Seoi Jeong,
+9 of 10
+
+Tiago Jesus, Daehong Kang, Satoshi Kasai, Shunsuke Kikuchi,
+Takayuki Kitasaka, Satoshi Kondo, Hyoun-Joong Kong, Young-
+bin Kong, Atsushi Kouno, Shlomi Laufer, Kyu Eun Lee, Bining
+Long, Nooshin Maghsoodi, Hiroki Matsuzaki, Evangelos Ma-
+zomenos, Ori Meiraz, Kensaku Mori, Marina Music, Masahiro
+Oda, Roi Papo, Jieun Park, Rafael Piexoto, Saeid Rezaei, Mar-
+iana Ribeiro, Soyeon Shin, Yang Shu, Idan Smoller, Danail
+Stoyanov, Yihui Wang, Xinkai Zhao, Sebastian Bodenstedt, Is-
+abel Funke, Stefanie Speidel,, and Behrus Hinrichs-Puladi. 2026.
+“OSS: Open Suturing Skills Vision-Based Assessment Challenge
+2024-2025.” , arXiv:2605.22200.
+25.
+Ziheng Wang, Andrea Mariani, Arianna Menciassi, Elena
+De Momi,, and Ann Majewicz Fey.
+“Uncertainty-Aware Self-
+Supervised Learning for Cross-Domain Technical Skill Assess-
+ment in Robot-Assisted Surgery.” . IEEE Transactions on Medical
+Robotics and Bionics 5, no. 2 (2023): 301–311.
+26.
+Zhiwei Gong, Bohua Wan, Jay N. Paranjape, Shameema Sikder,
+Vishal M. Patel,, and S. Swaroop Vedula. “Evaluating the gener-
+alizability of video-based assessment of intraoperative surgical
+skill in capsulorhexis.” .
+International Journal of Computer
+Assisted Radiology and Surgery 20, no. 11 (2025): 2231–2239.
+27.
+Dimitrios Anastasiou, Razvan Caramalau, Nazir Sirajudeen,
+Matthew Boal, Philip Edwards, Justin Collins, John Kelly, Ash-
+win Sridhar, Maxine Tran, Faiz Mumtaz, Nevil Pavithran, Nader
+Francis, Danail Stoyanov,, and Evangelos B. Mazomenos. “Ex-
+ploring Pre-training Across Domains for Few-Shot Surgical Skill
+Assessment.” .
+Data Engineering in Medical Imaging 16191
+(2025): 212–222.
+28.
+Dimitrios Anastasiou, Razvan Caramalau, Jialang Xu, Runlong
+He, Freweini Tesfai, Matthew Boal, Nader Francis, Danail Stoy-
+anov,, and Evangelos B. Mazomenos. 2026.
+“CoRe-DA: Con-
+trastive Regression for Unsupervised Domain Adaptation in
+Surgical Skill Assessment.” , arXiv:2603.29666.
+29.
+Timothy M. Kowalewski, Bryan Comstock, Robert Sweet, Cory
+Schaffhausen, Ashleigh Menhadji, Timothy Averch, Geoffrey
+Box, Timothy Brand, Michael Ferrandino, Jihad Kaouk, Bodo
+Knudsen, Jaime Landman, Benjamin Lee, Bradley F. Schwartz,
+Elspeth McDougall,, and Thomas S. Lendvay. “Crowd-Sourced
+Assessment of Technical Skills for Validation of Basic Laparo-
+scopic Urologic Skills Tasks.” .
+Journal of Urology 195, no. 6
+(2016): 1859–1865.
+30.
+Christoph Feichtenhofer 2020. “X3D: Expanding Architectures
+for Efficient Video Recognition.” , arXiv:2004.04730.
+31.
+Joao Carreira, and Andrew Zisserman. 2017. “Quo vadis, action
+recognition? a new model and the kinetics dataset.” In proceed-
+ings of the IEEE Conference on Computer Vision and Pattern
+Recognition, 6299–6308.
+32.
+Jia Deng, Wei Dong, Richard Socher, Li-Jia Li, Kai Li,, and Li Fei-
+Fei. 2009. “Imagenet: A large-scale hierarchical image database.”
+In 2009 IEEE conference on computer vision and pattern recogni-
+tion, 248–255. Ieee.
+33.
+Debora Caldarola, Barbara Caputo,, and Marco Ciccone. 2022.
+“Improving Generalization in Federated Learning by Seeking
+Flat Minima.” In Computer Vision – ECCV 2022: 17th European
+Conference, Tel Aviv, Israel, October 23–27, 2022, Proceedings,
+Part XXIII, 654–672.
+Berlin, Heidelberg, Computer Vision –
+ECCV 2022: 17th European Conference, Tel Aviv, Israel, October
+23–27, 2022, Proceedings, Part XXIII: Springer-Verlag.
+34.
+Linus Ericsson, Henry Gouk,, and Timothy M. Hospedales. 2021,
+June).
+“How Well Do Self-Supervised Models Transfer?.” In
+Proceedings of the IEEE/CVF Conference on Computer Vision
+and Pattern Recognition (CVPR), 5414–5423.
+Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR).
+35.
+Kaiming He, Haoqi Fan, Yuxin Wu, Saining Xie,, and Ross
+Girshick. 2020, June).
+“Momentum Contrast for Unsuper-
+vised Visual Representation Learning.” In IEEE/CVF Con-
+ference on Computer Vision and Pattern Recognition (CVPR),
+IEEE/CVF Conference on Computer Vision and Pattern Recog-
+nition (CVPR).
+10 of 10
+Wiley’s IET Healthcare Technology Letters, 202x

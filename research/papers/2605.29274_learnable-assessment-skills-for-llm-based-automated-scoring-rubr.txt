@@ -1,0 +1,1765 @@
+Learnable Assessment Skills for LLM-based Automated
+Scoring: Rubric Construction via Iterative Optimization
+Yun Wang1, Xin Xia2, Xuansheng Wu1, Xiaoming Zhai2,† and Ninghao Liu3,†
+1School of Computing, University of Georgia, Athens, GA, USA
+2AI4STEM Education Center, University of Georgia, Athens, GA, USA
+3The Hong Kong Polytechnic University, Hong Kong, China
+Abstract
+LLM-based automated scoring approaches near-human performance, but scaling to new tasks remains bottle-
+necked by the per-item human configuration of upstream stages such as rubric construction. Human experts
+bypass this bottleneck through evaluation heuristics developed over extensive practice. We ask whether LLMs
+can learn similar heuristics directly from scoring experience, and formalize this as the concept of assessment
+skills: item-independent natural-language procedural knowledge that guides LLMs through specific stages of the
+scoring workflow. Focusing on rubric construction as a first instantiation, we propose an iterative framework that
+decomposes a skill into a fixed scaffold and learnable item-agnostic rules, refining the rules through LLM-driven
+diagnosis of scoring errors and validation-gated selection. The framework requires no expert-written rubric. On
+all ten ASAP-SAS items, optimized skills substantially improve LLM-based scoring and frequently surpass the
+dataset-provided expert rubric. Cross-item transfer experiments further reveal that learned skills capture both
+generalizable and item-specific patterns.
+Keywords
+Automated scoring, rubric construction, LLM self-improvement, assessment skills, prompt optimization
+1. Introduction
+Large language models (LLMs) can score open-ended student responses with agreement close to human
+raters on many benchmark tasks [1, 2]. However, these systems do not scale well to new assessment
+items. For each new item, human experts must still configure several upstream stages, including task
+interpretation, rubric design, and evidence criteria [3]. This per-item setup, rather than the scoring
+model itself, is the main barrier to large-scale deployment. Human experts follow the same workflow,
+but they rarely start from scratch. They rely on prior experience and structured knowledge, such as
+rubrics and learning progressions, to interpret student responses and transfer scoring criteria across
+tasks. This reduces the effort required to score new items.
+Inspired by this, we ask whether LLMs can acquire and reuse similar knowledge for automated
+assessment. We define this knowledge as assessment skills: reusable, natural-language procedural
+knowledge that guides an LLM through a specific stage of the scoring workflow. Examples include
+deciding how to construct a rubric, how to identify evidence in a response, and how to generate feedback
+after scoring. We represent these skills in natural language so that they remain interpretable, inspectable,
+and reusable without model re-training.
+Among various assessment skills, this paper focuses on rubric construction as a pilot case. Rubrics
+define the scoring criteria and score boundaries for an assessment item, and their quality directly affects
+all downstream scoring decisions [4]. However, most existing rubrics are designed primarily for human
+raters. They often rely on qualitative expressions such as “partially correct” or “demonstrates basic
+understanding,” which assume commonsense reasoning of humans and flexible human judgment. LLMs
+interpret these descriptions less consistently and often produce systematic scoring errors when using
+†Corresponding author.
+$ Xiaoming.Zhai@uga.edu (X. Zhai); ninghliu@polyu.edu.hk (N. Liu)
+ 0009-0004-6611-0752 (Y. Wang); 0009-0009-1717-8511 (X. Xia); 0000-0002-7816-7658 (X. Wu); 0000-0003-4519-1931
+(X. Zhai); 0000-0002-9170-2424 (N. Liu)
+© 2026 This work is licensed under a “CC BY 4.0” license.
+
+the same rubrics [5]. Our experiments on all ten ASAP-SAS items show this mismatch clearly: on
+four items, using expert-authored rubrics for LLMs actually lowers scoring performance compared to
+providing no rubric at all. Meanwhile, adapting human-oriented rubrics for LLMs requires substantial
+manual effort and does not scale [6]. For entirely new tasks, no rubrics may be available at all. These
+limitations make automatic rubric construction skills both necessary and practically important.
+To address this problem, we propose an iterative optimization framework that learns rubric con-
+struction skills directly from scoring practice, without requiring any expert-written rubric as input. We
+decompose a skill into: (1) a fixed scaffold 𝑠0 shared across items; (2) a learnable set of item-agnostic
+rules ∆. The scaffold provides the basic procedure for rubric construction, while ∆captures refinements
+learned from scoring errors. A rubric is item-specific, but the skill that generates it is reusable across
+items. This allows optimization to operate at the strategy level rather than on a single rubric. At each
+iteration, the current skill generates a rubric for the target item, scores a batch of student responses,
+and compares the predictions with human labels. A diagnoser LLM analyzes the resulting errors and
+proposes an updated ∆. This loop converts discrepancies between model and human scores into the
+supervision signal, allowing the framework to bootstrap rubric construction skill from human scores.
+Our main contributions are as follows:
+1. We introduce the concept of assessment skills, a form of learnable natural-language procedural
+knowledge that guides LLMs through specific stages of the scoring workflow. This formulation
+reduces the per-item human configuration that current automated scoring systems depend on.
+2. We instantiate this concept for rubric construction and propose an iterative framework that learns
+rubric construction skills from scoring practice alone, without expert-written rubrics.
+3. We evaluate the framework on the ASAP-SAS dataset and show that optimized skills improve
+LLM-based scoring performance across most items, often outperforming expert-provided rubrics.
+Further analysis demonstrates that the learned skills exhibit partial cross-item transfer, indicating
+that they capture both generalizable and item-specific scoring patterns.
+2. Related Work
+LLM-based Automated Scoring.
+Recent work explores using LLMs to support the full grading
+pipeline, including rubric design, scoring, and post-grading review [7]. Among the stages of this
+pipeline, rubric quality has been shown to be particularly critical for scoring reliability [8]. Tang et
+al. [9] show that fine-grained, checklist-based rubrics yield higher LLM–human agreement than holistic
+ones in physics exams, highlighting the importance of rubric design for LLM scorers. Along this line,
+Chu et al. [10] optimize grading guidelines through self-reflection on scoring errors, and in subsequent
+work [11] further refine rubrics by decomposing misclassification patterns with a confusion matrix
+and applying targeted repairs to dominant error modes. Wei et al. [12] use question-specific rubrics
+as verifiable reward signals for reinforcement learning in open-ended question answering. Our work
+differs from these approaches in what is being optimized. Rather than optimizing a rubric or guideline
+for a specific item, we optimize the skill that generates them, keeping the skill itself item-agnostic.
+Self-Evolving LLMs.
+Our optimization process, in which an LLM iteratively learns from its own
+scoring errors, connects to a growing body of work on self-evolving LLMs. Reflexion [13] enables
+agents to learn from failures via verbal self-reflection, storing the reflections in an episodic memory
+and replaying them in subsequent trials. ExpeL [14] extracts reusable natural-language insights from
+accumulated agent experiences and retrieves relevant ones at inference time. Wang et al. [15] take a
+similar store-and-recall approach, but in the form of programmatic skills induced from agent trajectories.
+GEPA [16] and Feedback Descent [17] take a different route, directly optimizing the prompt or text
+artifact that is then applied to the task. Across these methods, the learned product is either applied
+directly or retrieved at inference time. Our optimization target is instead a skill that, given an item,
+generates a task-specific rubric, which then guides downstream scoring.
+
+Iterative Skill Optimization
+Initial Skill 𝒔𝟎
+Current Best Skill
+𝒔best
+Generate
+rubric
+Rubric
+1
+Score
+2
+Evaluation
+3
+Diagnose
+4
+Score train
+batch
+Prediction
+QWK𝑣𝑎𝑙𝑠𝑐𝑎𝑛𝑑
+> QWK𝑣𝑎𝑙𝑠𝑏𝑒𝑠𝑡
+Validation Gatekeeper 
+5
+Candidate Skill
+𝒔𝒄𝒂𝒏𝒅
+Validate on 𝓓𝒗𝒂𝒍
+Propose
+skill update
+Error
+statistics
+Reject
+Keep old best skill
+fail count + 1
+Yes
+No
+Early Stop
+No
+Yes
+fail count < 3
+Accept
+𝒔𝒃𝒆𝒔𝒕= 𝒔𝒄𝒂𝒏𝒅
+Reset fail count
+Human Scores
+Data Preparation
+Responses
+Questions
+Validation Set
+𝓓𝒗𝒂𝒍
+Held-out Test Set
+𝓓𝒕𝒆𝒔𝒕
+Train Batches 𝓓𝒕𝒓𝒂𝒊𝒏
+𝑩𝟏
+𝑩𝟐
+𝑩𝑻
+Figure 1: Overview of the iterative skill optimization framework. The system’s input includes human-scored
+student responses, an assessment item, and a human-authored initial skill 𝑠0. At each iteration, the current best
+skill generates a rubric (Step 1), which is used to score a training batch (Step 2). Predicted scores are compared
+against human scores to produce error statistics (Step 3), and a diagnoser identifies systematic error patterns
+and proposes an updated candidate skill (Step 4). A validation gatekeeper (Step 5) accepts the candidate only if
+it improves QWK on the validation set. Otherwise, the current best skill is retained. The process terminates via
+early stopping after three consecutive rejections or when all training batches have been used.
+3. Methodology
+3.1. Problem Formulation
+We consider the task of automated scoring, where the goal is to assign a score ˆ𝑦to a student response 𝑥
+for a given assessment item 𝑞. Each item has a discrete score range {0, 1, . . . , 𝐾} and a set of human-
+scored examples 𝒟= {(𝑥𝑖, 𝑦𝑖)}𝑚
+𝑖=1, where 𝑦𝑖denotes the human-assigned score for response 𝑥𝑖. For
+each assessment item 𝑞, scoring is typically guided by a rubric 𝑅, which defines the scoring criteria for
+𝑞and how those criteria map to scores. Given a rubric 𝑅, an LLM scorer assigns a score by checking
+the response against the rubric’s criteria, written as ˆ𝑦𝑖= LLMscore(𝑅, 𝑞, 𝑥𝑖).
+In this paper, we study the more realistic setting in which no effective LLM-ready rubric 𝑅can be
+assumed for a new item 𝑞. To enable scoring under this setting, we introduce an assessment skill 𝑠, a
+natural-language instruction that tells an LLM how to construct rubrics for new items rather than directly
+specifying any particular rubric. Given an item 𝑞, the skill 𝑠guides the LLM to generate an appropriate
+rubric 𝑅, written as 𝑅= LLMgen(𝑠, 𝑞), which is then used for scoring.
+We measure the effectiveness of a skill by the degree of agreement between human scores and the
+LLM-predicted scores produced under the rubric it generates. Formally, given a skill 𝑠, the predicted
+score for response 𝑥𝑖is ˆ𝑦(𝑠)
+𝑖
+= LLMscore(LLMgen(𝑠, 𝑞), 𝑞, 𝑥𝑖). We measure agreement using Quadratic
+Weighted Kappa (QWK), a standard metric for ordinal scoring agreement. The optimization objective is
+then to find the skill 𝑠* that maximizes QWK on a held-out validation set 𝒟val:
+𝑠* = arg max
+𝑠
+QWK({ˆ𝑦(𝑠)
+𝑖}, {𝑦𝑖}),
+(𝑥𝑖, 𝑦𝑖) ∈𝒟val.
+The objective above defines the optimization criterion, but not what parts of the skill should be
+allowed to change during optimization. If the optimizer is allowed to rewrite the entire skill, updates
+may overwrite the initial guidance that encodes human prior knowledge, such as assessment design
+principles, rather than only adding reusable refinements to it. We therefore decompose the skill into
+two components 𝑠= 𝑠0 ⊕∆. Here, 𝑠0 is a human-authored scaffold shared across all items, and ∆is a
+learned augmentation that extends 𝑠0 with rubric construction rules acquired through optimization.
+The form of 𝑠0 is flexible, with weaker scaffolds leaving more freedom for ∆, while stronger scaffolds
+encode more detailed workflows or domain-specific frameworks such as learning progressions.
+
+3.2. Iterative Skill Optimization
+Building on the decomposition introduced above, and with 𝑠0 fixed by design, the search for 𝑠* amounts
+to finding an effective ∆. Because ∆is an open-ended natural-language refinement rather than a
+differentiable parameter, we optimize it iteratively, using scoring errors as the supervision signal. The
+rationale is that disagreements between predicted and human scores reveal where the generated rubric
+failed to guide scoring, and these failures provide evidence for how ∆should be revised.
+To support this error-driven refinement process, the dataset 𝒟is split into a training set 𝒟train for
+proposing skill updates, a validation set 𝒟val for selecting skill updates, and a held-out test set 𝒟test for
+final evaluation. 𝒟train is further divided into non-overlapping batches {𝐵1, 𝐵2, . . . , 𝐵𝑇}. A different
+batch is used at each iteration to reveal different error patterns. Batch-based training can also reduce
+overfitting to individual responses and encourages general rules.
+Across iterations, we maintain the best ∆seen so far, denoted ∆best, and the corresponding best skill
+𝑠best = 𝑠0 ⊕∆best. The optimization begins with ∆best = ∅, so the initial best skill is simply 𝑠best = 𝑠0.
+We first evaluate this initial skill on 𝒟val to establish the reference QWK. At each iteration 𝑡, the system
+executes the following steps (illustrated in Figure 1).
+Step 1: Rubric Generation.
+The current best skill 𝑠best = 𝑠0 ⊕∆best is used to generate a rubric for
+the item 𝑞:
+𝑅𝑡= LLMgen(𝑠best, 𝑞) .
+(1)
+Step 2: Batch Scoring.
+The generated rubric 𝑅𝑡is used to score all responses in the current training
+batch 𝐵𝑡:
+ˆ𝑦𝑖= LLMscore(𝑅𝑡, 𝑞, 𝑥𝑖),
+∀𝑥𝑖∈𝐵𝑡.
+(2)
+For each response, the LLM scorer also produces a brief justification 𝑗𝑖explaining its decision. These
+justifications are critical for downstream diagnosis, because they allow the diagnoser to distinguish
+whether a scoring error stems from the rubric or from how the scorer used it.
+Step 3: Evaluation.
+Predicted scores are compared against human scores to produce error statistics,
+including overall accuracy, the distribution of over- and under-scoring, and confusion patterns between
+specific score levels (e.g., human 2 →predicted 3). We denote the set of mis-scored response indices in
+iteration 𝑡as ℰ𝑡, and collect the corresponding responses together with their justifications for diagnosis.
+Step 4: Diagnosis and Skill Update.
+The error statistics from Step 3 describe what went wrong but
+not why. The same confusion pattern may stem from different rubric flaws such as missing elements,
+ambiguous boundaries, or overly lenient wording, and each requires a different correction.
+To identify actionable root causes, the diagnoser receives the error statistics 𝒮𝑡, the mis-scored
+cases with their justifications {(𝑥𝑖, ˆ𝑦𝑖, 𝑦𝑖, 𝑗𝑖)}𝑖∈ℰ𝑡, the current skill 𝑠best, and the generated rubric 𝑅𝑡. It
+clusters the errors by underlying cause rather than surface-level symptoms, traces each cluster back to
+a specific gap or flaw in the current ∆, and finally outputs an updated ∆cand
+𝑡
+:
+∆cand
+𝑡
+= LLMdiag
+(︀
+𝑠best, 𝒮𝑡, 𝑅𝑡, {(𝑥𝑖, ˆ𝑦𝑖, 𝑦𝑖, 𝑗𝑖)}𝑖∈ℰ𝑡)
+(3)
+Crucially, the diagnoser is instructed to target its modifications at the skill level, identifying which
+rubric construction rules to add, remove, or revise, rather than proposing item-specific rubric edits.
+The updated ∆cand
+𝑡
+must remain content-free, that is, it may not reference any topic or detail from the
+current item, so that the learned rules remain transferable to new items.
+Step 5: Validation Gatekeeper.
+Since the diagnoser’s proposals are not guaranteed to improve
+scoring, a validation step is needed to prevent skill degradation. The candidate skill 𝑠𝑐𝑎𝑛𝑑= 𝑠0 ⊕∆cand
+𝑡
+
+is used to generate a new rubric and score 𝒟val. Let QWK(𝑠) denote the QWK obtained by using skill 𝑠
+to generate a rubric and score 𝒟val. The candidate is accepted if it exceeds the current best:
+∆best ←
+{︃
+∆cand
+𝑡
+if QWK(𝑠cand) > QWK(𝑠best)
+∆best
+otherwise
+(4)
+If accepted, ∆best is updated and the failure counter is reset. If rejected, ∆best is retained and the failure
+counter is incremented. The process terminates when all batches have been used or when validation
+performance has not improved for three consecutive rounds (early stopping).
+4. Experiments and Analysis
+Our experiments evaluate two questions. First, we evaluate whether an LLM can learn a skill to
+construct effective rubrics for an assessment item from scoring practice with human-scored responses
+only, without requiring an expert-written rubric. Here, the skill is learned and tested on the same item,
+measuring whether it can match or exceed an expert rubric (Sections 4.2–4.3). Second, we evaluate
+whether the learned skill is item-independent and transferable to unseen items by applying a skill
+optimized on one item directly to other items without further optimization (Section 4.4).
+4.1. Experimental Setup
+Dataset.
+We evaluate our framework on the Automated Student Assessment Prize Short Answer
+Scoring (ASAP-SAS) dataset, which contains 17,043 student responses across 10 short-answer items.
+Each item has a discrete score range (0–2 or 0–3) and includes a dataset-provided expert rubric. The
+number of responses per item ranges from approximately 1,300 to 1,800. For each item, we split the
+data into training (65%), validation (15%), and test (20%) sets using stratified sampling to preserve score
+distributions. The training set is further divided into non-overlapping batches of approximately 100
+responses each.
+Models.
+Our framework uses two LLMs in distinct roles. The scorer and generator is Qwen3.5-9B [18],
+served locally via vLLM [19] on two NVIDIA RTX A6000 GPUs (48GB each), with a context length of
+32,768 tokens and greedy decoding (temperature=0). The diagnoser is GPT-5.4 Thinking [20], accessed
+through the OpenAI API. This asymmetric design is intentional. The scorer is a smaller, cost-efficient
+model representative of what practitioners would deploy at scale, while the diagnoser is a stronger
+model whose reasoning capability is needed only during the offline optimization phase.
+Initial skill (𝑠0) variants.
+We experiment with three versions of the human-authored scaffold 𝑠0,
+varying in the level of detail provided:
+• Weak: a single-sentence instruction.
+• Medium: a brief paragraph identifying the key step.
+• Strong: a detailed five-step procedure covering task analysis, key element identification, score
+level definition, descriptor writing, and variation anticipation.
+All three variants are shared across all 10 items without modification. The full text of each variant is
+provided in Appendix A, and all prompt templates are provided in Appendix B.
+Scoring conditions.
+We compare four conditions: (1) w/o rubric: the scorer receives only the item
+and student response, with no rubric; (2) 𝑠0: the scorer uses a rubric generated by the initial skill
+before optimization; (3) 𝑠best: the scorer uses a rubric generated by the optimized skill at the end of
+optimization; and (4) expert rubric: the scorer uses the expert-crafted rubric provided with the dataset.
+
+Table 1
+Test QWK across 10 ASAP-SAS items. We compare four conditions: no rubric, initial skill (𝑠0), optimized
+skill (𝑠best), and expert rubric, for three 𝑠0 variants (weak, medium, strong). Bold: best per item;
+underline: second best.
+item
+w/o rubric
+weak 𝑠0
+weak 𝑠best
+medium 𝑠0
+medium 𝑠best
+strong 𝑠0
+strong 𝑠best
+w/ expert
+item 1
+0.698
+0.761
+0.793
+0.677
+0.779
+0.742
+0.775
+0.781
+item 2
+0.431
+0.574
+0.708
+0.477
+0.733
+0.519
+0.519
+0.642
+item 3
+0.397
+0.392
+0.469
+0.260
+0.473
+0.338
+0.448
+0.317
+item 4
+0.433
+0.348
+0.598
+0.525
+0.480
+0.420
+0.404
+0.405
+item 5
+0.690
+0.421
+0.670
+0.400
+0.643
+0.512
+0.663
+0.689
+item 6
+0.676
+0.703
+0.769
+0.705
+0.756
+0.646
+0.728
+0.708
+item 7
+0.143
+0.417
+0.469
+0.330
+0.407
+0.368
+0.427
+0.296
+item 8
+0.416
+0.377
+0.573
+0.339
+0.548
+0.359
+0.552
+0.463
+item 9
+0.591
+0.292
+0.567
+0.146
+0.656
+0.111
+0.575
+0.563
+item 10
+0.427
+0.260
+0.578
+0.293
+0.483
+0.315
+0.648
+0.620
+Weak
+Medium
+Strong
+(a) Optimization gain: (sbest
+s0) / s0
+set1
+set2
+set3
+set4
+set5
+set6
+set7
+set8
+set9
+set10
+ASAP-SAS item
++4.2%
++15.5%
++4.4%
++23.3%
++53.7%
++0.0%
++19.6%
++81.9%
++32.5%
++71.8%
+-8.6%
+-3.8%
++59.5%
++60.5%
++29.5%
++9.4%
++7.2%
++12.7%
++12.7%
++23.3%
++16.0%
++51.7%
++61.7%
++53.8%
++94.2%
++349.3%
++418.0%
++122.3%
++65.4%
++106.4%
+Weak
+Medium
+Strong
+(b) vs. expert rubric: (sbest
+expert) / expert
++1.5%
++0.1%
+-0.8%
++10.3%
++14.2%
+-19.2%
++47.9%
++49.2%
++41.3%
++47.7%
++18.5%
+-0.2%
+-2.8%
+-6.8%
+-3.8%
++8.6%
++6.8%
++2.8%
++58.8%
++37.5%
++44.3%
++23.5%
++18.4%
++19.2%
++0.7%
++16.5%
++2.1%
+-6.8%
+-22.1%
++4.5%
+(c) Expert rubric utility:
+(expert
+w/o rubric) / w/o rubric
++11.9%
++49.3%
+-20.2%
+-6.5%
+-0.1%
++4.7%
++107.0%
++11.3%
+-4.7%
++45.2%
+-150%
+-75%
++0%
++75% +150%
+-50%
+-25%
++0%
++25% +50%
+-100%
++0%
++100%
+Figure 2: Relative performance changes (%) across 10 ASAP-SAS items. (a) Optimization gain of 𝑠best over 𝑠0
+for each initial skill variant. (b) 𝑠best compared against the dataset-provided expert rubric. (c) Effect of the expert
+rubric relative to using no rubric. Relative changes are computed from the original unrounded QWK scores.
+Evaluation.
+We report Quadratic Weighted Kappa (QWK) on the held-out test set as the primary
+metric, consistent with the optimization objective. For items 1, 7, and 9, we run the optimization with
+three random seeds (42, 63, 168) to assess stability. For the remaining items, we report results with seed
+42. All reported test scores are computed using the final 𝑠best.
+Optimization details.
+The optimization uses early stopping with a patience of three consecutive
+rejections. In practice, most runs converge within 3–7 rounds. The diagnoser is prompted to follow a
+structured four-phase analysis (explore errors, cluster by cause, explain root causes, revise the skill)
+and is constrained to output only content-free rubric construction rules that do not reference any
+item-specific detail.
+4.2. Main Results
+Optimization consistently improves initial skills.
+Table 1 reports test QWK across all 10 items
+under four conditions (w/o rubric, 𝑠0, 𝑠best, w/ expert). For each of the 10 items, we optimize skills
+starting from three different 𝑠0 variants. This gives 30 optimized skills in total. Among them, 27 achieve
+higher QWK than their corresponding initial 𝑠0, with a median relative gain of 31% over 𝑠0 (Figure 2a).
+
+Optimized skills frequently outperform expert rubrics for LLM scoring.
+Across the 10 items,
+at least one optimized skill variant achieves the highest QWK in 9 items. The exception is item 5, where
+the no-rubric baseline is marginally higher. Figure 2b directly compares each optimized skill 𝑠best with
+the expert rubric, showing that most 𝑠best achieve higher QWK than the expert rubric, with a median
+gain of 7.7% over the expert rubric and particularly large gains on items 3, 4, and 7. These results suggest
+that the optimized skills produce rubrics that are better aligned with the LLM scorer. Figure 2c reveals
+that the expert rubrics themselves are not always beneficial for LLM-based scoring. For items 3, 4, 5,
+and 9, using the expert rubric actually degrades performance compared to providing no rubric at all.
+Recent work has shown that LLM scorers achieve higher reliability with fine-grained, checklist-based
+rubrics than with holistic scoring criteria [9]. The expert rubrics in ASAP-SAS were designed for human
+raters and rely on qualitative descriptors (e.g., “a thoughtful and thorough examination of the text”).
+Our optimization process, by contrast, learns to produce rubrics with explicit element definitions and
+concrete boundary rules, which is a format better suited to LLM-based scoring.
+Limitation: element-counting scaffolds on holistic items.
+The only two cases where optimization
+degrades performance (item 4 with medium 𝑠best and strong 𝑠best) share a common cause. Item 4 asks
+scorers to judge the degree of a student’s “critical stance,” which is a judgment about overall quality
+(holistic scoring). However, both the medium 𝑠0 and strong 𝑠0 encode an element-identification
+workflow: they instruct the LLM to list key elements and assign scores based on how many are present.
+Optimization tends to refine within this framework, tightening element definitions and sharpening
+boundaries, which effectively converts a holistic judgment task into an element-counting task. The
+confusion matrices support this interpretation. For the item 4 run initialized with medium 𝑠0, over-
+scoring errors (human 0 →predicted 1) drop from 51 to 9 after optimization, but under-scoring errors
+(human 1 →predicted 0) increase from 11 to 82. This suggests that the stricter element requirements
+reject responses that human raters credited for partial understanding. By contrast, weak 𝑠0 provides
+no procedural constraint, leaving the optimization free to explore different scoring strategies, and it
+produces the best result on item 4.
+4.3. Robustness Analysis
+The main results in Sections 4.2 report performance under a single data split per item. In this section,
+we examine whether those conclusions are stable under two sources of variation: changes in the data
+split (cross-seed stability) and stochasticity in the diagnoser (cross-run stability).
+Cross-seed stability.
+We conduct this analysis on items 1, 7, and 9, which represent different patterns
+of optimization behavior: modest gains near expert-rubric performance (item 1), consistent gains over
+the expert rubric (item 7), and large gains from low starting points (item 9). Each item is optimized with
+three seeds (42, 63, 168), varying the train/validation/test split. Across all three items, 𝑠best consistently
+outperforms its corresponding 𝑠0 regardless of seed. On item 1, the mean 𝑠best QWK across seeds
+is 0.785 (weak), 0.787 (medium), and 0.779 (strong), all approaching the expert rubric mean of 0.792,
+with standard deviations between 0.012 and 0.020. On item 7, all 𝑠best variants exceed the expert rubric
+by a substantial margin (mean 𝑠best: 0.430–0.457 vs. expert: 0.303). On item 9, the same pattern holds.
+Mean 𝑠best ranges from 0.578 to 0.606, compared to an expert rubric mean of 0.526.
+A particularly notable pattern emerges in the convergence of 𝑠0 variants after optimization. Before
+optimization, the spread across variants is large: on item 9, 𝑠0 ranges from 0.086 (strong) to 0.321 (weak),
+a gap of 0.235. After optimization, 𝑠best ranges from 0.578 to 0.606, narrowing the gap to 0.028. Item 1
+shows the same effect: 𝑠0 spread of 0.090 narrows to 0.008 after optimization. This suggests that the
+optimization can largely compensate for differences in initial skill quality.
+Cross-run stability.
+Since the diagnoser (GPT-5.4 Thinking) is a reasoning model for which tem-
+perature adjustments are not supported, and API outputs are not guaranteed to be fully deterministic,
+its outputs may vary across runs even with identical inputs. To quantify this effect, we run three
+
+independent optimizations on item 1 with seed 42. The standard deviation of 𝑠best across runs is 0.013
+(weak), 0.009 (medium), and 0.022 (strong), comparable in magnitude to the cross-seed variation. This
+suggests that diagnoser stochasticity is not a larger source of variance than the data split itself. However,
+individual runs can occasionally produce weaker results. One strong-variant run yields 𝑠best = 0.728, a
+slight degradation from 𝑠0 = 0.742, while the other two runs both improve to 0.775. This reinforces
+that the optimization outcome, while generally positive, is not guaranteed in every single run.
+4.4. Cross-Item Transfer
+We investigate whether the optimized ∆transfers across items by applying the 𝑠best learned on one
+item to all other items. Full results are provided in Appendix C.
+Transferred skills often improve over unoptimized 𝑠0 on the target item.
+When a skill optimized
+on one item is applied to a different item, 62–76% of such transfers show improvement over the target
+item’s unoptimized 𝑠0, with a median relative gain of 11–18% depending on the 𝑠0 variant. This suggests
+that ∆captures generally useful scoring rules, such as how to handle vague phrasings or when to
+merge overlapping elements, that remain effective on unseen items.
+Transferability increases with stronger scaffolds.
+However, transferred skills rarely match the
+performance of directly optimizing on the target item. An interesting gradient emerges across 𝑠0
+variants. With weak 𝑠0, only 3% of transfers match or exceed the target’s own 𝑠best; with medium, 16%;
+with strong, 27%. This suggests a trade-off between in-distribution performance and transferability.
+Weak 𝑠0 grants the optimization maximum freedom, enabling it to learn rules highly adapted to the
+source item. This is reflected in Table 1, where weak 𝑠best achieves the best or second-best QWK
+on 7 out of 10 items. However, these highly adapted rules are also the least portable. Strong 𝑠0, by
+contrast, constrains ∆to fine-grained adjustments within a fixed framework, yielding more modest
+in-distribution gains but more transferable rules.
+5. Conclusion and Discussion
+We introduced the concept of assessment skills as reusable, natural-language-encoded procedural
+knowledge that guides LLMs in executing specific stages of the scoring workflow. Focusing on rubric
+construction as an initial case study, we proposed an iterative optimization framework that decomposes
+the skill into a fixed human-authored scaffold 𝑠0 and a learnable refinement ∆, and iteratively learns
+∆through error diagnosis and validation gating. Experiments on 10 ASAP-SAS items show that the
+optimized skill 𝑠best achieves the highest QWK in 9 out of 10 items across all conditions, frequently
+surpassing the dataset-provided expert rubric. This improvement stems not from producing objectively
+superior rubrics, but from generating rubrics better suited to LLM-based scoring. The optimized skills
+produce rubrics with explicit element definitions and concrete boundary rules that LLMs can execute
+more consistently than qualitative descriptors designed for human raters.
+Several limitations point to directions for future work. First, the current 𝑠0 is built around an element-
+identification workflow, which does not fit holistic rubric types that evaluate responses as a matter of
+degree rather than by counting discrete elements. Extending the framework to support multiple rubric
+paradigms, or allowing the optimization to select an appropriate paradigm automatically, would broaden
+applicability. Second, cross-item transfer experiments show that while transferred skills outperform
+unoptimized 𝑠0 on new items in the majority of configurations, they fall short of direct optimization.
+The current setup evaluates only single-source transfer. Aggregating skills learned across many items
+to extract shared rules while filtering out item-specific patterns is a natural next step. Third, rubric
+construction is only one stage of the scoring workflow. Applying the same skill-optimization approach
+to other stages, such as evidence identification or feedback generation, remains unexplored.
+
+References
+[1] A. Pack, A. Barrett, J. Escalante, Large language models and automated essay scoring of english
+language learner writing: Insights into validity and reliability, Computers and Education: Artificial
+Intelligence 6 (2024) 100234.
+[2] C. Impey, M. Wenger, N. Garuda, S. Golchin, S. Stamer, Using large language models for auto-
+mated grading of student writing about science, International Journal of Artificial Intelligence in
+Education 35 (2025) 1825–1859.
+[3] F. Tang, W. Gao, L. Peng, J. Zhan, Agibench: a multi-granularity, multimodal, human-referenced,
+auto-scoring benchmark for large language models, in: International Symposium on Benchmarking,
+Measuring and Optimization, Springer, 2023, pp. 137–152.
+[4] M. Yamamoto, N. Umemura, H. Kawano, Automated essay scoring system based on rubric, in:
+International Conference on Applied Computing and Information Technology, Springer, 2017, pp.
+177–190.
+[5] M. Xue, X. Xiao, Y. Liu, M. Wilson, On the consistency of automatic scoring with large language
+models, Educational and Psychological Measurement (2026) 00131644261418138.
+[6] X. Xia, N. Yuruk, Y. Wang, X. Zhai, Using learning progressions to guide ai feedback for science
+learning, arXiv preprint arXiv:2603.03249 (2026).
+[7] W. Xie, J. Niu, C. J. Xue, N. Guan, Grade like a human: Rethinking automated assessment with
+large language models, in: Proceedings of the International Conference on Research in Adaptive
+and Convergent Systems, 2025, pp. 1–8.
+[8] Y. Wang, Z. Ding, X. Wu, S. Sun, N. Liu, X. Zhai, Autoscore: Enhancing automated scoring with
+multi-agent large language models via structured component recognition, in: Proceedings of the
+AAAI Conference on Artificial Intelligence, volume 40, 2026, pp. 40898–40906.
+[9] X. Tang, G. A. Ambrose, Y. Cheng, Designing reliable llm-assisted rubric scoring for constructed
+responses: Evidence from physics exams, arXiv preprint arXiv:2604.12227 (2026).
+[10] Y. Chu, H. Li, K. Yang, H. Shomer, H. Liu, Y. Copur-Gencturk, J. Tang, A llm-powered automatic
+grading framework with human-level guidelines optimization, arXiv preprint arXiv:2410.02165
+(2024).
+[11] Y. Chu, H. Li, K. Yang, Y. Copur-Gencturk, J. Krajcik, N. Shin, J. Tang, Confusion-aware rubric
+optimization for llm-based automated grading, arXiv preprint arXiv:2603.00451 (2026).
+[12] X. Wei, Q. Zong, X. Li, E. J. Yu, S. Li, Qurl: Rubrics as judge for open-ended question answering,
+in: The Fourteenth International Conference on Learning Representations, 2026.
+[13] N. Shinn, F. Cassano, A. Gopinath, K. Narasimhan, S. Yao, Reflexion: Language agents with verbal
+reinforcement learning, Advances in neural information processing systems 36 (2023) 8634–8652.
+[14] A. Zhao, D. Huang, Q. Xu, M. Lin, Y.-J. Liu, G. Huang, Expel: Llm agents are experiential learners, in:
+Proceedings of the AAAI Conference on Artificial Intelligence, volume 38, 2024, pp. 19632–19642.
+[15] Z. Z. Wang, A. Gandhi, G. Neubig, D. Fried, Inducing programmatic skills for agentic tasks, arXiv
+preprint arXiv:2504.06821 (2025).
+[16] L. A. Agrawal, S. Tan, D. Soylu, N. Ziems, R. Khare, K. Opsahl-Ong, A. Singhvi, H. Shandilya, M. J.
+Ryan, M. Jiang, et al., Gepa: Reflective prompt evolution can outperform reinforcement learning,
+arXiv preprint arXiv:2507.19457 (2025).
+[17] Y. Lee, J. Boen, C. Finn, Feedback descent: Open-ended text optimization via pairwise comparison,
+arXiv preprint arXiv:2511.07919 (2025).
+[18] A. Yang, A. Li, B. Yang, B. Zhang, B. Hui, B. Zheng, B. Yu, C. Gao, C. Huang, C. Lv, et al., Qwen3
+technical report, arXiv preprint arXiv:2505.09388 (2025).
+[19] W. Kwon, Z. Li, S. Zhuang, Y. Sheng, L. Zheng, C. H. Yu, J. Gonzalez, H. Zhang, I. Stoica, Efficient
+memory management for large language model serving with pagedattention, in: Proceedings of
+the 29th symposium on operating systems principles, 2023, pp. 611–626.
+[20] OpenAI,
+Gpt-5.4
+thinking
+system
+card,
+2026.
+URL:
+https://openai.com/index/
+gpt-5-4-thinking-system-card/, accessed: 2026-04-25.
+
+A. Initial Skill Variants
+We experiment with three versions of the human-authored scaffold 𝑠0. Their full texts are provided
+below.
+Weak 𝑠0
+Generate a scoring rubric for the test item.
+Medium 𝑠0
+You are an expert in educational assessment. Given a test item, generate a scoring rubric that can be used
+to grade student responses.
+Identify the key pieces of evidence a correct response should contain, and map them to score levels from
+highest to lowest.
+Strong 𝑠0
+You are an expert in educational assessment. Given a test item, generate a scoring rubric that can be used
+to grade student responses.
+Follow these steps:
+1. ANALYZE THE TASK: Read the item carefully. Identify what the student is being asked to do (e.g., list,
+describe, explain, compare, analyze). Determine the subject area and the core concept being assessed.
+2. IDENTIFY KEY ELEMENTS: Based on the task requirements and your domain knowledge, list all
+the specific, scorable pieces of evidence that a complete and correct response should contain. Each key
+element should be an independently verifiable claim or piece of information.
+3. DEFINE SCORE LEVELS: Map the key elements to score levels. Use the number of key elements
+addressed as the primary basis for distinguishing score levels. Assign the highest score to responses that
+address all or nearly all key elements, and the lowest score to responses that address none.
+4. WRITE SCORE DESCRIPTORS: For each score level, write a brief descriptor that specifies what a
+response at that level looks like, referencing the key elements.
+5. ANTICIPATE VARIATION: List common alternative phrasings, partial understandings, or borderline
+cases that scorers may encounter. Specify how these should be handled.
+OUTPUT FORMAT:
+- Key Elements: [numbered list]
+- Scoring Scale: [score levels with descriptors]
+- Scoring Notes: [edge cases and acceptable variations]
+B. Prompt Templates
+Rubric Generation Prompt
+{skill}
+Based on the following test item, generate a scoring rubric.
+ITEM:
+{question}
+
+Scoring Prompt
+You are an expert grader for science open-ended items.
+ITEM:
+{question}
+SCORING RUBRIC:
+{rubric}
+STUDENT RESPONSE:
+{response}
+Score this response on the scale defined in the rubric. Provide a brief justification (1–2 sentences), then
+on the last line output your final score — a single digit — enclosed in double square brackets, like [[X]]
+where X is the digit.
+Diagnosis and Skill Update Prompt
+You are improving a general-purpose rubric generation skill by analyzing a scoring trial.
+CURRENT SKILL:
+{skill}
+CURRENT RUBRIC (generated by this skill for one specific item):
+{rubric}
+ERROR STATISTICS:
+{error_stats}
+ALL ERROR CASES:
+{all_errors}
+You are a data analyst. Work through the errors in this order:
+1. EXPLORE Read all error cases. Report what you observe about the distribution: Which confusion
+patterns are most common? (human score →model score) Which direction dominates (over-scoring,
+under-scoring, or mixed)? Are there structural features shared by many errors (response length, presence
+of specific reasoning patterns, types of content)? Quote specific cases to support each observation.
+2. CLUSTER Group the errors into a small number (2–5) of error clusters, where each cluster contains
+errors that plausibly share the same underlying cause. Name each cluster by the pattern it represents, not
+by its symptom. List which specific cases belong to each cluster.
+3. EXPLAIN EACH CLUSTER For each cluster, answer: - What is the underlying failure pattern that
+produces these errors? - What does the rubric do wrong in the face of this pattern? - What does the
+current skill fail to instruct that led the rubric to be this way?
+4. REVISE THE SKILL For each cluster’s root cause, propose a modification to the skill. The modification
+must: - Target a skill instruction, not a rubric content item - Be general (work for any subject, any item) -
+Be concrete enough that the next rubric generation would behave differently
+Output the full revised skill.
+During steps 1–3 you may quote specific student responses, scores, and reasoning. The final revised skill
+in step 4 must not mention any topic or content from this specific item.
+UPDATED AUGMENTATION:
+C. Cross-Item Transfer Results
+Figures 3, 4, and 5 show cross-item transfer results for 𝑠best skills optimized from weak, medium, and
+strong 𝑠0 respectively. In each heatmap, a cell at row 𝑖, column 𝑗represents the result of applying
+the 𝑠best optimized on item 𝑖to item 𝑗. Panel (a) measures the relative gain over the target item’s
+unoptimized 𝑠0, panel (b) over the expert rubric, and panel (c) over the target item’s own 𝑠best. Diagonal
+entries (boxed) are not transferred and correspond to in-distribution optimization.
+
+set1
+set2
+set3
+set4
+set5
+set6
+set7
+set8
+set9
+set10
+target set
+set1
+set2
+set3
+set4
+set5
+set6
+set7
+set8
+set9
+set10
+source set (skill trained on)
++7
+-12
++57
++21
+-10
+-22
++11
++84
++126
++2
+-6
+-5
++43
+-10
+-8
++16
++24
++83
++2
++3
++16
++40
++15
+-9
++20
+-3
++78
+-6
++7
++16
++52
+-0
+-7
++29
++51
++65
++0
++13
+-28
++57
++9
+-11
++19
++87
++67
+-7
+-1
++29
++18
+-44
+-17
++45
+-50
++30
+-14
+-2
++11
++58
++33
+-10
++12
++26
++20
+-20
+-5
+-11
++32
++40
+-10
+-18
++39
++92
+-4
++13
+-7
++9
++25
+-13
+-16
++42
++52
+-1
++13
++14
++24
++40
+-14
+-11
++14
++65
+(a) (stransfer
+best
+s0) / s0
+set1
+set2
+set3
+set4
+set5
+set6
+set7
+set8
+set9
+set10
+target set
+-4
++9
++34
+-26
+-11
++10
+-10
+-4
+-5
+-1
++16
+-19
+-13
+-11
++30
+-5
+-36
+-23
+-0
+-8
+-1
+-14
++14
++29
+-2
+-50
+-25
+-9
+-5
++44
+-8
+-1
++31
++5
+-21
+-31
+-2
++1
+-11
++35
++8
++25
+-3
+-3
+-30
+-9
+-11
++60
++1
+-66
++17
++18
+-74
+-45
+-16
+-12
++38
++35
+-19
+-11
+-9
+-35
+-50
+-22
+-15
++10
++13
+-14
+-11
++15
+-28
+-20
+-7
++1
++15
+-7
+-24
+-14
++18
++16
+-36
+-3
++1
++41
++6
+-15
+-14
++25
+-7
+-15
+(b) (stransfer
+best
+expert) / expert
+set1
+set2
+set3
+set4
+set5
+set6
+set7
+set8
+set9
+set10
+target set
+-13
+-27
+-9
+-24
+-18
+-30
+-27
+-5
++2
+-2
+-21
+-45
+-10
+-18
+-18
+-24
+-36
+-18
+-2
+-17
+-33
+-12
++5
+-19
+-21
+-50
+-20
+-10
+-13
+-3
+-5
+-9
+-17
+-15
+-22
+-26
+-4
+-8
+-40
+-9
+-0
+-21
+-22
+-4
+-25
+-10
+-20
++8
+-32
+-65
+-26
+-5
+-74
+-42
+-17
+-20
+-7
+-9
+-17
+-18
+-27
+-35
+-46
+-23
+-23
+-26
+-24
+-12
+-18
+-27
+-28
+-14
+-8
+-9
+-22
+-37
+-21
+-21
+-26
+-6
+-31
+-5
+-9
+-4
+-28
+-12
+-21
+-21
+-25
+-15
+(c) (stransfer
+best
+sown
+best) / sown
+best
+-100%
+-50%
++0%
++50%
++100%
+Figure 3: Cross-item transfer results with weak 𝑠0.
+set1
+set2
+set3
+set4
+set5
+set6
+set7
+set8
+set9
+set10
+target set
+set1
+set2
+set3
+set4
+set5
+set6
+set7
+set8
+set9
+set10
+source set (skill trained on)
++46
++62
+-28
++38
++5
+-6
++59
++186
++95
++12
++43
+-43
++39
++5
++6
++36
++129
++20
++11
+-14
+-6
++39
++3
++16
++22
++55
++36
++12
++14
++53
++49
++11
+-12
++10
++21
++33
++9
++47
++83
+-11
++6
+-8
++42
++221
++87
+-7
++4
++78
++1
+-3
++36
++8
++81
+-24
++16
++2
++7
+-34
++60
+-9
++28
++333
++35
++15
++34
++50
+-0
++61
+-9
++38
+-39
+-5
++8
++18
++43
+-32
++69
+-11
++11
++27
++17
+-8
++37
++64
+-1
++47
+-2
++24
++19
++90
+(a) (stransfer
+best
+s0) / s0
+set1
+set2
+set3
+set4
+set5
+set6
+set7
+set8
+set9
+set10
+target set
++9
++32
+-6
+-20
++5
++4
++17
+-26
+-8
+-3
++18
+-26
+-19
++4
++19
+-0
+-40
+-44
+-4
+-36
++21
+-19
++3
++30
+-11
+-60
+-36
+-3
+-16
++25
+-14
++11
+-2
+-19
+-69
+-37
+-6
++10
++50
++15
++5
++2
++4
+-17
+-12
+-19
+-23
++46
++31
+-44
++52
+-21
+-53
+-64
++0
+-24
+-13
+-15
+-7
+-9
+-6
++12
+-37
+-0
+-0
++23
++29
+-6
+-9
++54
+-84
+-55
+-7
+-12
++18
+-12
+-2
+-11
++24
+-7
+-45
+-20
++2
++34
++28
+-15
+-3
++38
+-13
+-51
+(b) (stransfer
+best
+expert) / expert
+set1
+set2
+set3
+set4
+set5
+set6
+set7
+set8
+set9
+set10
+target set
+-5
+-11
+-21
+-14
+-2
+-24
+-1
+-36
++18
+-3
+-21
+-38
+-14
+-2
+-14
+-16
+-49
+-28
+-4
+-44
++3
+-13
+-4
+-6
+-24
+-65
+-18
+-3
+-26
+-16
+-7
++4
+-29
+-32
+-73
+-19
+-6
+-4
++1
+-3
+-1
+-26
+-12
+-29
++13
+-20
+-32
+-2
++11
+-40
++10
+-33
+-60
+-54
++0
+-34
+-41
+-28
+-0
+-15
+-21
+-4
+-19
+-0
+-13
+-18
++9
++0
+-15
++12
+-86
+-43
+-7
+-23
+-21
+-26
++5
+-17
+-10
+-22
+-29
+-20
+-11
+-10
++8
+-8
+-9
++0
+-26
+-58
+(c) (stransfer
+best
+sown
+best) / sown
+best
+-100%
+-50%
++0%
++50%
++100%
+Figure 4: Cross-item transfer results with medium 𝑠0.
+set1
+set2
+set3
+set4
+set5
+set6
+set7
+set8
+set9
+set10
+target set
+set1
+set2
+set3
+set4
+set5
+set6
+set7
+set8
+set9
+set10
+source set (skill trained on)
++11
++53
++5
+-4
++22
++7
++13
++280
++19
++0
++0
++0
++0
++0
++0
++0
++38
++8
+-1
++24
++23
++4
+-4
++4
++20
++344
++2
++2
+-10
+-12
++13
++3
+-6
++16
++3
++8
++1
++23
++5
++30
++16
++18
++28
++338
++89
+-15
++20
++14
++30
+-9
+-4
++3
+-7
++31
++3
++15
+-21
++12
++30
++5
++21
++188
+-11
++1
++34
++22
++19
+-0
++8
++11
++148
++60
+-3
++9
++38
++29
++6
++8
++14
++30
++26
+-4
++13
++38
++17
++19
++11
+-10
++4
++250
+(a) (stransfer
+best
+s0) / s0
+set1
+set2
+set3
+set4
+set5
+set6
+set7
+set8
+set9
+set10
+target set
+-10
++63
++8
+-29
++11
++33
+-12
+-25
+-39
+-5
++7
++4
+-26
+-9
++24
+-22
+-73
+-45
+-6
++0
++28
+-22
+-13
++29
+-7
+-12
+-48
+-3
+-27
+-7
+-16
+-6
++17
+-10
+-80
+-45
+-4
+-1
++12
++35
++6
++47
+-0
+-14
+-4
+-19
+-3
++21
++35
+-33
++20
+-20
+-82
+-34
+-2
+-7
+-16
++17
+-4
+-5
+-6
+-43
+-55
+-4
++9
++31
++23
+-26
+-2
++38
+-51
+-19
+-8
+-12
++47
++34
+-21
+-2
++42
++0
+-36
+-9
+-9
++47
++21
+-12
++2
++13
+-19
+-31
+(b) (stransfer
+best
+expert) / expert
+set1
+set2
+set3
+set4
+set5
+set6
+set7
+set8
+set9
+set10
+target set
++11
++15
++9
+-26
++8
+-8
+-26
+-27
+-42
+-4
+-25
++4
+-23
+-11
+-14
+-35
+-73
+-47
+-6
++24
++28
+-19
+-15
+-11
+-22
+-14
+-50
+-3
+-10
+-34
+-13
+-8
+-19
+-24
+-80
+-47
+-3
++23
+-21
++36
++3
++2
+-16
+-15
+-8
+-18
++20
+-14
++35
+-30
+-17
+-33
+-82
+-36
+-1
++15
+-41
++17
++0
+-7
+-21
+-44
+-57
+-4
++34
+-8
++24
+-23
+-4
+-4
+-52
+-22
+-7
++9
++4
++34
+-18
+-5
+-1
+-16
+-39
+-8
++13
++4
++22
+-8
+-1
+-22
+-32
+-32
+(c) (stransfer
+best
+sown
+best) / sown
+best
+-100%
+-50%
++0%
++50%
++100%
+Figure 5: Cross-item transfer results with strong 𝑠0.

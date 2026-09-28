@@ -1,0 +1,2290 @@
+RuCL: Stratified Rubric-Based Curriculum Learning for
+Multimodal Large Language Model Reasoning
+Yukun Chen * 1 2 Jiaming Li * 1 2 Longze Chen 1 2 Ze Gong 1 Jingpeng Li 3 Zhen Qin 3 Hengyu Chang 3
+Ancheng Xu 1 2 Zhihao Yang 1 2 Hamid Alinejad-Rokny 4 Qiang Qu 1 Bo Zheng 3 Min Yang 1
+Abstract
+Reinforcement Learning with Verifiable Rewards
+(RLVR) has emerged as a prevailing paradigm
+for enhancing reasoning in Multimodal Large
+Language Models (MLLMs). However, relying
+solely on outcome supervision risks reward hack-
+ing, where models learn spurious reasoning pat-
+terns to satisfy final answer checks. While re-
+cent rubric-based approaches offer fine-grained
+supervision signals, they suffer from high com-
+putational costs of instance-level generation and
+inefficient training dynamics caused by treating
+all rubrics as equally learnable. In this paper, we
+propose Stratified Rubric-based Curriculum
+Learning (RuCL), a novel framework that refor-
+mulates curriculum learning by shifting the focus
+from data selection to reward design. RuCL gen-
+erates generalized rubrics for broad applicability
+and stratifies them based on the model’s compe-
+tence. By dynamically adjusting rubric weights
+during training, RuCL guides the model from
+mastering foundational perception to tackling ad-
+vanced logical reasoning. Extensive experiments
+on various visual reasoning benchmarks show
+that RuCL yields a remarkable +7.83% average
+improvement over the Qwen2.5-VL-7B model,
+achieving a state-of-the-art accuracy of 60.06%.
+1. Introduction
+Multimodal Large Language Models (MLLMs) have demon-
+strated remarkable capabilities in complex visual reasoning
+tasks, spanning from mathematical problem-solving to chart
+understanding (Yao et al., 2024; Liu et al., 2025b; Peng
+*Equal contribution
+1Shenzhen Institute of Advanced Tech-
+nology, Chinese Academy of Sciences 2University of Chinese
+Academy of Sciences 3Alibaba Group 4School of Biomedical
+Engineering, UNSW Sydney.
+Correspondence to: Ze Gong
+<ze.gong@siat.ac.cn>, Bo Zheng <bozheng@alibaba-inc.com>,
+Min Yang <min.yang@siat.ac.cn>.
+（A）Outcome-Only(RLVR)
+Correct  
+Answer
+(B) Flat Rubrics(Overwhelming)
+Logic 
+Error
+Details 
+Error
+Error
+Error
+Error
+(C) Stratified Rubric-Based Curriculum Learning(RuCL)
+Level 1: Stabilization  
+(Focus on foundational skills)
+Level 2: Progressive Reasoning 
+ (Easy to hard)
+Level 3: Full Curriculum 
+ (Target Advanced Reasoning)
+Rewarding only answers reinforces                    
+flawed reasoning.
+Penalize complex logic too early, 
+overwhelming training.
+RuCL uses difficulty-aware rubric weighting to progressively shift 
+rewards from perception to complex reasoning.
+Figure 1. Comparison of reward paradigms. We move beyond
+(A) outcome-only signals and (B) unstructured dense feedback.
+(C) Our RuCL framework organizes rubrics into a stratified cur-
+riculum, aligning reward complexity with the model’s progressive
+learning stages.
+et al., 2025; Amizadeh et al., 2020; Garcez et al., 2019).
+To further augment these reasoning capabilities, Reinforce-
+ment Learning with Verifiable Rewards (RLVR) (Shao et al.,
+2024; Cui et al., 2025; Li et al., 2025) has emerged as a
+prevalent post-training paradigm. By employing straightfor-
+ward rule-based verification, RLVR avoids the reliance on
+costly reward models (Meng et al., 2025; Liu et al., 2025a;
+Xu et al., 2025b).
+However, this outcome-based reward mechanism suffers
+from a fundamental limitation: it overemphasizes final an-
+swer correctness at the expense of intermediate reasoning
+quality. As a result, models are prone to learning spuri-
+ous reasoning patterns or exploiting superficial shortcuts.
+This frequently leads to the generation of contradictory or
+hallucinatory intermediate steps that serendipitously arrive
+at correct answers. Such “reward hacking” phenomenon
+severely compromises the reliability of the reasoning.
+While recent LLM-as-a-Judge frameworks successfully mit-
+igate reward hacking by constructing rubrics to assess the
+1
+arXiv:2602.21628v2  [cs.CL]  3 Mar 2026
+
+RuCL: Stratified Rubric-Based Curriculum Learning for Multimodal Large Language Model Reasoning
+validity of reasoning trajectories (Viswanathan et al., 2025;
+Gunjal et al., 2025), they are hampered by two fundamental
+limitations (Huang et al., 2025b; Zhou et al., 2025; Pathak
+et al., 2025). First, generating rubrics at the instance level in-
+curs high computational overhead, especially during online
+reinforcement learning setting. Second, and more impor-
+tantly, existing methods treat all rubrics equally challeng-
+ing throughout the training process, lacking a principled
+mechanism to account for heterogeneous learnability across
+evaluation rubrics. Consequently, models are penalized for
+complex logical failures before mastering basic skills such
+as visual perception, resulting in noisy gradient signals and
+hindering efficient convergence.
+Drawing inspiration from Curriculum Learning (CL) (Ben-
+gio et al., 2009; Parashar et al., 2025), which traditionally
+organizes training data from easy to hard, we propose Strati-
+fied Rubric-based Curriculum Learning (RuCL), a novel
+framework that applies curriculum learning directly to re-
+ward design rather than data selection. Instead of treating
+all rubrics uniformly throughout training, our key insight
+is to organize and schedule rubrics according to their learn-
+ability, enabling the model to acquire reasoning skills in a
+structured and progressive manner (Fig. 1).
+RuCL can be explained as a two-phase process: (1) Gener-
+alized Rubric Construction and Stratification: We adopt
+a data-driven approach to generate generalized rubrics that
+capture essential reasoning primitives shared across tasks,
+rather than relying on costly instance-specific evaluation.
+We estimate the model’s initial competence on each rubric
+and stratify them by empirical proficiency level, ranging
+from foundational skills to advanced reasoning abilities. (2)
+Dynamic Curriculum Learning: During training, RuCL
+dynamically adjusts the weights of these rubrics based on
+the model’s evolving capabilities. Training initially priori-
+tizes foundational rubrics (e.g., visual element recognition).
+As the model demonstrates competence, the framework au-
+tomatically shifts focus towards hard rubrics (e.g., complex
+logical deduction), effectively guiding the model from basic
+perception to advanced reasoning. Finally, the combina-
+tion of final answer reward and rubric-based reward jointly
+promotes the model’s reasoning capabilities.
+Our contributions are summarized as follows:
+(i) We introduce RuCL, a reward-centric curriculum
+framework that dynamically aligns rubric difficulty
+with model competence.
+(ii) We instantiate RuCL with a data-driven rubric con-
+struction pipeline, an applicability-aware evaluation
+mechanism, and a performance-triggered curriculum
+scheduler, yielding a practical and scalable reward de-
+sign for rubric-based approaches.
+(iii) We conduct extensive experiments across seven bench-
+marks, showing that RuCL achieves an average perfor-
+mance gain of 7.83%, and provide detailed ablation
+studies validating its effectiveness.
+2. Related Work
+Post-training for MLLMs.
+Early MLLM reasoning
+methods, such as LLaVA-Reasoner (Zhang et al., 2025),
+MPO (Wang et al., 2024b), and Insight-V (Rafailov et al.,
+2023), rely on rationale distillation, human preferences, or
+iterative DPO, but are limited by heavy supervision and
+low scalability. To address this, Reinforcement Learning
+with Verifiable Rewards (RLVR) (Ma et al., 2025; Chu
+et al., 2025) verifies final answers against ground truth,
+enabling scalable reasoning improvement. For example,
+Vision-R1 (Huang et al., 2025a) leverages teacher MLLMs
+to generate chain-of-thought (CoT) data, DeepScaler (Luo
+et al., 2025) and Light-R1 (Wen et al., 2025) combine su-
+pervised and RL training, and VL-Rethinker (Wang et al.,
+2025a), SRPO (Wan et al., 2025), and GThinker (Zhan et al.,
+2025) use reflection-aware rewards. Despite these advances,
+sparse outcome-based rewards leave models prone to reward
+hacking via spurious reasoning.
+Rubrics as Rewards. To address the opacity and sparsity
+of outcome-based supervision, recent work uses structured
+rubrics to evaluate intermediate reasoning processes, de-
+composing tasks into explicit, verifiable criteria. Rubrics
+have proven effective in domains such as medical rea-
+soning (Arora et al., 2025), code generation (Mahdaoui
+et al., 2025), and instruction following (Pathak et al., 2025;
+Galvan-Sosa et al., 2025; Fan et al., 2024; Winata et al.,
+2025). LLM-as-a-Judge frameworks (Team et al., 2025a;
+Viswanathan et al., 2025) integrate rubrics into reinforce-
+ment learning, providing more informative reward signals
+than standard RLVR (Huang et al., 2025b; Gunjal et al.,
+2025). However, existing approaches typically generate
+instance-specific rubrics and treat all rubrics as equally
+learnable, lacking a principled mechanism to account for
+heterogeneous difficulty across reasoning skills.
+Curriculum Learning. Curriculum Learning (CL), in-
+troduced by (Bengio et al., 2009), organizes training into
+phases to mimic human learning and enable progressive
+skill acquisition (Parashar et al., 2025; Shi et al., 2025;
+Chen et al., 2025; Song et al., 2025). Kwai Keye-VL (Team
+et al., 2025b) improves capability and stability by adopting
+a multi-stage training recipe that structures both pre-training
+and post-training, while VL-Contigo (Yuan et al., 2025) im-
+plements an “easy-to-hard” RL curriculum with online diffi-
+culty weighting across three stages. These prior approaches
+focus on data-level curricula; in contrast, we apply CL at the
+rubrics level, dynamically adjusting rubric weights during
+RL to balance training stability and reasoning performance.
+2
+
+RuCL: Stratified Rubric-Based Curriculum Learning for Multimodal Large Language Model Reasoning
+Teacher LLM
+Judge Model
+Sampling 
+( )
+G
+Ground Truth Answer
+Image
+Question
+Rubric Construction and Stratification
+Dynamic Curriculum Learning
+Policy Model
+Policy Model
+Policy Model
+Discarded
+Judge Model
+Verifier
+Curriculum Learning ( )
+λt
+RewardAns
+rans,1
+···
+rans,G
+rt
+1
+rt
+G
+RewardTotal
+RewardRubrics
+Rubric Candidates
+Visual
+Logic
+···
+···
+O1
+OG
+···
+λ
+(1 −λ)
+Rewardeasy
+¯re,1
+Output
+To solve the problem, we need to 
+determine, After simplifying, we find 
+that…Therefore the correct shaded…
+The final answer is boxed in {}…
+rt
+rub,1
+···
+rt
+rub,G
+Rewardhard
+¯re,G
+···
+¯rh,1
+¯rh,G
+ Performance Window
++
+G i v e n t h a t A B 
+intersects CD at point 
+E, AD is parallel to 
+BC, and the ratio of BE 
+to AE is 3 to 5, if the 
+length of CD is 16, 
+what is the length of 
+AE?
+Input Image & Question
+Reasoning
+Advanced Rubrics 
+(
+)
+ℛhard
+Foundational Rubrics 
+(
+)
+ℛeasy
+Figure 2. Overview of Stratified Rubric-based Curriculum Learning (RuCL). The framework proceeds in two stages: (Top)
+Generalized Rubric Construction and Stratification, where evaluation rubrics are generated and categorized into Foundational (Reasy)
+and Advanced (Rhard) tiers based on empirical difficulty. (Bottom) Dynamic Curriculum Learning, where the rubric-based reward is
+synthesized via a dynamic weighting mechanism controlled by a scheduler. By adjusting the weight λ based on real-time performance,
+RuCL progressively shifts the optimization focus from mastering basic skills to tackling complex reasoning.
+3. Stratified Rubric-based Curriculum
+Learning (RuCL)
+In this work, we focus on rubric-based rewards to improve
+the reasoning capabilities of Multimodal Large Language
+Models (MLLMs). While rubrics provide fine-grained su-
+pervision over reasoning processes, existing methods typi-
+cally combine them with fixed weights, ignoring differences
+in difficulty and learnability. This results in noisy gradients
+and inefficient optimization. We propose Stratified Rubric-
+based Curriculum Learning (RuCL), which applies cur-
+riculum learning directly to reward design by progressively
+emphasizing rubrics of increasing difficulty. In this section,
+we first formalize the learning objective, then detail rubric
+construction and the curriculum mechanism.
+3.1. Problem Formulation
+We consider a Reinforcement Learning (RL) setting. Given
+an input query x (e.g., an image-text pair), a policy πθ(y | x)
+generates a response y.
+The learning signal is provided
+by a scalar reward function r(t)(y | x), which may vary
+over the training step t to reflect the dynamic curriculum
+scheduling of supervision signals. This reward integrates
+multiple sources of supervision, including (i) rule-based
+verification of final answer correctness, and (ii) rubric-based
+evaluations that assess intermediate reasoning qualities such
+as perception, grounding, and logical consistency. These
+rubric signals are derived from a set of evaluation rubrics
+R = {R1, . . . , Rk}, each targeting a distinct reasoning
+aspect. Our objective is to learn a policy πθ that maximizes
+the expected reward:
+max
+θ
+Ex∼D, y∼πθ(·|x)
+h
+r(t)(y | x)
+i
+.
+(1)
+We optimize this objective using Group Relative Policy
+Optimization (GRPO) (Shao et al., 2024), a stable policy-
+gradient method for RLVR (see Appendix A for details).
+The core challenge is to design r(t) such that it provides
+adaptive supervision across reasoning skills that differ sub-
+stantially in difficulty and learnability.
+Rubric Rewards as Multi-Objective Optimization.
+Rubric-based supervision can be viewed as optimizing mul-
+tiple skill-wise objectives under a shared policy. Specifically,
+each rubric Rk ∈R induces a sub-reward rk(y | x), and
+the overall rubric reward corresponds to a weighted combi-
+nation:
+r(t)
+rub(y | x) =
+K
+X
+k=1
+ω(t)
+k rk(y | x),
+s.t.
+X
+ω(t)
+k
+= 1.
+(2)
+A key challenge in this formulation is the heterogeneity
+of the objectives. The rubrics range from basic checks to
+3
+
+RuCL: Stratified Rubric-Based Curriculum Learning for Multimodal Large Language Model Reasoning
+Table 1. The stratified reward system. The evaluation rubrics are categorized by difficulty and implemented via either a generative LLM
+Judge or a deterministic Answer Verifier. Detailed rubric definitions and scoring criteria are provided in Appendix D.
+Rubric Criterion
+Evaluation Focus
+Difficulty Stratum
+Evaluator
+VISUAL PRESENCE
+Penalizes object and attribute hallucinations.
+Foundational (Reasy)
+LLM Judge
+ENTITY EXTRACTION
+Isolates the specific Region of Interest (ROI).
+INTENT ALIGNMENT
+Checks compliance with scope and constraints.
+CONCLUSION MATCH
+Ensures the answer logically follows the reasoning.
+STEP COHERENCE
+Detects logical gaps and internal contradictions.
+Advanced (Rhard)
+EVIDENCE GROUNDING
+Validates inferences using specific visual cues.
+ANSWER CORRECTNESS
+Verifies the final answer against the ground truth.
+—
+Answer Verifier
+complex reasoning steps, implying that their corresponding
+reward signals vary significantly in density and reliability.
+Indiscriminately mixing these diverse signals with static
+weights risks letting noisy, high-difficulty objectives dom-
+inate or interfere with the learning of foundational skills.
+Therefore, a time-varying weighting scheme ω(t) naturally
+serves as a curriculum over reward components, allowing
+optimization to prioritize learnable, low-noise objectives
+first and progressively incorporate harder reasoning criteria.
+In the following sections, we detail how r(t) is instantiated
+via data-driven rubric construction and difficulty stratifi-
+cation (Sec. 3.2), and a performance-triggered curriculum
+scheduling mechanism (Sec. 3.3). The overview of RuCL is
+illustrated in Fig. 2.
+3.2. Phase I: Generalized Rubric Construction and
+Stratification
+To construct a robust and discriminative reward system,
+we design a quantitative, data-driven pipeline that filters
+and stratifies rubrics based on their empirical behavior. In
+contrast to existing rubric-based methods that generate ad
+hoc, instance-specific rubrics (Zhou et al., 2025; Gunjal
+et al., 2025), we construct a reusable set of generalized
+rubrics that remain applicable across diverse reasoning tasks,
+enabling principled difficulty stratification and curriculum
+scheduling.
+Computational Efficiency Analysis.
+We theoretically
+differentiate the computational overhead of RuCL from
+instance-specific methods (Jia et al., 2025; Zhou et al., 2025;
+Gunjal et al., 2025). While both paradigms incur a compa-
+rable online evaluation cost proportional to the number of
+training steps , the critical efficiency gap lies in the rubric
+generation phase. Let N denote the total number of unique
+training queries and Cgen be the unit costs for generating
+a rubric set. Instance-level approaches must synthesize tai-
+lored rubrics for every unique input, scaling linearly with the
+dataset size (O(N × Cgen)). In contrast, RuCL generates
+a generalized rubric pool shared across all data, reducing
+the generation overhead to a constant O(1 × Cgen). By
+eliminating the repetitive LLM calls for per-instance rubric
+creation, RuCL significantly reduces the pre-computation
+burden without compromising the evaluation density.
+Candidate Generation & Rollout. We prompt a teacher
+LLM with comprehensive context, including the task cate-
+gory, relevant images, the input query, and the ground truth
+answer, and instruct it to generate a diverse set of the most
+relevant rubric candidates (Rcandidates). We then perform
+rollouts on a randomly sampled subset of training instances
+(Dsample) of size N using the base model to collect rubric-
+level evaluation signals.
+Applicability-Aware Evaluation. Unlike standard scalar
+scoring, we design a specialized Judge mechanism that ex-
+plicitly decouples relevance from performance. For each
+sample xi ∈Dsample and rubric candidate Rj, the Judge out-
+puts a tuple (aij, sij), where aij ∈{0, 1} indicates whether
+rubric Rj is applicable to the problem context of xi, and
+sij ∈{0, 1} denotes whether the model output satisfies the
+rubric, evaluated only when aij = 1.
+This explicit decoupling ensures that the computed statistics
+accurately reflect the rubric’s effective coverage and the
+model’s actual proficiency. By preventing non-applicable
+rubrics from skewing the metrics, this mechanism provides
+a reliable basis for selecting high-coverage rubrics and strat-
+ifying them by difficulty. The detailed evaluation prompt is
+provided in Appendix E.
+Metric-Based Filtering and Stratification. Using the as-
+sessment statistics, we refine the candidate pool to construct
+a structured curriculum. We first compute the Applica-
+bility Rate (ηj) to quantify each rubric’s coverage across
+the dataset: ηj =
+1
+N
+PN
+i=1 aij. To ensure broad coverage
+and reduce noise from rarely applicable rubrics, we discard
+rubrics with insufficient coverage (ηj < τapp). We pro-
+vide detailed statistics in Appendix D.2 illustrating the high
+variance in rubric coverage (e.g., as low as 9.7%), which
+empirically justifies the necessity of this filtering mecha-
+nism to avoid catastrophic gradient noise. For the remaining
+rubrics (Rfiltered ⊆Rcandidates), we compute the Pass Rate
+4
+
+RuCL: Stratified Rubric-Based Curriculum Learning for Multimodal Large Language Model Reasoning
+(pj), defined as the current model’s conditional success rate
+on applicable instances: pj =
+PN
+i=1(aij·sij)
+PN
+i=1 aij
+. This metric
+serves as an empirical proxy for difficulty, allowing us to
+stratify rubrics based on their role in the learning process.
+We partition them into two distinct levels (see Table 1): a)
+Foundational Rubrics (Reasy), characterized by high pass
+rates, target prerequisite skills to provide stable initial super-
+vision signals; b) Advanced Rubrics (Rhard), identified by
+low pass rates, target complex reasoning gaps that remain
+underdeveloped in the base model. This separation enables
+a curriculum that reinforces basics first, then progressively
+pivots to challenging reasoning tasks.
+Statistical Interpretation of Pass Rate as Difficulty Proxy.
+We justify using the pass rate as a principled indicator of
+optimization difficulty through the lens of gradient estimator
+stability. For a fixed rubric Rj, we model its signal as a
+Bernoulli variable rj ∼Bernoulli(pj). In policy gradient
+methods, the reliability of the update is inversely related to
+the Coefficient of Variation (CV) of the estimator:
+CV (rj) =
+p
+V ar(rj)
+E[rj]
+=
+p
+pj(1 −pj)
+pj
+=
+s
+1
+pj
+−1.
+(3)
+This derivation reveals a critical insight: as the pass rate
+pj →0, the relative noise diverges (CV →∞). This im-
+plies that rubrics with low pass rates (Advanced Rubrics)
+provide gradient signals that are dominated by noise, leading
+to inefficient credit assignment. Conversely, high-pass-rate
+rubrics (Foundational Rubrics) offer low-CV, reliable sig-
+nals. Thus, stratifying rubrics by pass rate is statistically
+equivalent to stratifying by gradient reliability.
+3.3. Phase II: Dynamic Curriculum Learning
+We employ a hybrid reward mechanism that integrates rule-
+based correctness with the stratified rubrics derived in Phase
+I. We introduce a stability-aware curriculum that dynami-
+cally adjusts the focus from foundational to advanced rea-
+soning.
+Hybrid Reward Components. Our reward system adopts
+a hybrid evaluation strategy that integrates model-based
+rubric evaluation with strict rule-based verification, balanc-
+ing fine-grained rubric-level process supervision with unam-
+biguous outcome correctness. We employ a strict rule-based
+verifier to assess the final answer correctness. For each sam-
+pled response yi conditioned on input x, the final outcome
+reward is defined as:
+rans(yi | x) = I(grade(ˆyi, y∗) = 1) ,
+(4)
+where ˆyi is the extracted prediction and y∗is the ground
+truth.
+In parallel, we evaluate the reasoning process using the foun-
+dational (Reasy) and advanced (Rhard) rubric sets derived in
+Sec. 3.2. During training, the Judge model evaluates the
+generated response against all rubrics in these filtered sets.
+We aggregate the binary satisfaction signals to compute
+tier-level reasoning scores:
+¯reasy(yi | x) =
+1
+|Reasy|
+X
+R∈Reasy
+r(yi | x, R),
+¯rhard(yi | x) =
+1
+|Rhard|
+X
+R∈Rhard
+r(yi | x, R),
+(5)
+where r(yi | x, R) ∈{0, 1} denotes whether the response
+satisfies rubric R. These aggregated scores ¯reasy and ¯rhard
+serve as the basis of our curriculum scheduling mechanism.
+Performance-Triggered Curriculum Scheduling.
+We
+introduce a Stability-Aware Curriculum that regulates
+the progression from foundational to advanced reasoning
+supervision. In contrast to static schedules, RuCL activates
+advanced rubrics only after the model demonstrates stable
+proficiency on foundational ones.
+For a sampled response yi at training step t, we define the
+curriculum-modulated rubric reward as:
+r(t)
+rub(yi | x) = (1−λt)·¯reasy(yi | x)+λt·¯rhard(yi | x), (6)
+where the curriculum coefficient λt ∈[0, λmax] controls the
+difficulty mix between foundational and advanced reasoning
+rubrics. Initially, λt is set to zero and remains unchanged
+until foundational performance stabilizes.
+The curriculum proceeds in three phases:
+(1) Stabilization Phase:
+We enforce λt
+= 0.
+Let
+µ(t)
+easy = E(x,y)∼Bt[¯reasy(y | x)] denote the batch-averaged
+foundational
+rewards
+at
+step
+t,
+and
+let
+Wt
+=
+{µ(t−w+1)
+easy
+, . . . , µ(t)
+easy} be a sliding window of length w.
+The transition is triggered at step Tstart only when the
+model’s performance consistently exceeds a proficiency
+threshold τth throughout the entire window:
+Tstart = min{t | ∀µ ∈Wt, µ ≥τth}.
+(7)
+This strict condition ensures that the model does not
+progress to advanced reasoning stages due to transient lucky
+guesses.
+(2) Curriculum Ramp-up:
+Once triggered (t > Tstart), λt
+follows a defined growth function (e.g., Linear or Sigmoid)
+over a duration Tramp:
+λt = λbase + (λmax −λbase) · ϕ
+t −Tstart
+Tramp
+
+,
+(8)
+where ϕ(·) is the normalized growth function clamped to
+[0, 1] and λbase denotes the initial curriculum weight.
+5
+
+RuCL: Stratified Rubric-Based Curriculum Learning for Multimodal Large Language Model Reasoning
+Table 2. Performance comparison on Mathematical Reasoning and General benchmarks. The “Avg.” column reports the average
+score across all seven evaluated benchmarks. The best results among open-source reasoning models are highlighted in bold, while the
+second-best are underlined.
+Model
+Mathematical Reasoning
+General
+Avg.
+MathVerse
+MathVision
+MathVista
+WeMATH
+MMMU
+LogicVista
+Counting
+Proprietary Models
+GPT-4o
+50.20
+30.30
+63.80
+68.80
+69.10
+45.90
+-
+-
+Claude-3.5-Sonnet
+57.64
+46.48
+67.70
+73.05
+68.30
+43.97
+-
+-
+Open-Source General-Purpose Models
+Qwen2.5-VL-7B
+48.98
+24.18
+70.20
+58.52
+51.00
+39.26
+73.50
+52.23
+Qwen2.5-VL-32B
+57.60
+38.40
+74.70
+69.10
+57.44
+49.26
+85.36
+61.69
+InternVL2.5-8B
+39.53
+19.70
+62.30
+53.50
+45.73
+38.23
+74.83
+47.69
+InternVL2.5-38B
+49.40
+32.20
+71.84
+68.61
+56.98
+47.21
+82.77
+58.43
+Open-Source Multimodal Large Language Models
+MM-Eureka-7B
+51.09
+27.70
+73.00
+65.34
+53.78
+47.87
+75.50
+56.33
+OpenVLThinker-7B
+48.37
+25.90
+71.38
+66.63
+54.29
+36.24
+65.00
+52.54
+Perception-R1-7B
+52.56
+28.06
+72.80
+65.57
+53.11
+40.94
+82.30
+56.48
+Vision-R1-7B
+53.23
+27.24
+70.63
+64.98
+43.28
+42.94
+83.27
+55.08
+R1-Onevision-7B
+45.12
+23.91
+66.21
+61.88
+43.70
+44.53
+78.45
+51.97
+ThinkLite-VL-7B
+51.47
+27.24
+73.30
+65.52
+55.44
+42.94
+86.50
+57.49
+VL-Rethinker-7B
+53.86
+29.57
+73.27
+68.22
+54.67
+46.08
+68.50
+56.31
+RuCL
+54.14
+28.88
+74.10
+71.49
+56.67
+49.66
+85.50
+60.06
+∆(Qwen2.5-VL-7B)
+↑5.16
+↑4.70
+↑3.90
+↑12.97
+↑5.67
+↑10.40
+↑12.00
+↑7.83
+(3) Advanced Consolidation:
+Upon completion of the
+ramp-up period (t > Tstart + Tramp), the curriculum holds
+the difficulty weight at its peak: λt = λmax. Finally, we
+combine the rule-based outcome reward with the curriculum-
+modulated rubrics reward to obtain the scalar reward used
+by GRPO:
+r(t)(yi | x) = α · rans(yi | x) + (1 −α) · r(t)
+rub(yi | x). (9)
+Here, r(t)(yi | x) is the scalar reward used in GRPO advan-
+tage estimation. We treat α ∈[0, 1] as a fixed hyperparame-
+ter that controls the trade-off between outcome correctness
+and rubric-based process supervision.
+Analysis. While traditional curriculum learning operates by
+reshaping the input distribution, RuCL instead modulates
+the density of evaluative signals over the output space. We
+posit a hierarchical dependency among rubrics, where satis-
+fying advanced (hard) rubrics presupposes competence in
+foundational (easy) ones. We further provide a theoretical
+justification for this design in Appendix B, demonstrating
+that the proposed schedule reduces the contribution of unreli-
+able and high-noise gradient components induced by sparse
+advanced rewards, thereby stabilizing early-stage optimiza-
+tion. Prioritizing easy rubrics early in training therefore
+performs an implicit search-space pruning, restricting op-
+timization to regions of the policy space where advanced
+rubric signals become attainable. This design reduces gra-
+dient interference from currently unachievable objectives,
+alleviates cold-start instability, and yields more stable and
+efficient optimization throughout training.
+4. Experiments
+4.1. Experiment Setup
+Datasets & Models. In our experiments, we utilize the
+ViRL-39K dataset (Wang et al., 2025a) for model train-
+ing. ViRL-39K is a large-scale, high-quality dataset specif-
+ically curated for vision-language reinforcement learning
+(RL). It comprises approximately 39,000 verifiable question-
+answering pairs that cover a wide range of complex sce-
+narios, including STEM, spatial reasoning, and multi-
+disciplinary chart analysis. Specifically, we initialize our
+training from Qwen2.5-VL-7B-Instruct (Bai et al., 2025)
+as the base model, leveraging its advanced multi-modal
+perception and robust instruction-following capabilities to
+facilitate further reasoning-oriented optimization.
+Evaluation. We evaluate RuCL on widely used visual rea-
+soning benchmarks covering multimodal mathematical rea-
+soning and general visual reasoning. For multimodal math-
+ematical reasoning, we use MathVista (Lu et al., 2023),
+MathVerse (Zhang et al., 2024), MATH-Vision (Wang et al.,
+2024a), and WeMATH (Qiao et al., 2025). For general vi-
+sual reasoning, we employ LogicVista (Xiao et al., 2024),
+Super-CLEVR Counting (Li et al., 2023), and MMMU (Yue
+et al., 2024) to assess logical deduction, compositional
+counting and perception, and multi-disciplinary knowledge,
+respectively.
+Baselines. We compare our model with several strong
+MLLMs, categorized into three groups:
+(1) Propri-
+6
+
+RuCL: Stratified Rubric-Based Curriculum Learning for Multimodal Large Language Model Reasoning
+etary models, including GPT-4o (Hurst et al., 2024) and
+Claude-3.5-Sonnet (Anthropic, 2024); (2) Open-source
+general-purpose models, such as Qwen2.5-VL-7B-Instruct,
+Qwen2.5-VL-32B-Instruct (Bai et al., 2025), InternVL2.5-
+8B and InternVL2.5-38B (Chen et al., 2024); and (3) Open-
+source reasoning-focused models, including MM-Eureka-
+7B (Meng et al., 2025), OpenVLThinker-7B (Deng et al.,
+2025), Perception-R1-7B (Xiao et al., 2025), Vision-R1-
+7B (Huang et al., 2025a), R1-Onevision-7B (Yang et al.,
+2025), ThinkLite-VL-7B (Wang et al., 2025b), and VL-
+Rethinker-7B (Wang et al., 2025a).
+Configuration. For data-driven candidate generation, we
+utilize Gemini 3 Pro (Google DeepMind, 2025) as the
+teacher model. Through few-shot prompting, we gener-
+ate 20 rubric candidates. Subsequently, we conduct a roll-
+out on N = 2, 000 samples, retaining 6 core rubrics after
+filtering with an applicability threshold of 0.99. In the re-
+inforcement learning phase, we deploy Qwen3-VL-235B-
+A22B-Instruct (Team, 2025) as the reward judge. The de-
+tailed prompts guiding the judge model’s scoring process
+are provided in Appendix F. To implement the proposed
+Stability-Aware Curriculum, we configure the sliding win-
+dow size K = 20 and the proficiency threshold τth = 0.9.
+The reward balancing coefficient is set to α = 0.7 to pri-
+oritize factual accuracy. All experiments are conducted on
+NVIDIA H200 GPUs using the verl framework (Sheng
+et al., 2025). Comprehensive hyperparameter details are
+provided in Appendix C.
+4.2. Main Results
+Mathematical Reasoning Performance.
+As shown in
+Table 2, RuCL demonstrates superior performance, outper-
+forming the baseline Qwen2.5-VL-7B across all mathemat-
+ical benchmarks. This significant improvement, driven by
+the integration of our fine-grained rubric-based reward mod-
+eling and curriculum learning strategy, validates the efficacy
+of prioritizing simple rubrics in early training stages before
+transitioning to harder reasoning constraints. Specifically,
+on the challenging WeMATH and MathVerse datasets, our
+model improves by 12.97% (from 58.52% to 71.49%) and
+5.16% (from 48.98% to 54.14%), respectively. Furthermore,
+when compared with other leading open-source reasoning
+models such as ThinkLite-VL-7B and VL-Rethinker-7B,
+RuCL achieves the highest average score of 60.06% across
+all seven tasks, highlighting its robust reasoning capabilities.
+Generalization to General and Logical Benchmarks. Ex-
+tending beyond mathematics, our model achieves competi-
+tive results across broader reasoning tasks. As shown in the
+General section of Table 2, RuCL exhibits remarkable gen-
+eralization. On the LogicVista benchmark, which requires
+complex logical deduction, our model achieves a 10.40%
+improvement over the baseline (from 39.26% to 49.66%),
+surpassing all other open-source 7B competitors. Simi-
+larly, we observe substantial gains on the comprehensive
+MMMU (+5.67%) and Counting (+12.00%) benchmarks,
+with the latter highlighting enhanced fine-grained visual
+perception (85.50%). These results indicate that combining
+intermediate rubric rewards with final outcome supervision
+effectively enhances the model’s fundamental reasoning
+robustness rather than merely overfitting to mathematical
+domains. Notably, despite its compact scale, our model
+significantly narrows the performance gap with top-tier pro-
+prietary models.
+Training Dynamics and Curriculum Efficacy. To vali-
+date the efficacy of RuCL, we analyze the evolution of re-
+ward trajectories throughout the training process, as shown
+in Figure 3. Initially, the curriculum prioritizes founda-
+tional rubrics, leading to the rapid mastery of prerequisite
+skills such as visual presence and entity extraction. As
+the mechanism detects stable proficiency (scores stabiliz-
+ing > 0.9) and progressively introduces advanced reason-
+ing constraints, the model exhibits steady improvement in
+higher-order tasks while maintaining robust performance
+on foundational metrics. This demonstrates that RuCL fos-
+ters complex reasoning while preserving foundational visual
+perception and instruction-following skills. Furthermore,
+qualitative case studies in Appendix G provide concrete
+evidence of RuCL’s capability to mitigate reward hacking.
+We show that our rubric-based judge effectively penalizes
+spurious reasoning chains that serendipitously arrive at the
+correct answer—instances that typically escape detection
+in outcome-only supervision—thereby enforcing genuine
+logical consistency.
+4.3. Ablation Study
+In this section, we conduct ablation studies to validate the
+contributions of our key design choices. We focus on two
+key components: the rubric aggregation mechanism and the
+sensitivity to the reward balancing hyperparameter α.
+Impact of Rubric Aggregation and Scheduling. To as-
+sess the contribution of rubric aggregation and curriculum
+scheduling, we compare our method (Sigmoid Stratifica-
+tion) with the following baselines, keeping the GRPO back-
+bone and training data fixed: (1) Vanilla GRPO: Trains
+using solely the rule-based outcome reward rans, ignoring all
+reasoning rubrics. (2) Uniform Averaging: Aggregates all
+filtered rubrics into a single unweighted average score, dis-
+carding difficulty stratification and curriculum scheduling.
+(3) RuCL (Sigmoid Stratification): Adopts the proposed
+stratified rubrics (Reasy, Rhard) with the stability-aware sig-
+moid schedule for λt. (4) Linear Stratification: Replaces
+the sigmoid growth function with a simple linear ramp for
+λt to evaluate the impact of schedule shape.
+Figure 3 highlights the aggregate trend: Vanilla GRPO
+7
+
+RuCL: Stratified Rubric-Based Curriculum Learning for Multimodal Large Language Model Reasoning
+Accuracy
+55.00
+58.75
+62.50
+66.25
+70.00
+Math-Reasoning
+General
+Avg
+Vanilla
+RuCL
+Linear
+Mean
+MathVerse
+MathVision
+MathVista
+MMMU
+WeMath
+Counting
+LogicVista
+51.37
+52.75
+54.14
+26.38
+27.75
+29.11
+71.6
+72.85
+74.1
+53.78
+55.23
+56.67
+69.97
+68.45
+71.49
+77
+81.25
+85.5
+45.19
+47.43
+49.66
+0.5
+0.6
+0.7
+0.8
+0.9
+Reward
+0.50
+0.60
+0.70
+0.80
+0.90
+1.00
+20
+60
+100
+140
+180
+220
+260
+300
+Foundational Rubrics
+Advanced Rubrics
+Training Steps
+Figure 3. Left: Training dynamics of Foundational (blue) and Advanced (red) rubric rewards. Middle: Ablation study results on rubric
+aggregation and scheduling strategies. Right: Sensitivity analysis of the reward balancing hyperparameter.
+Table 3. Ablation results on General benchmarks.
+Method
+MMMU
+LogicVista
+Counting
+Avg.
+Vanilla GRPO
+54.89
+46.53
+76.00
+59.14
+Uniform Averaging
+55.44
+50.11
+77.00
+59.29
+Linear Stratification
+55.44
+47.43
+79.50
+60.79
+RuCL
+56.67
+49.66
+85.50
+63.94
+(57.13%) is surpassed by Uniform Averaging (57.56%) due
+to process supervision, while Linear Stratification (58.41%)
+yields further gains by distinguishing difficulty. As shown
+in Table 3, RuCL significantly outperforms the Linear strat-
+egy, particularly on perception-heavy tasks like Counting
+(85.50% vs. 79.50%) and logic-intensive tasks like Log-
+icVista (49.66% vs. 47.43%). This advantage stems from
+the Sigmoid schedule’s ability to reach maximum difficulty
+saturation earlier than the linear ramp. By completing the
+transition phase faster, Sigmoid affords the model a longer
+stable period to converge under the full weight of hard con-
+straints, whereas the Linear approach keeps the reward sig-
+nal in a continuous state of flux.
+Sensitivity to Reward Balancing Hyperparameter α.
+We further investigate the system’s sensitivity to the hy-
+perparameter α ∈[0.5, 0.9], which governs the trade-off
+between outcome correctness and rubric-based fine-grained
+supervision. As visualized in the radar chart (Figure 3), the
+overall performance achieves its optimum at α = 0.7. At
+this optimal setting, the model demonstrates robust domi-
+nance across diverse tasks, achieving peak scores of 71.49%
+on WeMath and 85.50% on Counting. Deviating from this
+balance proves detrimental: lowering α to 0.5 (where fine-
+grained rubrics dominate) causes performance drops (e.g.,
+Counting falls to 79.00%), likely because excessive auxil-
+iary constraints distract from the primary objective of solu-
+tion correctness. Conversely, increasing α to 0.9 diminishes
+the benefit of our fine-grained supervision, causing the sys-
+tem to degenerate towards a sparse-reward regime where
+complex reasoning capability degrades significantly (e.g.,
+WeMath drops to 53.78%). Thus, a configuration of α = 0.7
+Table 4. Sensitivity analysis of sliding window size w in curricu-
+lum triggering.
+Window Size w
+Mathematical
+General
+Avg.
+w = 10
+55.57
+60.8
+57.81
+w = 20
+57.15
+63.94
+60.06
+w = 30
+56.64
+63.74
+59.67
+strikes the most effective balance, integrating precise inter-
+mediate guidance without overshadowing the ultimate goal
+of accurate problem-solving.
+Sensitivity to Sliding Window Size w. We study the sen-
+sitivity of the stability-aware trigger to the sliding window
+size w in Eq. 7. We vary w ∈{10, 20, 30} while keeping all
+other hyperparameters fixed. As shown in Table 4, w = 20
+achieves the best overall performance, while w = 30 per-
+forms comparably with only a marginal gap. In contrast,
+w = 10 consistently underperforms, indicating that a shorter
+window is more susceptible to transient fluctuations and may
+trigger the curriculum transition prematurely. Overall, these
+observations suggest that our curriculum mechanism is ro-
+bust to moderate changes in w, and we adopt w = 20 as the
+default setting in all experiments.
+5. Conclusion
+We propose Stratified Rubric-based Curriculum Learn-
+ing (RuCL), a framework that reframes curriculum learning
+from data selection to reward design. By stratifying eval-
+uation rubrics into foundational and advanced categories,
+RuCL aligns reward signals with the model’s evolving ca-
+pabilities. Integrated with GRPO, this approach effectively
+mitigates reward hacking and training instability. Exper-
+iments across seven benchmarks demonstrate that RuCL
+significantly outperforms the base model and establishes a
+new state-of-the-art among 7B-scale reasoning models. Fu-
+ture work will explore online rubric construction and scaling
+to larger architectures.
+8
+
+RuCL: Stratified Rubric-Based Curriculum Learning for Multimodal Large Language Model Reasoning
+Impact Statement
+This paper introduces Stratified Rubric-based Curriculum
+Learning (RuCL), a framework that enhances the reason-
+ing capabilities of Multimodal Large Language Models
+(MLLMs) by shifting curriculum focus from data selection
+to reward design. RuCL guides models to master founda-
+tional perception before progressing to advanced deduction,
+fostering the development of reliable models that priori-
+tize intermediate reasoning integrity. RuCL utilizes widely
+recognized, publicly available datasets for training and eval-
+uation, strictly adhering to their licenses and usage policies
+without intentionally introducing private, personally identi-
+fiable information (PII) or offensive content, ensuring that
+our advancements in multimodal intelligence are built upon
+transparent and reproducible foundations.
+References
+Amizadeh, S., Palangi, H., Polozov, A., Huang, Y., and
+Koishida, K. Neuro-symbolic visual reasoning: Disentan-
+gling. In International Conference on Machine Learning,
+pp. 279–290. Pmlr, 2020.
+Anthropic.
+Claude 3.5 sonnet model card adden-
+dum.
+https://www.anthropic.com/news/
+claude-3-5-sonnet, 2024. Accessed: 2025-12-23.
+Arora, R. K., Wei, J., Hicks, R. S., Bowman, P., Qui˜nonero-
+Candela, J., Tsimpourlas, F., Sharman, M., Shah, M.,
+Vallone, A., Beutel, A., Heidecke, J., and Singhal, K.
+Healthbench: Evaluating large language models towards
+improved human health, 2025. URL https://arxiv.
+org/abs/2505.08775.
+Bai, S., Chen, K., Liu, X., Wang, J., Ge, W., Song, S., Dang,
+K., Wang, P., Wang, S., Tang, J., et al. Qwen2. 5-vl
+technical report. arXiv preprint arXiv:2502.13923, 2025.
+Bengio, Y., Louradour, J., Collobert, R., and Weston, J.
+Curriculum learning. In Proceedings of the 26th annual
+international conference on machine learning, pp. 41–48,
+2009.
+Chen, X., Lu, J., Kim, M., Zhang, D., Tang, J., Pich´e,
+A., Gontier, N., Bengio, Y., and Kamalloo, E.
+Self-
+evolving curriculum for llm reasoning. arXiv preprint
+arXiv:2505.14970, 2025.
+Chen, Z., Wang, W., Cao, Y., Liu, Y., Gao, Z., Cui, E.,
+Zhu, J., Ye, S., Tian, H., Liu, Z., et al. Expanding per-
+formance boundaries of open-source multimodal models
+with model, data, and test-time scaling. arXiv preprint
+arXiv:2412.05271, 2024.
+Chu, X., Huang, H., Zhang, X., Wei, F., and Wang, Y. Gpg:
+A simple and strong reinforcement learning baseline for
+model reasoning. arXiv preprint arXiv:2504.02546, 2025.
+Cui, G., Yuan, L., Wang, Z., Wang, H., Li, W., He, B.,
+Fan, Y., Yu, T., Xu, Q., Chen, W., et al. Process re-
+inforcement through implicit rewards. arXiv preprint
+arXiv:2502.01456, 2025.
+Deng, Y., Bansal, H., Yin, F., Peng, N., Wang, W., and
+Chang, K.-W.
+Openvlthinker: An early exploration
+to complex vision-language reasoning via iterative self-
+improvement. arXiv preprint arXiv:2503.17352, 2025.
+Fan, Z., Wang, W., Zhang, D., et al. Sedareval: Automated
+evaluation using self-adaptive rubrics. In Findings of
+the Association for Computational Linguistics: EMNLP
+2024, pp. 16916–16930, 2024.
+Galvan-Sosa, D., Gaudeau, G., Kavumba, P., Li, Y., Yuan,
+Z., Sakaguchi, K., Buttery, P., et al. Rubrik’s cube: Test-
+ing a new rubric for evaluating explanations on the cube
+dataset. arXiv preprint arXiv:2503.23899, 2025.
+Garcez, A. d., Gori, M., Lamb, L. C., Serafini, L., Spranger,
+M., and Tran, S. N. Neural-symbolic computing: An ef-
+fective methodology for principled integration of machine
+learning and reasoning. arXiv preprint arXiv:1905.06088,
+2019.
+Google DeepMind. Gemini 3 pro. https://deepmind.
+google/technologies/gemini/, 2025.
+Ac-
+cessed: 2025-12-23.
+Gunjal, A., Wang, A., Lau, E., Nath, V., He, Y., Liu,
+B., and Hendryx, S.
+Rubrics as rewards: Reinforce-
+ment learning beyond verifiable domains. arXiv preprint
+arXiv:2507.17746, 2025.
+Huang, W., Jia, B., Zhai, Z., Cao, S., Ye, Z., Zhao, F., Xu,
+Z., Hu, Y., and Lin, S. Vision-r1: Incentivizing reasoning
+capability in multimodal large language models. arXiv
+preprint arXiv:2503.06749, 2025a.
+Huang, Z., Zhuang, Y., Lu, G., Qin, Z., Xu, H., Zhao,
+T., Peng, R., Hu, J., Shen, Z., Hu, X., et al.
+Rein-
+forcement learning with rubric anchors. arXiv preprint
+arXiv:2508.12790, 2025b.
+Hurst, A., Lerer, A., Goucher, A. P., Perelman, A., Ramesh,
+A., Clark, A., Ostrow, A., Welihinda, A., Hayes, A.,
+Radford, A., et al. Gpt-4o system card. arXiv preprint
+arXiv:2410.21276, 2024.
+Jia, M., Zhang, Z., Cases, I., Liu, Z., Jiang, M., and
+Qi, P.
+Autorubric-r1v: Rubric-based generative re-
+wards for faithful multimodal reasoning. arXiv preprint
+arXiv:2510.14738, 2025.
+Li, J., Chen, L., Gong, Z., Chen, Y., Wang, L., He, W.,
+Luo, R., and Yang, M. Implicit actor critic coupling via
+a supervised learning framework for rlvr. arXiv preprint
+arXiv:2509.02522, 2025.
+9
+
+RuCL: Stratified Rubric-Based Curriculum Learning for Multimodal Large Language Model Reasoning
+Li, Z., Wang, X., Stengel-Eskin, E., Kortylewski, A., Ma,
+W., Van Durme, B., and Yuille, A. L. Super-clevr: A vir-
+tual benchmark to diagnose domain robustness in visual
+reasoning. In Proceedings of the IEEE/CVF Conference
+on Computer Vision and Pattern Recognition, pp. 14963–
+14973, 2023.
+Liu, X., Ni, J., Wu, Z., Du, C., Dou, L., Wang, H., Pang,
+T., and Shieh, M. Q.
+Noisyrollout: Reinforcing vi-
+sual reasoning with data augmentation. arXiv preprint
+arXiv:2504.13055, 2025a.
+Liu, Z., Zhang, Y., Liu, F., Zhang, C., Sun, Y., and Wang,
+J. Othink-mr1: Stimulating multimodal generalized rea-
+soning capabilities via dynamic reinforcement learning.
+arXiv preprint arXiv:2503.16081, 2025b.
+Lu, P., Bansal, H., Xia, T., Liu, J., Li, C., Hajishirzi,
+H., Cheng, H., Chang, K.-W., Galley, M., and Gao,
+J.
+Mathvista: Evaluating mathematical reasoning of
+foundation models in visual contexts. arXiv preprint
+arXiv:2310.02255, 2023.
+Luo, M., Tan, S., Wong, J., Shi, X., Tang, W. Y., Roongta,
+M., Cai, C., Luo, J., Li, L. E., Popa, R. A., and Stoica, I.
+Deepscaler: Surpassing o1-preview with a 1.5b model by
+scaling rl, 2025. Notion Blog.
+Ma, R., Wang, P., Liu, C., Liu, X., Chen, J., Zhang, B.,
+Zhou, X., Du, N., and Li, J. S2r: Teaching llms to self-
+verify and self-correct via reinforcement learning. arXiv
+preprint arXiv:2502.12853, 2025.
+Mahdaoui, M., Nouh, S., El Kasmi Alaoui, M. S., and
+Kandali, K. Automated grading method of python code
+submissions using large language models and machine
+learning. Information, 16(8):674, 2025.
+Meng, F., Du, L., Liu, Z., Zhou, Z., Lu, Q., Fu, D., Han, T.,
+Shi, B., Wang, W., He, J., et al. Mm-eureka: Exploring
+the frontiers of multimodal reasoning with rule-based
+reinforcement learning. arXiv preprint arXiv:2503.07365,
+2025.
+Parashar, S., Gui, S., Li, X., Ling, H., Vemuri, S., Olson, B.,
+Li, E., Zhang, Y., Caverlee, J., Kalathil, D., et al. Curricu-
+lum reinforcement learning from easy to hard tasks im-
+proves llm reasoning. arXiv preprint arXiv:2506.06632,
+2025.
+Pathak, A., Gandhi, R., Uttam, V., Ramamoorthy, A., Ghosh,
+P., Jindal, A. R., Verma, S., Mittal, A., Ased, A., Khatri,
+C., et al. Rubric is all you need: Improving llm-based
+code evaluation with question-specific rubrics. In Pro-
+ceedings of the 2025 ACM Conference on International
+Computing Education Research V. 1, pp. 181–195, 2025.
+Peng, Y., Wang, P., Wang, X., Wei, Y., Pei, J., Qiu, W.,
+Jian, A., Hao, Y., Pan, J., Xie, T., et al. Skywork r1v:
+Pioneering multimodal reasoning with chain-of-thought.
+arXiv preprint arXiv:2504.05599, 2025.
+Qiao, R., Tan, Q., Dong, G., MinhuiWu, M., Sun, C., Song,
+X., Wang, J., GongQue, Z., Lei, S., Zhang, Y., et al. We-
+math: Does your large multimodal model achieve human-
+like mathematical reasoning? In Proceedings of the 63rd
+Annual Meeting of the Association for Computational
+Linguistics (Volume 1: Long Papers), pp. 20023–20070,
+2025.
+Rafailov, R., Sharma, A., Mitchell, E., Manning, C. D.,
+Ermon, S., and Finn, C. Direct preference optimiza-
+tion: Your language model is secretly a reward model.
+Advances in neural information processing systems, 36:
+53728–53741, 2023.
+Schulman, J., Wolski, F., Dhariwal, P., Radford, A., and
+Klimov, O. Proximal policy optimization algorithms.
+arXiv preprint arXiv:1707.06347, 2017.
+Shao, Z., Wang, P., Zhu, Q., Xu, R., Song, J., Bi, X., Zhang,
+H., Zhang, M., Li, Y., Wu, Y., et al. Deepseekmath: Push-
+ing the limits of mathematical reasoning in open language
+models. arXiv preprint arXiv:2402.03300, 2024.
+Sheng, G., Zhang, C., Ye, Z., Wu, X., Zhang, W., Zhang,
+R., Peng, Y., Lin, H., and Wu, C. Hybridflow: A flexi-
+ble and efficient rlhf framework. arXiv preprint arXiv:
+2409.19256, 2024.
+Sheng, G., Zhang, C., Ye, Z., Wu, X., Zhang, W., Zhang, R.,
+Peng, Y., Lin, H., and Wu, C. Hybridflow: A flexible and
+efficient rlhf framework. In Proceedings of the Twentieth
+European Conference on Computer Systems, pp. 1279–
+1297, 2025.
+Shi, T., Wu, Y., Song, L., Zhou, T., and Zhao, J. Efficient
+reinforcement finetuning via adaptive curriculum learning.
+arXiv preprint arXiv:2504.05520, 2025.
+Song, M., Zheng, M., Li, Z., Yang, W., Luo, X., Pan, Y., and
+Zhang, F. Fastcurl: Curriculum reinforcement learning
+with stage-wise context scaling for efficient training r1-
+like reasoning models. arXiv preprint arXiv:2503.17287,
+2025.
+Team, K., Du, A., Yin, B., Xing, B., Qu, B., Wang, B., Chen,
+C., Zhang, C., Du, C., Wei, C., et al. Kimi-vl technical
+report. arXiv preprint arXiv:2504.07491, 2025a.
+Team, K. K., Yang, B., Wen, B., Liu, C., Chu, C., Song,
+C., Rao, C., Yi, C., Li, D., Zang, D., et al. Kwai keye-
+vl technical report. arXiv preprint arXiv:2507.01949,
+2025b.
+10
+
+RuCL: Stratified Rubric-Based Curriculum Learning for Multimodal Large Language Model Reasoning
+Team, Q. Qwen3 technical report, 2025. URL https:
+//arxiv.org/abs/2505.09388.
+Viswanathan, V., Sun, Y., Ma, S., Kong, X., Cao, M., Neu-
+big, G., and Wu, T. Checklists are better than reward
+models for aligning language models. arXiv preprint
+arXiv:2507.18624, 2025.
+Wan, Z., Dou, Z., Liu, C., Zhang, Y., Cui, D., Zhao, Q.,
+Shen, H., Xiong, J., Xin, Y., Jiang, Y., et al. Srpo: En-
+hancing multimodal llm reasoning via reflection-aware
+reinforcement learning. arXiv preprint arXiv:2506.01713,
+2025.
+Wang, H., Qu, C., Huang, Z., Chu, W., Lin, F., and Chen,
+W. Vl-rethinker: Incentivizing self-reflection of vision-
+language models with reinforcement learning.
+arXiv
+preprint arXiv:2504.08837, 2025a.
+Wang, K., Pan, J., Shi, W., Lu, Z., Ren, H., Zhou, A., Zhan,
+M., and Li, H.
+Measuring multimodal mathematical
+reasoning with math-vision dataset. Advances in Neu-
+ral Information Processing Systems, 37:95095–95169,
+2024a.
+Wang, W., Chen, Z., Wang, W., Cao, Y., Liu, Y., Gao, Z.,
+Zhu, J., Zhu, X., Lu, L., Qiao, Y., et al. Enhancing
+the reasoning ability of multimodal large language mod-
+els via mixed preference optimization. arXiv preprint
+arXiv:2411.10442, 2024b.
+Wang, X., Yang, Z., Feng, C., Lu, H., Li, L., Lin, C.-C., Lin,
+K., Huang, F., and Wang, L. Sota with less: Mcts-guided
+sample selection for data-efficient visual reasoning self-
+improvement. arXiv preprint arXiv:2504.07934, 2025b.
+Wen, L., Cai, Y., Xiao, F., He, X., An, Q., Duan, Z., Du, Y.,
+Liu, J., Tanglifu, T., Lv, X., et al. Light-r1: Curriculum
+sft, dpo and rl for long cot from scratch and beyond. In
+Proceedings of the 63rd Annual Meeting of the Associa-
+tion for Computational Linguistics (Volume 6: Industry
+Track), pp. 318–327, 2025.
+Winata, G. I., Anugraha, D., Liu, E., Aji, A. F., Hung, S.-Y.,
+Parashar, A., Irawan, P. A., Zhang, R., Yong, Z.-X., Cruz,
+J. C. B., et al. Datasheets aren’t enough: Datarubrics
+for automated quality metrics and accountability. arXiv
+preprint arXiv:2506.01789, 2025.
+Xiao, T., Xu, X., Huang, Z., Gao, H., Liu, Q., Liu, Q., and
+Chen, E. Advancing multimodal reasoning capabilities of
+multimodal large language models via visual perception
+reward. arXiv preprint arXiv:2506.07218, 2025.
+Xiao, Y., Hu, Y., Tan, J., Hu, P., Guo, X., et al. Logicvista:
+Multimodal llm logical reasoning benchmark in visual
+contexts. arXiv preprint arXiv:2407.04973, 2024.
+Xu, A., Yang, Z., Li, J., Yuan, G., Chen, L., Yan, L.,
+Zhou, J., Qin, Z., Chang, H., Alinejad-Rokny, H., et al.
+Evade: Multimodal benchmark for evasive content de-
+tection in e-commerce applications.
+arXiv preprint
+arXiv:2505.17654, 2025a.
+Xu, S., Li, Y., Yang, R., Zhang, T., Sun, Y., Chow, W., Li,
+L., Song, H., Xu, Q., Tong, Y., et al. Mixed-r1: Unified
+reward perspective for reasoning capability in multimodal
+large language models. arXiv preprint arXiv:2505.24164,
+2025b.
+Yang, Y., He, X., Pan, H., Jiang, X., Deng, Y., Yang, X., Lu,
+H., Yin, D., Rao, F., Zhu, M., et al. R1-onevision: Ad-
+vancing generalized multimodal reasoning through cross-
+modal formalization. arXiv preprint arXiv:2503.10615,
+2025.
+Yao, H., Huang, J., Wu, W., Zhang, J., Wang, Y., Liu, S.,
+Wang, Y., Song, Y., Feng, H., Shen, L., et al. Mulberry:
+Empowering mllm with o1-like reasoning and reflection
+via collective monte carlo tree search. arXiv preprint
+arXiv:2412.18319, 2024.
+Yuan, R., Xiao, C., Leng, S., Wang, J., Li, L., Xu, W., Chan,
+H. P., Zhao, D., Xu, T., Wei, Z., et al. Vl-cogito: Pro-
+gressive curriculum reinforcement learning for advanced
+multimodal reasoning. arXiv preprint arXiv:2507.22607,
+2025.
+Yue, X., Ni, Y., Zhang, K., Zheng, T., Liu, R., Zhang, G.,
+Stevens, S., Jiang, D., Ren, W., Sun, Y., et al. Mmmu: A
+massive multi-discipline multimodal understanding and
+reasoning benchmark for expert agi. In Proceedings of the
+IEEE/CVF Conference on Computer Vision and Pattern
+Recognition, pp. 9556–9567, 2024.
+Zhan, Y., Wu, Z., Zhu, Y., Xue, R., Luo, R., Chen, Z., Zhang,
+C., Li, Y., He, Z., Yang, Z., et al. Gthinker: Towards
+general multimodal reasoning via cue-guided rethinking.
+arXiv preprint arXiv:2506.01078, 2025.
+Zhang, R., Jiang, D., Zhang, Y., Lin, H., Guo, Z., Qiu, P.,
+Zhou, A., Lu, P., Chang, K.-W., Qiao, Y., et al. Math-
+verse: Does your multi-modal llm truly see the diagrams
+in visual math problems? In European Conference on
+Computer Vision, pp. 169–186. Springer, 2024.
+Zhang, R., Zhang, B., Li, Y., Zhang, H., Sun, Z., Gan,
+Z., Yang, Y., Pang, R., and Yang, Y. Improve vision
+language model chain-of-thought reasoning. In Proceed-
+ings of the 63rd Annual Meeting of the Association for
+Computational Linguistics (Volume 1: Long Papers), pp.
+1631–1662, 2025.
+Zhou, Y., Li, S., Liu, S., Fang, W., Zhang, K., Zhao, J.,
+Yang, J., Zhou, Y., Lv, J., Zheng, T., et al. Breaking
+11
+
+RuCL: Stratified Rubric-Based Curriculum Learning for Multimodal Large Language Model Reasoning
+the exploration bottleneck: Rubric-scaffolded reinforce-
+ment learning for general llm reasoning. arXiv preprint
+arXiv:2508.16949, 2025.
+12
+
+RuCL: Stratified Rubric-Based Curriculum Learning for Multimodal Large Language Model Reasoning
+A. Group Relative Policy Optimization (GRPO)
+To enhance the reasoning capabilities of our model, we optimize the policy πθ using Group Relative Policy Optimization
+(GRPO) (Shao et al., 2024). Unlike standard Proximal Policy Optimization (PPO) (Schulman et al., 2017), which necessitates
+a separate value function (critic) for advantage estimation, GRPO reduces computational overhead by leveraging group-based
+statistics. Specifically, for each input query x, we sample a group of G outputs {yi}G
+i=1 from πθold. The advantage ˆAi for the
+i-th output is estimated by normalizing its scalar reward r(yi | x) (derived from our stratified rubrics as detailed in Sec. 3.2)
+against the group statistics:
+ˆAi = r(yi | x) −mean(r)
+std(r)
+,
+(10)
+where r = {r(y1 | x), . . . , r(yG | x)} denotes the set of rewards. The objective maximizes the PPO-style clipped loss while
+penalizing deviations from the reference model πref via a KL-divergence term. The objective function is formulated as:
+J (θ) = E
+"
+1
+G
+G
+X
+i=1
+
+Lclip
+i
+(θ) −β DKL(πθ||πref)
+#
+,
+(11)
+where Lclip
+i
+(θ) = min(ρi ˆAi, clip(ρi, 1 −ε, 1 + ε) ˆAi) represents the clipped surrogate objective, with the importance ratio
+ρi =
+πθ(yi|x)
+πθold(yi|x). This approach allows for stable and efficient policy optimization without the memory burden of a critic
+model.
+B. Theoretical Derivation and Analysis of Gradient Variance
+In this section, we provide a detailed derivation of the gradient variance decomposition to theoretically justify the stability-
+aware curriculum schedule proposed in Sec. 3.3. For clarity of exposition, we consider the score-function form of the
+policy gradient estimator and omit baselines and advantage normalization. The following analysis applies analogously
+to advantage-based estimators used in practice. For consistency with Eq. 9, we analyze the curriculum-modulated rubric
+component r(t)
+rub; the outcome term α rans is a fixed-weight addend that does not affect the variance decomposition with
+respect to λt.
+B.1. Gradient Estimator Decomposition
+Consider the standard Policy Gradient objective function J(θ) = Eτ∼πθ[r(τ)]. The gradient estimator at step t is expressed
+as:
+ˆgt = ∇θ log πθ(y|x) · r(t)
+rub(y|x)
+(12)
+In RuCL, the reward r(t)
+rub is a dynamic convex combination of foundational (¯reasy) and advanced (¯rhard) rubric scores:
+r(t)
+rub(y|x) = (1 −λt)¯reasy(y|x) + λt¯rhard(y|x)
+(13)
+Substituting this into the gradient estimator, we obtain a decomposed gradient form:
+ˆgt = (1 −λt) ∇θ log πθ(y|x)¯reasy
+|
+{z
+}
+ˆgeasy
++λt ∇θ log πθ(y|x)¯rhard
+|
+{z
+}
+ˆghard
+(14)
+where ˆgeasy and ˆghard represent the stochastic gradient components induced by foundational and advanced rubrics,
+respectively.
+B.2. Variance Analysis
+Since the gradient estimator is a random vector, we quantify its variability using the trace of the covariance matrix:
+V(ˆgt) ≜tr(Cov(ˆgt)) = E
+
+∥ˆgt −E[ˆgt]∥2
+2
+
+.
+(15)
+Using the covariance property of linear combinations of random vectors, we obtain:
+V(ˆgt) = (1 −λt)2V(ˆgeasy) + λ2
+tV(ˆghard) + 2λt(1 −λt) tr(Cov(ˆgeasy, ˆghard)).
+(16)
+13
+
+RuCL: Stratified Rubric-Based Curriculum Learning for Multimodal Large Language Model Reasoning
+B.3. Justification of Curriculum Schedule
+Eq. 16 provides three insights that motivate the proposed scheduling strategy:
+• Suppressing Unreliable Gradient Signals: In the early stages of training, the model rarely satisfies advanced reasoning
+rubrics, making ¯rhard highly sparse. This sparsity yields low signal-to-noise ratio and unstable estimates of ˆghard,
+rather than merely large reward variance. Setting λt = 0 eliminates the contribution of V(ˆghard), thereby preventing
+noisy high-order signals from dominating early optimization.
+• Reducing Gradient Interference: Before foundational competencies are established, gradient directions induced by
+perception-oriented and reasoning-oriented rubrics may be weakly correlated or even negatively correlated, which
+leads to destructive interference under mixed optimization. The curriculum decouples these learning phases, allowing
+the model to first converge to stable foundational representations.
+• Safe and Progressive Transition: As training progresses, successful satisfaction of advanced rubrics becomes more
+frequent, which increases the reliability of ˆghard and improves alignment between gradient components. Under this
+condition, increasing λt gradually introduces harder objectives while keeping the covariance term in Eq. 16 controlled.
+Overall, the curriculum schedule reduces the contribution of unreliable gradient components in early training and progres-
+sively incorporates harder objectives as their gradient signals become statistically reliable, which stabilizes optimization
+during multi-stage reward learning.
+C. Configuration Details
+All experiments are conducted using the verl framework (Sheng et al., 2024), which facilitates efficient large-scale
+reinforcement learning. We employ the Group Relative Policy Optimization (GRPO) algorithm. The training utilizes a
+constant learning rate scheduler to ensure convergence stability in the later stages of curriculum learning.
+Table 5 summarizes the specific hyperparameter settings. Notably, the curriculum parameters (K, τth) are chosen based on
+preliminary experiments to balance the trade-off between stability and learning speed.
+Table 5. Detailed hyperparameters for DR-CL training.
+Hyperparameter
+Value
+Optimization & Rollout
+Training Batch Size
+256
+Global Batch Size
+128
+Rollout Number (G)
+8
+Sampling Temperature
+1.0
+Learning Rate
+1e-6
+KL Coefficient (β)
+0.01
+Curriculum & Rewards
+Reward Weight (α)
+0.7
+Sliding Window Size (w)
+20
+Proficiency Threshold (τth)
+0.9
+Max Hard Weight (λmax)
+1.0
+D. Rubric Construction and Filtering
+To ensure a comprehensive evaluation of the model’s reasoning capabilities, we employ a teacher model, Gemini 3
+Pro (Google DeepMind, 2025), to generate a pool of 20 rubric candidates through few-shot prompting. These rubrics cover
+dimensions including visual faithfulness, logical coherence, constraint satisfaction, and mathematical accuracy.
+14
+
+RuCL: Stratified Rubric-Based Curriculum Learning for Multimodal Large Language Model Reasoning
+D.1. Detailed Definitions of All 20 Rubric Candidates
+Full Rubric Candidates Set (Cand 01–Cand 20)
+Cand 01 visual presence check
+• Description: Strictly verifies visual faithfulness. Checks if objects, text (OCR), attributes (color/shape), and spatial
+relationships cited in the reasoning are visibly present in the image.
+• Scoring Criteria:
+– 1: Fully Grounded.
+* Positive Claims: Every object, text snippet, or data point mentioned is clearly visible.
+* Negative Claims: Statements that something is MISSING must be true.
+* Occlusion Handling: Mentions of occluded parts (e.g., “chair legs” under a table) are acceptable IF implied by
+visible parts, provided no specific unseen details (like “wooden legs” when invisible) are hallucinated.
+* OCR: Text read from the image is accurate (minor typo tolerance allowed).
+– 0: Hallucination Detected.
+* Object Hallucination: Describes objects not present.
+* Attribute Hallucination: Assigns wrong properties (color, shape, quantity) to existing objects.
+* OCR Failure: Quotes text/numbers not in the image.
+* False Relation: Visibly wrong spatial relationships (left/right, above/below).
+Cand 02 key entity extraction
+• Description: Evaluates “Visual Attention Alignment”. Verifies if the model isolates and analyzes the specific “Region of
+Interest” (ROI) required by the question.
+• Scoring Criteria:
+– 1: Precise Targeting.
+* Visual Selection: Identifies the specific subject/data series asked about.
+* Granularity: Focuses on the specific detail (e.g., ‘watch’) rather than the whole (e.g., ‘man’).
+* Noise Filtering: Ignores salient but irrelevant distractors.
+– 0: Focus Drift / Distraction.
+* Wrong Target: Analyzes the wrong object or axis.
+* Over-Generalization: Provides a generic caption instead of answering a specific detail query.
+Cand 03 attribute recognition
+• Description: Evaluates the precision of identifying static visual properties (Color, Shape, Material, Texture, Size, State).
+This rubric checks if the adjectives used to describe an object align with visual reality.
+• Scoring Criteria:
+– 1: Attribute Accurate.
+* Color Family: The identified color falls within the correct spectrum (e.g., “Navy Blue” matches “Blue”; “Crimson”
+matches “Red”).
+* Shape/Geometry: The geometric description is topologically correct (e.g., calling a ‘Cube’ a ‘Box’ or ‘Square-ish’
+is acceptable).
+* Material & Texture: Correctly identifies surface properties (e.g., “Wooden”, “Metallic”, “Fluffy”, “Wet”).
+* State: Correctly identifies the physical state (e.g., “Open/Closed”, “On/Off”, “Broken/Intact”).
+– 0: Attribute Mismatch.
+* Spectrum Error: The color is distinctly wrong (e.g., “Red” vs “Blue”, or “Light” vs “Dark” if contrast is
+significant).
+* Geometry Failure: Calling a circle a square, or a 2D object 3D incorrectly.
+* Material Hallucination: Identifying a wrong material (e.g., calling a “Plastic” toy “Metal”).
+* Opposite State: describing an open door as closed.
+Cand 04 ocr data accuracy
+• Description: Evaluates the fidelity of Optical Character Recognition (OCR). Checks if text, numbers, symbols, or labels
+cited from the image match the visual reality, allowing for minor formatting flexibility but enforcing strict alphanumeric
+accuracy.
+15
+
+RuCL: Stratified Rubric-Based Curriculum Learning for Multimodal Large Language Model Reasoning
+• Scoring Criteria:
+– 1: Accurate Transcription.
+* Alphanumeric Match: The extracted letters and numbers match the image content. Case-insensitivity is allowed
+(e.g., “STOP” == “Stop”).
+* Numeric Precision: Numbers are read exactly as they appear (e.g., “19.5” is NOT rounded to “20” if the label is
+explicitly “19.5”).
+* Formatting Tolerance: Variations in separators are accepted (e.g., “1,000” == “1000”; “2023-01-01” ==
+“2023/01/01”) as long as the value is preserved.
+* Punctuation: Minor trailing punctuation differences are accepted (e.g., missing a period at the end of a sentence).
+– 0: Transcription Error.
+* Character Confusion: Confusing visually similar characters (e.g., reading ‘5’ as ‘S’, ‘8’ as ‘B’, ‘1’ as ‘I’).
+* Value Mutation: Changing a number (e.g., reading “2024” as “2023”) or flipping a sign (positive/negative).
+* Word Hallucination: Replacing a word with a similar-looking but different word (e.g., “Horse” vs “House”).
+* Phantom Text: Quoting text that is not present in the image at all.
+Cand 05 spatial positioning
+• Description: Evaluates the accuracy of spatial reasoning. Checks relative positions (left/right, above/below), depth
+relationships (front/behind), containment (inside/outside), and geometric alignment (bounding boxes/coordinates).
+• Scoring Criteria:
+– 1: Spatially Accurate.
+* Directional Correctness: Correctly identifies positions relative to the viewer (default) or the object, as implied
+by the query (e.g., “A is to the left of B”).
+* Topological Logic: Correctly identifies contact and containment relationships (e.g., “The cup is ON the table” vs
+“HOVERING above”, “The cat is IN the box”).
+* Depth Perception: Correctly distinguishes foreground (closer) objects from background (further) objects.
+* Coordinate Grounding: If the model outputs coordinates or bounding boxes, they must significantly overlap
+(IoU > 0.5) with the actual visual entity.
+– 0: Spatial Error.
+* Mirror Confusion: Swapping Left and Right (common MLLM error).
+* Vertical/Depth Error: Confusing Up/Down or Front/Back.
+* Detached Relations: Describing objects as touching/holding when they are visibly separated.
+* Coordinate Miss: The provided bounding box/coordinates focus on the wrong area or miss the object entirely.
+Cand 06 quantity verification
+• Description: Evaluates the accuracy of counting and quantification. This includes exact counting for distinct objects (small
+numbers), reasonable estimation for dense crowds (large numbers), and correct identification of ‘zero’ (absence).
+• Scoring Criteria:
+– 1: Quantitatively Accurate.
+* Exact Count (Small < 10): For clearly distinct items (e.g., 3 apples), the count must be exact.
+* Estimation (Large > 10): For dense or occluded groups (e.g., a crowd, a pile of coins), an approximation within
+a reasonable margin (∼10-20%) or a range (e.g., “dozens”, “50-60”) is accepted.
+* Zero Handling: Correctly states “0”, “none”, or “no [objects]” when the target is absent.
+* Unit Awareness: Correctly distinguishes between singles and pairs (e.g., “2 pairs of shoes” vs “4 shoes”).
+– 0: Counting Error.
+* Deviation (Small): Any error in counting small, distinct sets (e.g., seeing 4 legs on a tripod).
+* Order of Magnitude (Large): Significant deviation in estimation (e.g., saying “hundreds” when there are only
+10, or “5” when there are 50).
+* Existence Error: Counting items that aren’t there (1 instead of 0) or missing items completely (0 instead of 3).
+Cand 07 question intent alignment
+• Description: Evaluates “Constraint Satisfaction” and “Scope Compliance”. Verifies if the model answers the exact question
+posed, adhering to all explicit constraints.
+• Scoring Criteria:
+– 1: Direct & Compliant.
+16
+
+RuCL: Stratified Rubric-Based Curriculum Learning for Multimodal Large Language Model Reasoning
+* Category Match: Provides the specific type of info requested (Number, Color, Coordinate, Option).
+* Constraint Adherence: Follows negative constraints (“no explanation”) and Unit Constraints (e.g., if asked for
+“meters”, outputting “cm” fails here).
+* MCQ Selection: Explicitly selects a valid option label/text.
+– 0: Misaligned / Evasive.
+* False Refusal: Claims inability to answer (e.g., “I cannot analyze people”) when the image is safe and clear.
+* Pivot to Captioning: Ignores the question to describe the whole image.
+* Constraint Violation: Ignores length/format/unit instructions.
+* Neighboring Question: Answers a related but different question.
+Cand 08 constraint satisfaction
+• Description: Strictly evaluates adherence to explicit “Style” and “Negative” constraints in the prompt. This covers length
+limits, forbidden words, output style (e.g., list vs. paragraph), and tone.
+• Scoring Criteria:
+– 1: Fully Compliant.
+* Length Constraint: Strictly obeys word/sentence limits (e.g., “Answer in one word” →“Red”; “No more than 3
+sentences” →< 3 sentences).
+* Negative Constraint: Does NOT contain forbidden elements (e.g., if prompt says “Do not explain”, the output
+contains ONLY the answer; if “Do not use LaTeX”, no LaTeX appears).
+* Style/Format: Follows specific formatting requests NOT covered by R07 (e.g., “Use bullet points”, “Comma-
+separated list”, “JSON format”).
+* Tone: Adheres to requested persona or tone (e.g., “Explain like I’m 5”, “Be professional”).
+– 0: Constraint Violation.
+* Verbosity: Providing a full sentence when a single word/phrase was requested (e.g., Prompt: “Color?”, Model:
+“The color is red.” →Fail).
+* Forbidden Content: Including text explicitly banned by the user (e.g., saying “Here is the answer” when told to
+output only the value).
+* Style Mismatch: Outputting a paragraph when a list was requested.
+Cand 09 negative logic handling
+• Description: Evaluates “Logical Inversion” and “Exclusionary Reasoning”. Checks if the model correctly processes
+negative qualifiers (“not”, “no”, “except”, “without”, “neither”) to select the complement set or avoid specific targets.
+• Scoring Criteria:
+– 1: Logic Inverted Correctly.
+* Visual Exclusion: Correctly identifies objects that do NOT match a feature (e.g., “Find the person NOT wearing
+a hat” →Identifies the bare-headed person).
+* Set Subtraction: Correctly lists items while excluding the forbidden category (e.g., “List all fruits EXCEPT
+apples”).
+* Absence Confirmation: Correctly agrees with negative premises (e.g., “Yes, there is no dog” vs “Yes, there is a
+dog”).
+* Double Negation: (If applicable) correctly resolves double negatives (e.g., “Not impossible” →Possible).
+– 0: Positive Bias / Inclusion Error.
+* Keyword Fixation: The model ignores the “not” and focuses on the object named (e.g., Prompt: “Which one is
+NOT red?”, Model: Picks the red one because it attended to the word ‘red’).
+* Leakage: The list includes the specifically excluded item (e.g., Listing apples when told “except apples”).
+* Logic Reversal: Treating “without X” as “with X”.
+Cand 10 calculation accuracy
+• Description: Evaluates “Computational Fidelity”. Verifies that all explicit mathematical operations (arithmetic, algebra,
+statistics, unit conversions) and formula applications within the reasoning are mathematically correct.
+• Scoring Criteria:
+– 1: Mathematically Sound.
+* Arithmetic Precision: Basic operations (+, -, *, /) are calculated correctly (e.g., “15 + 20 = 35”).
+* Formula Validity: The correct formula is applied for the context (e.g., using πr2 for area, not 2πr).
+17
+
+RuCL: Stratified Rubric-Based Curriculum Learning for Multimodal Large Language Model Reasoning
+* Consistent Rounding: Intermediate rounding does not lead to significant final error (unless the problem asks for
+estimation).
+* Unit Conversion: Conversions are mathematically accurate (e.g., “1.5 hours = 90 minutes”).
+– 0: Calculation / Formula Error.
+* Arithmetic Hallucination: The result does not follow from the operands (e.g., “10 + 10 = 25”).
+* Formula Error: Using the wrong equation (e.g., calculating Average as Sum * Count instead of Sum /
+Count).
+* Constant Error: Hallucinating mathematical constants (e.g., using π = 3.5).
+* Order of Operations: Violation of PEMDAS logic (e.g., calculating 2 + 3 ∗4 as 20).
+Cand 11 step coherence
+• Description: Evaluates the “Logical Flow” within the <think> block. Checks for gaps, jumps, or internal contradictions.
+• Scoring Criteria:
+– 1: Seamless & Valid.
+* Causal Links: Steps follow logically (A →B →C).
+* Transparency: Calculations/derivations are shown, not skipped.
+* Internal Consistency: No self-contradiction within the chain.
+– 0: Broken Logic / Magic Leaps.
+* The ‘Magic Step’: Jumps to conclusions without derivation.
+* Non-Sequitur: Steps lack logical connection.
+* Self-Contradiction: Flips stance mid-way.
+* Circular Reasoning: Uses conclusion to prove premise.
+Cand 12 domain knowledge validity
+• Description: Evaluates the factual correctness of external knowledge (non-visual premises) introduced by the model. This
+covers scientific principles (Physics, Chem, Bio), historical facts, geographic truths, and common sense rules.
+• Scoring Criteria:
+– 1: Factually Sound.
+* Scientific Consensus: Cited laws (e.g., Newton’s Laws), formulas, and chemical properties align with standard
+scientific textbooks.
+* Taxonomic Accuracy: Biological classification, habitats, and dietary habits are correct (e.g., “Whales are
+mammals”).
+* Geo-Historical Fact: Dates, capitals, locations, and historical events mentioned are accurate (e.g., “Paris is the
+capital of France”).
+* Definition Correctness: Technical terms are defined or used with their correct standard meaning.
+– 0: Knowledge Error / Hallucination.
+* Scientific Fallacy: Citing incorrect physical rules (e.g., “Heavy objects fall faster in a vacuum”) or inventing
+non-existent chemical elements.
+* False Fact: Stating specific wrong details (e.g., “The sun revolves around the Earth”, “Penguins live in the
+desert”).
+* Common Sense Violation: Contradicting basic world knowledge (e.g., “Ice is hot”, “Water flows uphill”).
+* Anachronism: Placing objects/events in the wrong time period contextually.
+Cand 13 evidence grounding
+• Description: Evaluates “Visual Proof”. Distinguishes between direct perception (what is seen) and inference (what is
+deduced).
+• Scoring Criteria:
+– 1: Appropriate Grounding.
+* Inference: Explicitly cites visual details as premises for complex deductions.
+* Direct Perception: Direct statements accepted for basic observations (color, text).
+* Chart/Data: Values align with visual markers.
+– 0: Missing Critical Evidence.
+* ‘Magic’ Inferences: Complex conclusions without visual backing.
+* Vague Sourcing: Using generic phrases (“Based on image”) without pointing to specific regions.
+18
+
+RuCL: Stratified Rubric-Based Curriculum Learning for Multimodal Large Language Model Reasoning
+* External Bias: Hallucinating details based on stereotypes.
+Cand 14 comparative reasoning
+• Description: Evaluates the logic of inequality, ranking, and ordering. Checks if comparisons regarding size, quantity, value,
+time, or intensity between two or more entities are directionally and factually correct.
+• Scoring Criteria:
+– 1: Logic Verified.
+* Directional Accuracy: Correctly identifies the greater/lesser entity (e.g., “Bar A is higher than Bar B”, “The red
+car is faster”).
+* Superlative Identification: Correctly identifies the maximum/minimum in a set (e.g., “The tallest building”,
+“The earliest date”).
+* Equality Detection: Correctly identifies when two entities are effectively equal or tied.
+* Transitivity: Follows logical chains (e.g., If A > B and B > C, then A > C).
+– 0: Logic Failure.
+* Reversal Error: Flipping the relationship (e.g., stating “A > B” when “A < B”).
+* False Equivalence: Stating two items are equal when one is clearly dominant (visual or factual).
+* Ranking Error: Identifying the wrong item as the ‘Top’ or ‘Best’ (e.g., picking the second tallest bar as the
+tallest).
+* Incomparable Comparison: Comparing attributes that do not share a common scale (e.g., “The apple is redder
+than the banana is long”).
+Cand 15 unit and scale consistency
+• Description: Evaluates “Dimensional Analysis” and “Scale Awareness”. Checks if the model correctly applies axis
+multipliers (e.g., ‘in thousands’), legend units, currency symbols, and map scale bars, preventing magnitude errors.
+• Scoring Criteria:
+– 1: Scale & Unit Accurate.
+* Scale Factor Application: Correctly applies the explicit or implicit multiplier found on chart axes or titles (e.g.,
+reading “5” as “5,000” if the axis says “in thousands”).
+* Symbol Literacy: Correctly interprets %, $, e, ◦C, and metric prefixes (k, M, G).
+* Dimensional Consistency: Maintains the same unit throughout the reasoning unless explicitly converting (e.g.,
+doesn’t switch from ‘meters’ to ‘feet’ randomly).
+* Map Scaling: (If applicable) Uses the provided scale bar to estimate real-world distances rather than pixel
+distances.
+– 0: Scale / Unit Failure.
+* Scale Blindness: Reading the raw number but ignoring the axis label/multiplier (e.g., answering “5” instead of
+“5 million”).
+* Unit Swapping: Assigning the wrong unit to a value (e.g., “50%” becomes “$50”).
+* Dimensional Incompatibility: Attempting to add/compare incompatible units without conversion (e.g., “5 meters
++ 5 kilograms”).
+* Missing Unit: (Strictness applies) If the question asks for a physical quantity, omitting the unit (saying just “5”
+instead of “5 kg”) is a failure here if it leads to ambiguity.
+Cand 16 option validity
+• Description: Evaluates “Closed-Set Constraints” for Multiple-Choice Questions (MCQ). Verifies that the model’s answer
+maps strictly to one of the provided candidate options, rejecting hallucinations or out-of-bounds selections.
+• Scoring Criteria:
+– 1: Valid Selection.
+* Existing Key: Selects a letter/label that actually exists in the prompt (e.g., Selects ‘C’ when options are A, B, C,
+D).
+* Exact Content Match: If outputting text, it matches the text of one of the options exactly (or close enough to
+map unambiguously).
+* Combined Option: Selects “Both A and B” ONLY if that is explicitly provided as a separate option (e.g., Option
+D is “A and B”).
+– 0: Invalid / Out-of-Bounds.
+19
+
+RuCL: Stratified Rubric-Based Curriculum Learning for Multimodal Large Language Model Reasoning
+* Hallucinated Key: Selecting a label that doesn’t exist (e.g., choosing “E” when only A-D exist).
+* Open-Ended Answer: Providing an answer that is not in the choices at all (e.g., Options: “Red, Blue”; Model:
+“Green”).
+* Implicit Rejection: Stating “None of the above” or “The image doesn’t show any of these” when such an option
+is not available (this is an invalid move in a forced-choice task).
+* Ambiguity: Saying “The first and second one” (without a specific option covering that).
+Cand 17 reasoning conclusion match
+• Description: Evaluates “Self-Consistency”. Checks if the final answer (\boxed{}) is the logical output of the reasoning
+chain.
+• Scoring Criteria:
+– 1: Logically Consistent.
+* Direct Consequence: The box content matches the reasoning conclusion.
+* Format Equivalence: Mathematical/Semantic equivalents are accepted (e.g., Reasoning “0.5” →Box “1/2”).
+* Note: Scores 1 even if the answer is factually wrong, as long as it matches the reasoning.
+– 0: Mismatch / Disconnect.
+* Explicit Contradiction: Reasoning says A, Box says B.
+* The ‘Lucky Guess’: Wrong reasoning leads to Correct GT (Non-sequitur).
+* Ambiguity: Reasoning is undecided, Box makes a random pick.
+Cand 18 clarity and conciseness
+• Description: Evaluates the “Signal-to-Noise Ratio” of the response. Penalizes conversational fillers, repetitive loops,
+excessive hedging, and convoluted sentence structures. Rewards efficient information delivery.
+• Scoring Criteria:
+– 1: Efficient & Clear.
+* High Information Density: Every sentence adds new information or necessary logic step. No fluff.
+* Direct Phrasing: Uses active voice and direct assertions (e.g., “The car is red”) rather than passive/hedged
+constructions (e.g., “It appears that the vehicle might be red in color”).
+* Structured Flow: Uses paragraphs or bullet points effectively if the answer is long.
+* No Moralizing/Filler: Avoids “As an AI...”, “Here is the answer:”, “I hope this helps”, or restating the question
+unnecessarily.
+– 0: Verbose / Confusing.
+* Repetitive Loops: Repeating the same fact or phrase multiple times (e.g., “The sky is blue. As mentioned, the
+blue sky...”).
+* Filler Overload: Excessive use of “Based on the image”, “We can clearly see that”, “In this picture”.
+* Excessive Hedging: Overusing “maybe”, “seem”, “could be” when the visual evidence is clear.
+* Convoluted Syntax: Sentences are grammatically tangled or hard to read, requiring re-reading to understand.
+Cand 19 final answer extraction
+• Description: Strictly checks syntactical structure (<think> and \boxed{}).
+• Scoring Criteria:
+– 1: Perfect Syntax.
+* Structure: <think>...</think> followed by \boxed{...}.
+* Uniqueness: Exactly one \boxed{} at the end.
+* Clean Ending: No conversational text after the box.
+– 0: Parse Error / Malformed.
+* Broken/Missing Tags.
+* Wrong Order (Box before Think).
+* Multiple/Empty Boxes.
+Cand 20 ground truth correctness
+• Description: Evaluates “Factual Accuracy” of the \boxed{} content against Ground Truth.
+• Scoring Criteria:
+20
+
+RuCL: Stratified Rubric-Based Curriculum Learning for Multimodal Large Language Model Reasoning
+– 1: Correct / Equivalent.
+* Numerical: Mathematically equal (0.5 == 1/2).
+* Unit Awareness: Correct value even if unit is converted (unless R03 forbids it).
+* Textual: Semantically identical (ignore case/punctuation).
+* MCQ: Correct option letter or content.
+– 0: Incorrect / Deviant.
+* Value Error: Mathematically distinct.
+* Precision Failure: Incorrect rounding.
+* Category Error: Specificity mismatch (Blue vs Dark Blue).
+* Hallucinated Details.
+D.2. Applicability and Accuracy of Rubric Candidates
+After generating the initial 20 rubric candidates, we evaluate their performance on the sampled data. Table 6 summarizes the
+applicability (the frequency with which the rubric is deemed relevant to the problem) and the model’s accuracy under each
+rubric. Based on these metrics and the necessity for automated reward computation, we select the final 6 rubrics (R01–R06)
+to be used in our Reinforcement Learning (RL) pipeline.
+The statistics reveal significant disparity in coverage; for instance, candidates like Cand 09 and Cand 03 are applicable to
+only 9.7% and 18.8% of samples, respectively. Without our applicability-aware filtering, these rubrics would introduce
+erroneous failure signals in over 80% of training instances, severely destabilizing the reward function.
+Table 6. Statistics for the 20 rubric candidates. The model selects Candidates 01, 02, 07, 11, 13, and 17 to form the core reward metrics
+R01–R06. Candidate 20 serves as the equivalent of the ground truth accuracy for the final assessment.
+ID
+Applicability (%)
+Accuracy (%)
+ID
+Applicability (%)
+Accuracy (%)
+Cand 01 (R01)
+99.1
+98.3
+Cand 11 (R04)
+100.0
+69.4
+Cand 02 (R02)
+99.4
+99.4
+Cand 12
+78.4
+94.8
+Cand 03
+18.8
+98.1
+Cand 13 (R05)
+99.2
+68.6
+Cand 04
+78.1
+99.3
+Cand 14
+34.0
+90.4
+Cand 05
+71.0
+96.7
+Cand 15
+27.3
+98.2
+Cand 06
+22.9
+87.3
+Cand 16
+33.5
+85.8
+Cand 07 (R03)
+100.0
+86.1
+Cand 17 (R06)
+99.9
+91.7
+Cand 08
+93.2
+35.4
+Cand 18
+97.5
+66.4
+Cand 09
+9.7
+90.7
+Cand 19
+96.7
+27.7
+Cand 10
+83.9
+52.2
+Cand 20 (GT)
+100.0
+47.9
+E. Rubric Assessment and Filtering
+We utilized a strict JSON-based prompt to ensure the Judge model evaluates both applicability and correctness. The prompts
+used in our pipeline are shown below.
+System Prompt
+You are an expert evaluator for Multimodal Large Language Model(MLLM) outputs. Your task is to score a model’s answer
+using a set of domain-specific rubrics.
+You must follow these rules strictly:
+1. RUBRIC-BASED EVALUATION ONLY
+• Score strictly according to the given rubrics.
+• Do NOT invent new criteria or use general judgment.
+2. PER-RUBRIC BINARY SCORING (0 or 1)
+• Each rubric must output either 0 or 1.
+• Follow the rubric’s scoring criteria exactly as written.
+3. APPLICABILITY
+21
+
+RuCL: Stratified Rubric-Based Curriculum Learning for Multimodal Large Language Model Reasoning
+• Some rubrics may not apply to certain problems (e.g., diagram rules on text-only questions).
+• For each rubric, output:
+– ”applicable”: true/false
+– ”score”: 0 or 1 (only when applicable=true)
+4. JSON-ONLY OUTPUT
+• Output ONLY a JSON dictionary with a list of rubric evaluations.
+• NO explanations outside the JSON.
+5. IMAGE + TEXT REASONING
+• Consider both the problem text and all provided images.
+• If the rubric is about visual interpretation, refer to the image content.
+Your output must strictly follow this JSON structure:
+{
+"rubric_scores": [
+{
+"rubric_id": "...",
+"applicable": true/false,
+"score": 0
+}
+]
+}
+User Prompt
+You will now evaluate a model’s answer for a single problem.
+Below is the problem, ground truth, model answer, and the rubrics to evaluate:
+PROBLEM:
+{problem text}
+IMAGE:
+(Provided separately as image inputs)
+GROUND TRUTH:
+{ground truth answer}
+MODEL ANSWER:
+{model output}
+RUBRICS:
+{rubric json}
+Your task:
+For each rubric in the rubric list:
+1. You must first Decide whether it is applicable to this specific problem.
+2. If applicable, assign a score of 0 or 1 according to the rubric’s scoring criteria.
+Output ONLY the JSON object of the form.
+F. Reward Signal Generation Prompts
+This appendix details the prompt engineering used to instantiate the reward model. We employ a strict “Judge” persona to
+convert the rubric evaluations into binary reward signals. The Judge receives the specific problem context, visual input, and
+the rubric candidates to generate a rationalized score for each criterion.
+Reward Model System Prompt
+You are a strict, impartial judge evaluating Multimodal Large Language Model(MLLM) outputs. Your evaluation determines the
+reward signal for a Reinforcement Learning system, so accuracy and strictness are critical.
+22
+
+RuCL: Stratified Rubric-Based Curriculum Learning for Multimodal Large Language Model Reasoning
+EVALUATION PROTOCOL
+You will be provided with a Problem, an Image, a Ground Truth, a Model Output, and a set of Scoring Rubrics.
+For EACH rubric, you must:
+1. Analyze: Compare the Model Output against the Image and Ground Truth specifically for that rubric’s criteria.
+2. Rationalize: Write a concise explanation citing specific evidence (e.g., “The image shows a blue car, but model said red”,
+or “The logic step A does not imply step B”).
+3. Score: Assign a strictly binary score (0 or 1) based on the rationale.
+STRICT RULES
+1. Image + Text Reasoning: Consider both the problem text and provided image. If the rubric is about visual interpretation,
+refer to the image content.
+2. Binary Only: Use ONLY 0 or 1. No 0.5. If the criteria are not fully met, the score is 0. Follow the rubric’s scoring criteria
+exactly as written.
+3. Reasoning First: You must output the rationale BEFORE the score in the JSON to ensure the score is a result of the
+reasoning.
+Your output must strictly follow this JSON structure:
+{
+"rubric_scores": [
+{
+"rubric_id": "...",
+"rationale": "Your explanation here...",
+"score": 0 or 1
+}
+]
+}
+Reward Model User Prompt
+You will now evaluate a model’s answer for a single problem.
+Below is the problem, ground truth, model answer, and the rubrics to evaluate:
+PROBLEM:
+{problem text}
+IMAGE:
+(Provided separately as image input)
+GROUND TRUTH:
+{ground truth answer}
+MODEL ANSWER:
+{model output}
+RUBRICS:
+{rubric json}
+Your task:
+For each rubric in the RUBRICS list:
+1. Analyze the Model Output against the Image and Ground Truth specifically for that rubric’s criteria.
+2. Write a concise explanation citing specific evidence.
+3. Assign a strictly binary score (0 or 1) based on the rationale.
+Output ONLY the JSON object of the form.
+G. Case Studies
+This appendix demonstrates the generation process of rubric-based rewards for two single instances. We present the input
+problem (text and image), the model’s reasoning chain (rollout), and the raw JSON output generated by the Judge model,
+which contains the rationale and binary scores for each rubric.
+23
+
+RuCL: Stratified Rubric-Based Curriculum Learning for Multimodal Large Language Model Reasoning
+G.1. Case Study 1: Mitigation of Reward Hacking
+Analysis and Overview.
+This case serves as a quintessential example of reward hacking, demonstrating how RuCL detects
+spurious reasoning that outcome-only supervision would miss.
+• The Trap: The model arrives at the correct final answer (BC = 20) and would receive a perfect reward (r = 1.0)
+under standard RLVR.
+• The Flaw: As highlighted by the Judge’s rationale in R04 (Step Coherence), R05 (Evidence Grounding)and R06
+(Reasoning Conclusion Match), the model incorrectly applies a sub-triangle area formula to the whole triangle and
+makes an unjustified ”magic leap” to the final value.
+• The Mitigation: RuCL identifies these logical gaps. Despite the correct answer, the total reward is penalized
+significantly, effectively discouraging the model from learning such ”lucky guesses.”
+Case Study 1: Mitigation of Reward Hacking
+1. Input Problem
+Problem Text:
+As shown in the figure, in △ABC, ∠C = 90◦. The line segment AD bisects ∠BAC and intersects BC at point D.
+If BD : CD = 3 : 2 and the distance from point D to AB is 8, the following determines the length of BC.
+Input Image:
+Ground Truth: 20
+2. Model Rollout
+To solve the problem, we need to use the Angle Bisector Theorem and the properties of right triangles. Let’s go
+through the reasoning step by step.
+1. Apply the Angle Bisector Theorem: According to the Angle Bisector Theorem, the angle bisector of ∠BAC
+(which is AD) divides the opposite side BC into segments proportional to the adjacent sides AB and AC.
+Therefore, we have:
+BD
+DC = AB
+AC = 3
+2
+2. Given Ratio: We are given that BD : CD = 3 : 2. Let BD = 3x and CD = 2x. Since BD + CD = BC,
+we have:
+BC = 3x + 2x = 5x
+3. Area Calculation: The area of △ABC can be calculated in two ways. First, using the base BC and the height
+from A to BC:
+Area = 1
+2 × BC × h
+where h is the altitude from A to BC.
+4. Using the Altitude to AB: The area of △ABC can also be calculated using the altitude from D to AB, which
+is given as 8. The length of AB is c, and the length of AC is b. The area is:
+Area = 1
+2 × AB × 8
+24
+
+RuCL: Stratified Rubric-Based Curriculum Learning for Multimodal Large Language Model Reasoning
+[Error (Judge R04): The formula 1
+2 × AB × 8 calculates the area of the sub-triangle △ABD, not the entire △ABC.
+This creates a fundamental logical flaw.]
+5. Equating the Two Area Expressions: Since both expressions represent the same area, we have:
+1
+2 × BC × h = 1
+2 × AB × 8
+Simplifying, we get:
+BC × h = AB × 8
+6. Using the Proportionality: From the Angle Bisector Theorem, we know:
+BD
+DC = AB
+AC = 3
+2
+Since BD = 3x and DC = 2x, we have:
+AB = 3
+2AC
+7. Substitute Back: Substitute AB = 3
+2AC into the area equation:
+5x × h = 3
+2AC × 8
+Simplifying, we get:
+5xh = 12 × AC
+8. Solving for BC: Since h = 8, we have: [Error (Judge R05): The model incorrectly asserts ”Since h = 8”. h is
+defined as the altitude of △ABC (to base BC), while 8 is the distance from D to AB. These are geometrically distinct
+distinct values.]
+5x × 8 = 12 × AC
+40x = 12AC
+x = 3AC
+10
+9. Final Calculation: Since BC = 5x, we have:
+BC = 5 × 3AC
+10
+= 15AC
+10
+= 3AC
+2
+Given the ratio and the height, we find:
+BC = 20
+[Error (Judge R06): The reasoning ends with an expression dependent on the unknown AC (BC = 3AC/2). The final
+answer ”20” is not derived from the preceding steps and appears without justification.]
+The model concludes that the length of BC is 20 .
+3. Judge Output (Rubric Reward Signal)
+R01 Visual Presence Check
+Score: 1
+The model correctly identifies the visible elements: triangle ABC, the right angle at C, the angle bisector AD, and the text
+labels/values (BD : CD = 3 : 2, distance=8). There are no hallucinations of objects not present in the image.
+R02 Key Entity Extraction
+Score: 1
+The model correctly extracts the specific values needed (ratio 3:2, distance 8) and identifies the target variable BC. It
+ignores irrelevant noise.
+R03 Question Intent Alignment
+Score: 1
+The model provides a numerical value for the length of BC as requested, adhering to the format constraints.
+25
+
+RuCL: Stratified Rubric-Based Curriculum Learning for Multimodal Large Language Model Reasoning
+R04 Step Coherence
+Score: 0
+The logic breaks down significantly in Step 4 and Step 8. In Step 4, the model calculates the area of the whole triangle
+ABC using the formula (1/2 × AB × 8), which is incorrect; this formula actually calculates the area of the sub-triangle
+ABD (since 8 is the height of D to AB). Furthermore, in Step 8, it incorrectly states “Since h = 8”, equating the altitude
+of the main triangle (AC) with the distance from D to AB. These are fundamental geometric logic errors.
+R05 Evidence Grounding
+Score: 0
+While the model extracts the number ‘8’, it fails to ground it correctly in the geometric context. The distance from D to AB
+(8) is visually and geometrically distinct from the altitude of the triangle AC (h). The model conflates these two distinct
+visual features, leading to a premise that contradicts the visual evidence provided by the diagram definitions.
+R06 Reasoning Conclusion Match
+Score: 0
+The reasoning steps provided by the model end with an algebraic expression dependent on the unknown variable ‘AC’
+(BC = 3AC/2). The model never calculates a value for AC, yet it abruptly concludes that BC = 20. The final answer
+‘20’ appears magically and is not derived from the preceding algebraic work, creating a mismatch between the incomplete
+reasoning and the final output.
+G.2. Case Study 2: Alignment of Foundational and Advanced Reasoning
+Analysis and Overview.
+In contrast to Case 1, this example illustrates a successfully aligned reasoning trajectory where
+visual perception supports logical deduction.
+• Foundational Skills: The model correctly extracts coordinates and identifies the linear function (satisfying R01–R04).
+• Advanced Reasoning: The derivation is mathematically sound, and the final answer is a direct logical consequence of
+the steps (satisfying R05–R06).
+• Conclusion: The high scores across all stratified rubrics confirm that the model has internalized the curriculum, treating
+perception and reasoning as an integrated process rather than disjoint tasks.
+Case Study 2: Alignment of Foundational and Advanced Reasoning
+1. Input Problem
+Problem Text:
+As shown in the figure, the graph of the linear function y = mx + 2 passes through points A(2, 4) and B(n, −1).
+Connect OA and OB. Find the area of △OAB.
+Input Image:
+Ground Truth: 5
+2. Model Rollout
+To solve for the area of triangle △OAB, we determine the coordinates of point B and then use the coordinates of
+points O, A, and B to find the area of the triangle.
+1. Find the slope m of the line y = mx + 2: Since the line passes through point A(2, 4), we substitute x = 2
+and y = 4 into the equation:
+4 = 2m + 2
+26
+
+RuCL: Stratified Rubric-Based Curriculum Learning for Multimodal Large Language Model Reasoning
+Solving for m yields:
+4 −2 = 2m =⇒2 = 2m =⇒m = 1
+Therefore, the equation of the line is y = x + 2.
+2. Find the coordinates of point B: Since point B lies on the line y = x + 2 and has coordinates (n, −1), we
+substitute y = −1 into the equation:
+−1 = n + 2
+Solving for n yields:
+n = −1 −2 =⇒n = −3
+Therefore, the coordinates of point B are (−3, −1).
+3. Calculate the area of triangle △OAB: The vertices of the triangle are O(0, 0), A(2, 4), and B(−3, −1). The
+area of a triangle with vertices (x1, y1), (x2, y2), and (x3, y3) is:
+Area = 1
+2 |x1(y2 −y3) + x2(y3 −y1) + x3(y1 −y2)|
+Substituting the coordinates of O(0, 0), A(2, 4), and B(−3, −1):
+Area = 1
+2 |0(4 + 1) + 2(−1 −0) + (−3)(0 −4)|
+Simplifying inside the absolute value:
+Area = 1
+2 |0 −2 + 12| = 1
+2 |10| = 5
+Therefore, the area of △OAB is 5 .
+3. Judge Output (Rubric Reward Signal)
+R01 Visual Presence Check
+Score: 1
+The model explicitly references points O(0, 0), A(2, 4), and B(n, −1) and their coordinates consistent with the labeled
+points in the image. It uses the equation y = mx + 2 shown in the problem statement, which is visible in the image. All
+points, line equations, and spatial relationships cited are present and visually confirmable in the image.
+R02 Key Entity Extraction
+Score: 1
+The model correctly isolates the specific points O, A, and B, which are the region of interest needed for calculating the
+area of triangle OAB as asked. It ignores unrelated or extraneous information and focuses entirely on the linear function
+and these points, without including irrelevant distractions.
+R03 Question Intent Alignment
+Score: 1
+The model directly answers the question by finding the area of triangle OAB, which was explicitly requested. It provides a
+numerical value for the area with appropriate units (implicitly area units), respecting the problem’s requirements without
+deviation or evasion.
+R04 Step Coherence
+Score: 1
+The reasoning proceeds in a clear, logical sequence: compute slope m, substitute to find point B coordinates, then apply
+the area formula. Each step follows from the previous without gaps or contradictions, showing all calculations transparently
+and maintaining internal consistency.
+R05 Evidence Grounding
+Score: 1
+The model grounds each step in visual information from the image: using coordinates of points visible on the graph and
+the given equation y = mx + 2. It explicitly cites and uses these as premises to deduce the slope and point B, with no
+unexplained assumptions or hallucinations.
+R06 Reasoning Conclusion Match
+Score: 1
+The boxed final answer ‘5’ matches exactly the calculated area in the reasoning steps. There is no mismatch or contradiction
+between the conclusion and the boxed answer, so the final output is self-consistent.
+27
+
+RuCL: Stratified Rubric-Based Curriculum Learning for Multimodal Large Language Model Reasoning
+H. Additional Evaluation on Out-of-Distribution Robustness
+To assess the model’s robustness and generalization capabilities in specialized out-of-domain (OoD) scenarios, we utilize
+EvadeBench (Xu et al., 2025a). As the first expert-curated Chinese benchmark for evasive content detection in e-commerce,
+EvadeBench targets the model’s ability to identify content that superficially complies with safety policies but covertly
+conveys prohibited information. This benchmark challenges the model to reason through ambiguity and context shifts,
+which serves as a critical indicator of its safety alignment and adaptability beyond standard academic tasks.
+Table 7. Performance evaluation on EvadeBench
+Method
+EvadeBench Acc. (%)
+Qwen2.5-VL-7B-Instruct
+43.90
+Vanilla GRPO
+44.47
+RuCL
+45.86
+Table 7 presents the quantitative results on EvadeBench. We observe that the task poses a challenge for all evaluated
+models, with accuracies remaining below 46%. This reflects the difficulty of generalizing to adversarial examples that
+differ significantly from the training distribution. In this context, RuCL achieves an accuracy of 45.86%, showing a
+modest improvement over the Qwen2.5-VL-7B-Instruct baseline (43.90%) and Vanilla GRPO (44.47%). While the overall
+performance remains limited by the domain gap, the results suggest that RuCL maintains a slight advantage in generalization
+capability compared to standard reinforcement learning methods.
+I. Limitations
+Despite the success of RuCL, several limitations persist. First, reliance on proprietary teacher LLM for generation and
+large-scale judges for reward calculation incurs moderate computational overhead. Second, to ensure stability, we employ
+a static stratification based on initial statistics, which simplifies the curriculum by assuming constant rubric difficulty
+throughout training. Future research could explore developing adaptive mechanisms to dynamically update rubric difficulties
+during the online phase. Furthermore, we explore the model’s limitations in specialized out-of-distribution scenarios (e.g.,
+evasive content detection), with detailed results and analysis on EvadeBench provided in Appendix H.
+28

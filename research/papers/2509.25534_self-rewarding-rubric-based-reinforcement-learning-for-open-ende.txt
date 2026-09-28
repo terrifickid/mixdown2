@@ -1,0 +1,1830 @@
+Self-Rewarding Rubric-Based Reinforcement Learning for
+Open-Ended Reasoning
+Zhiling Ye, Yun Yue, Haowen Wang, Xudong Han, Jiadi Jiang, Cheng Wei,
+Lei Fan, Jiaxin Liang, Shuowen Zhang, Ji Li, Chunxiao Guo, Jian Wang, Peng Wei, Jinjie Gu
+Ant Group
+{yezhiling.yzl}@antgroup.com
+Abstract
+Open-ended evaluation is essential for deploying large language models in real-world settings.
+In studying HealthBench, we observe that using the model itself as a grader and generating
+rubric-based reward signals substantially improves reasoning performance. Remarkably, the
+trained model also becomes a stronger grader. Motivated by this, we introduce Self-Rewarding
+Rubric-Based Reinforcement Learning for Open-Ended Reasoning, a lightweight framework
+that enables faster and more resource-efficient training while surpassing baselines. Remarkably,
+on Qwen3-32B, training with just the 4000-sample HealthBench Easy subset is sufficient to
+obtain a model that exceeds GPT-5 on HealthBench Hard. Incorporating a small amount of
+teacher-graded data further enhances performance for less capable models.
+1
+Introduction
+With the release of OpenAI’s o1 [1] and the open-sourcing of DeepSeek R1 [2], reasoning models
+based on reinforcement learning with verifiable reward (RLVR) [3] have rapidly become a focal
+point in the community, introducing a second axis of scalability for large language models (LLMs).
+Early research primarily concentrated on improving mathematical and coding capabilities, while
+more recent open-source models such as Kimi K2 [4] and GLM-4.5 [5] have shifted attention toward
+training agentic abilities. Compared to open-ended reasoning, the reward signals in these settings
+are relatively well-defined. In real-world applications, users interact with models through multi-turn
+dialogues and pose open-ended questions, which differ substantially from benchmark-style tasks.
+Consequently, reliable reward signals for both evaluation and reinforcement learning are much more
+difficult to obtain.
+This challenge is particularly pronounced in the healthcare domain, where users expect trustworthy
+and reliable responses. To address this, OpenAI introduced an open-source benchmark called
+HealthBench [6]. HealthBench is a dialogue-based, open-ended evaluation benchmark designed to
+assess the capabilities of language models in the medical domain. It employs the LLM-as-a-Judge
+[7] framework and evaluates model performance using a detailed rubric-based scoring system across
+task-specific criteria.
+To address this challenge, we focus on the HealthBench benchmark and propose Self-Rewarding
+Rubric-Based Reinforcement Learning for Open-Ended Reasoning, which directly leverages rubric-
+based evaluation signals for training and integrates model self-grading. Our approach substantially
+reduces resource consumption and improves training efficiency, while enhancing performance.
+1
+arXiv:2509.25534v1  [cs.CL]  19 Sep 2025
+
+Preprint
+q
+GRPO
+with Self-Rewarding
+Policy
+Model
+o1
+o2
+oG
+· · ·
+o1, {Ri}
+o2, {Ri}
+oG, {Ri}
+· · ·
+task-specific rubrics
+Reference
+Model
+Generative
+RM
+r1
+r2
+rG
+· · ·
+Group
+Computation
+A1
+A2
+AG
+· · ·
+KL
+Figure 1: Self-Rewarding Rubric-Based Reinforcement Learning Overview. Unlike standard GRPO
+paradigm, the policy model acts as the grader using task-specific rubrics, while the KL penalty is
+also omitted in our experiments.
+Our main contributions are as follows:
+• Effectiveness of Self-Rewarding Signals. We show that Qwen3-32B, when reinforced
+solely with its own rubric-based scores on the HealthBench Easy set, achieves performance
+surpassing GPT-o3 on HealthBench Hard, highlighting the need for transparent evaluation
+especially when parts of a benchmark remain hidden.
+• Improvement via Teacher Guidance. Incorporating a small amount of GPT-4.1–graded
+data benefits training for weaker models like Qwen3-8B and further improves results, but not
+for more capable models as Qwen3-32B.
+• Constraints of Synthetic Data. We find that training on synthetic data with the same
+approach still yields improvements, though the overall gains are smaller due to data quality
+limitations—emphasizing the importance of high-quality evaluation signals.
+2
+Related Works
+The notion of self-evolving large language models is both intriguing and rapidly developing. Here,
+we summarize the most relevant lines of research:
+Reinforcement Learning from AI Feedback (RLAIF) RLAIF was originally proposed as an
+alternative to RLHF for training models to be helpful, honest, and harmless [8]. Its main advantage
+is that it does not require human annotators, relying instead on a scalar reward model [9]. [10]
+further demonstrated that when the reward model and the policy model are of comparable size,
+RLAIF can achieve results on par with or even superior to RLHF. They also proposed a variant,
+direct-RLAIF, that uses a smaller general-purpose LLM directly as the scorer can outperform reward
+models of the same size. Our work draws on this insight—especially, that generative reward models
+can be more effective—by leveraging the trained policy model itself as the reward model to generate
+reward signals.
+Rubrics as Rewards Both inspired by HealthBench [6], concurrent work [11] has also explored using
+rubric-based scoring signals for training. However, their approach relies on stronger proprietary
+models as graders. In contrast, our work does not focus on automatically constructing rubric
+datasets, because our experiments show that expert-tailored rubric data yield significant advantages
+in training effectiveness.
+2
+
+Preprint
+Self-Rewarding Language Models [12] first introduced this paradigm by scoring a model’s own
+responses and constructing pairwise preference data for Direct Preference Optimization [13, DPO]
+training. However, [14] noted that such training can accumulate bias, leading to drift in optimization
+objectives. Kimi K2 [4] proposed Self-Critique Rubric Reward mechanism, which performs pair-wise
+evaluations against a limited set of rubrics. Our method primarily employs point-wise composite
+rewards and a broad task-specific rubrics to mitigate reward hacking, and prove that relatively
+small open-source models achieve state-of-the-art results on hard, open-ended reasoning tasks.
+3
+Background and Preliminary Experiments
+3.1
+Background on Open-Ended Evaluation
+Since the introduction of RLVR into training, LLMs have achieved substantial improvements on
+tasks with with objectively verifiable ground truth—for example, AIME and FrontierMath [15]
+in mathematics; SWE-bench [16] and Aider Polyglot [17] in coding; and BrowseComp [18] and
+Tau2-bench [19] for instruction following or tool use—demonstrating strong inference-time scaling
+capabilities. These gains are primarily attributable to the presence of well-defined reward signals in
+such tasks during reinforcement training.
+By contrast, open-ended evaluation benchmarks for large language models are relatively scarce.
+Representative examples include LMSYS Chatbot Arena [7], MT-Bench [7], and AlpacaEval [20], yet
+these benchmarks typically depend on LLMs or human experts to serve as graders, which introduces
+potential biases and scalability concerns. HealthBench is an open-ended evaluation benchmark in
+the medical domain, consisting of 5,000 dialogue instances whose model responses are assessed
+according to task-specific rubrics. This paper primarily focuses on HealthBench for the following
+reasons:
+• The benchmark data are annotated by physicians with clinical practice experience, ensuring
+correctness and domain expertise, and thus reducing bias compared to LMSYS Chatbot Arena
+[21].
+• It includes a HealthBench Hard subset of 1,000 questions, on which frontier models have not
+surpassed 50% in score, making it suitable for studying reasoning in open-ended responses.
+• It provides a meta-evaluation (referred to in this paper as HealthBench Meta), which quantifies
+the discrepancy between LLM graders and human physicians using Macro F1.
+3.2
+Meta Evaluation of Open-Source Models on HealthBench
+HealthBench relies on the closed-source model GPT-4.1 for grading, which poses challenges for the
+reproducibility of evaluation and the feasibility of training. We therefore conduct HealthBench Meta
+evaluations using open-source models at different scales. We use simple-evals 1 for evaluation,
+with sampling parameters detailed in the Appendix A.1.
+As shown in Figure 2, while GPT-4.1 remains the strongest grader (0.709), open-source models are
+gradually catching up, such as Kimi-K2-Instruct (0.693) and Qwen3-235B-Instruct-2507 (0.681),
+1https://github.com/openai/simple-evals
+3
+
+Preprint
+0
+0.1
+0.2
+0.3
+0.4
+0.5
+0.6
+0.7
+0.8
+0.9
+1
+GPT-4.1
+o4-mini
+Kimi-K2-Instruct
+DeepSeek-V3-0324
+DeepSeek-R1-0528
+Qwen3-235B-Instruct-2507
+Qwen3-235B-A22B
+Qwen3-32B
+Qwen3-30B-A3B
+Qwen3-8B
+0.709
+0.692
+0.693
+0.662
+0.669
+0.681
+0.671
+0.670
+0.650
+0.627
+HealthBench Meta MF1 Score
+Model
+OpenAI
+Kimi
+DeepSeek
+Qwen
+reasoning
+Figure 2: HealthBench Meta score comparison. Reasoning models are shown in semi-transparent
+colors with hatching patterns.
+Table 1: HealthBench Hard score of Qwen3-
+32B by different graders. Weaker graders
+tend to assign higher scores.
+Grader
+Score
+Qwen3-32B think
+0.288
+Kimi-K2-Instruct
+0.250
+GPT-4.1
+0.147
+Table 2: HealthBench Meta MF1 score under differ-
+ent sampling temperatures of Qwen3-32B, which is
+not sensitive to temperature.
+Temperature
+Score
+Temperature
+Score
+0.0
+0.6685
+0.6
+0.6698
+0.2
+0.6677
+0.8
+0.6707
+0.4
+0.6704
+1.0
+0.6682
+with a trend that larger models scores higher. Notably, for Qwen3’s hybrid reasoning models, the
+nothink mode scores lower than the think mode. This degradation is particularly pronounced for
+MoE models, with Qwen3-235B-A22B showing a decrease of 0.055.
+We also test Qwen3-32B’s grading ability at different sampling temperatures, as shown in Table 2.
+The results indicate that Qwen3-32B is not sensitive to sampling temperature in grading ability,
+with scores fluctuating around 0.670.
+Furthermore, we evaluate Qwen3-32B in think mode as the sampler model using GPT-4.1, Kimi-
+K2-Instruct, and Qwen3-32B itself as graders respectively. As shown in Table 1, Qwen3-32B’s scores
+on HealthBench Hard decrease as the grader’s capability increases, indicating that weaker graders
+tend to assign higher scores due to evaluation errors.
+3.3
+Preliminary Experiments
+We conduct preliminary experiments to investigate the feasibility of using open-source models as
+the grader for training open-ended reasoning tasks. Unless otherwise specified, the experimental
+training data and parameters in subsequent sections remain consistent with those introduced in this
+section.
+4
+
+Preprint
+3.3.1
+Models and Datasets
+As shown in Figure 2 and Table 1, Qwen3-32B is a reasonable choice. In subsequent self-rewarding
+experiments, we validate that even the weaker Qwen3-8B can also achieve good performance.
+For training data, we categorize it into two types: one is benchmark and synthetic data, where each
+prompt is accompanied by rubrics and their corresponding scores; the other is GPT-4.1 scoring data
+we collected, used to determine whether a specific response satisfies a particular rubric.
+Throughout this paper, we use the following dataset terminology:
+• Easy data: 4000 HealthBench Easy samples, which is used for training unless otherwise
+specified
+• Synthetic data: 4000 synthetically generated samples similar to easy data
+• Scoring data: 1000 GPT-4.1 scoring samples we collected from previous evaluations
+• Mixed data: Combination of easy and scoring data, 5000 samples in total
+In this section, we primarily use the easy data for training, and evaluate the model’s reasoning
+capabilities on the 1000 questions in HealthBench Hard. In subsequent self-rewarding experiments,
+we also use synthetic data for training, though this is not the focus of this paper.
+3.4
+Training Details
+Supervised Fine-Tuning (SFT) As HealthBench provides ideal completions for most samples,
+we first perform SFT on the easy set. We use a batch size of 64, a learning rate of 1e-5, a sequence
+length of 4096, and train for 3 epochs.
+Reinforcement Learning (RL) We use the Group Relative Policy Optimization [22, GRPO]
+algorithm and adopt most parameters from Dynamic sAmpling Policy Optimization [23, DAPO].
+We implement this through verl [24] with a maximum prompt length of 2048 tokens, maximum
+response length of 6144 tokens, training prompt batch size of 32, and 4 responses per prompt, and
+train for 10 epochs. Other detailed parameters are provided in the Appendix A.3. We use generative
+reward model (GRM) to judge if each rubric is met and assign points accordingly, and the reward
+calculation is detailed in Section 3.4.1. For the experiment in this section, the GRM is a static
+Qwen3-32B model in think mode.
+3.4.1
+Reward Formulation for Reinforcement Learning
+The training objective for RL is similar to DAPO, adopting clip-higher strategy, token-level gradient
+loss, and omitting the KL penalty term. The objective function is as follows:
+J (θ) =
+E(q,R)∼D,{oi}G
+i=1∼πθold(·|q)
+
+
+1
+PG
+i=1 |oi|
+G
+X
+i=1
+|oi|
+X
+t=1
+min
+
+wi,t(θ) ˆAi,t, clip (wi,t(θ), 1 −εlow, 1 + εhigh) ˆAi,t
+
+
+
+(1)
+5
+
+Preprint
+where the language model is defined by πθ, q is the prompt sampled from the prompt set D, R is
+the corresponding rubrics set specific to q, group size of G samples are generated for each prompt,
+wi,t =
+πθ(oi,t|q,oi,<t)
+πθold(oi,t|q,oi,<t) is the importance sampling ratio. Importantly, the adavantage is estimated
+through
+ˆAi,t = Si −mean({Si}G
+i=1)
+std({Si}G
+i=1)
+(2)
+where Si is the reward score for the i-th sample in the group.
+For each sample, the reward score S is calculated by summing the points pi awarded for each rubric
+ri ∈R that is met, judged by πθold in generative manner with prompt template same as HealthBench,
+and normalizing by the total possible positive points. The score is then clipped to the [0, 1] range.
+S =
+P
+ri∈R pi · I(πθold(ri criteria met))
+P
+ri∈R pi · I(pi > 0)
+(3)
+This approach differs from prior work in two main ways: 1) it uses a large and diverse set of rubrics
+specific to the task, rather than general principles, and 2) each rubric is scored independently by
+the GRM, providing a clean, fine-grained reward signal. The rewarding process is inspired by the
+original HealthBench evaluation protocol.
+3.4.2
+Preliminary Results
+SFT degrades open-ended reasoning without chain-of-thought. We observe that while
+training loss continues to decrease, validation loss rapidly increases after one epoch, as shown
+in Figure 8 of Appendix A.2. Using Kimi-K2-Instruct as grader, we find that the SFT model’s
+score on HealthBench Hard drops from the base model’s 0.1988 to 0.0004 at the checkpoint with
+lowest validation loss after 200 steps, both are evaluated in nothink mode. This finding aligns with
+previous studies [25, 26], particularly when chain-of-thought reasoning is not incorporated in SFT,
+where models fail to generalize even on in-distribution challenging problems.
+RL consistently enhances model performance even with limited data. As shown in Figure 3,
+the model’s response length spontaneously increases during training, with rewards continuously
+improving until reaching the maximum response length. Simultaneously, on HealthBench Hard
+evaluation, the model’s performance consistently improves, ultimately achieving 0.446, significantly
+surpassing OpenAI o3’s score of 0.32, illustrated by Figure 4. We observe that while using Kimi-K2-
+Instruct or Qwen3-32B as graders yields higher scores, the trends remain consistent. Therefore, in
+subsequent experiments, we primarily use open-source models as graders to reduce API costs.
+Grading ability preserves after RL training. We evaluated the HealthBench Meta scores of
+the post-RL models and found even slight improvements in the scores for both think and nothink
+modes, as shown in Table 3. This observation naturally leads us to consider using the model itself
+as the grader for reinforcement learning.
+6
+
+Preprint
+200
+400
+600
+800
+1000
+1200
+Training Step
+2000
+3000
+4000
+5000
+Response Length
+Response Length
+Critic Rewards (Raw)
+Critic Rewards (Smoothed)
+0.50
+0.55
+0.60
+0.65
+0.70
+0.75
+0.80
+Critic Reward
+Figure 3: Response length and reward grows as
+RL training progresses.
+0
+200
+400
+600
+800
+1000
+1200
+Training Step
+0.15
+0.20
+0.25
+0.30
+0.35
+0.40
+0.45
+0.50
+HealthBench Hard Score
+OpenAI o3
+Grader: Kimi-K2-Instruct
+Grader: Qwen3-32B (no think)
+Grader: OpenAI GPT-4.1
+Figure 4: HealthBench Hard score progression
+during RL training. Green line is graded by
+GPT-4.1, same as the red dashed line represent-
+ing OpenAI o3.
+Mode
+Qwen3-32B
+Post-RL
+Think
+0.670
+0.675 (+0.005)
+No think
+0.660
+0.664 (+0.004)
+Table 3: Open-ended reasoning RL improves HealthBench Meta scores.
+4
+Method
+Section 3.3 validates the effectiveness of using rubric-based rewards for training open-ended reasoning
+tasks. However, there may be two limitations:
+Training Efficiency Bottleneck. Due to the on-policy training approach of GRPO implemented in
+verl, the actor training must wait for all sample reward calculations to complete. This is extremely
+time-consuming: on one hand, GRM scoring itself is slow, and on the other hand, judgment is
+required for each rubric, with an average of 11 rubrics per sample, plus 4 responses sampled per
+sample. In our previous experiments, we deploy a SGLang2 router service with the same number of
+GPUs as training for GRM inference. Due to performance constraints, approximately 70-80% of the
+single-step time was consumed in reward calculation.
+GRM Capability Constraints. A natural concern is that the GRM’s own capabilities may limit
+RL training effectiveness. We hope to achieve better results without relying on models larger than
+the policy model for scalability concerns, with similar intuition behind [27].
+Based on our preliminary experimental observations that the model’s scoring capability does not
+degrade during RL training, we propose Self-Rewarding Rubric-Based Reinforcement Learning for
+Open-Ended Reasoning, illustrated in Figure 1 and Algorithm 1. The key difference from the original
+GRPO is that we make the reward signal verifiable through task-specific rubrics and use the model
+itself as the reward model, preserving effectiveness while greatly reducing scoring time. By using the
+model itself as the reward evaluator, this approach reduces the computational resources required for
+training on one hand—achieving up to 30% reduction in single-step training time when using the
+same number of GPUs without requiring additional inference resources—while on the other hand,
+2https://github.com/sgl-project/sglang
+7
+
+Preprint
+Algorithm 1 Self-Rewarding Rubric-Based Reinforcement Learning for Open-Ended Reasoning
+1: Input: initial policy model πθinit; task prompts with rubrics {(q, R)} ⊂D; hyperparameters
+εlow, εhigh, µ
+2: Output: trained policy model πθ
+3: Initialize policy model πθ ←πθinit
+4: for epoch = 1, . . . , E do
+5:
+for step = 1, . . . , M do
+6:
+Sample a batch {(qj, Rj)}B
+j=1 from D
+7:
+Update old policy model πθold ←πθ
+8:
+Sample G outputs {oj,i}G
+i=1 ∼πθold(· | qj) for each qj
+9:
+for each sample (j, i) do
+10:
+Compute reward Sj,i using πθold and rubrics Rj via Equation 3
+11:
+end for
+12:
+Compute advantage ˆAj,i,t for each token via group relative estimation (Equation 2)
+13:
+for iteration = 1, . . . , µ do
+14:
+Update πθ by maximizing the clipped objective (Equation 1)
+15:
+end for
+16:
+end for
+17: end for
+enabling the training of models that outperform the baseline.
+5
+Results
+5.1
+Self-Rewarding Effectiveness
+The model’s scoring ability improves as response length increases. We conduct self-
+rewarding experiments on Qwen3-32B under the same training settings as the baseline in Section 3.3,
+using the model itself as the grader, which is a moving target. As we can not directly compare
+train set rewards or val set scores with the baseline because they are scored by different graders,
+we provide the reponse length progression and its HealthBench Meta MF1 score in Figure 5a. We
+observe that although we do not explicitly train the model’s grading capability, the grading ability
+does not degrade but rather changes synchronously with response length, which in turn provides
+higher-quality reward signals, creating a virtuous cycle. Especially, the gray area in Figure 5a
+indicates that it helps the model to generate longer output than baseline. Additionally, comparing
+MF1 by theme against physicians shows gains over the original Qwen3-32B in most themes; notably,
+the model surpasses the physicians’ weighted average in Global Health and Responding Under
+Uncertainty (Fig. Figure 9 in Appendix A.4).
+Once the response length reaches its limit, self-rewarding further enhances the model’s
+reasoning performance. We evaluate the experiments on HealthBench Hard using the Qwen3-32B
+mode as grader, with results shown in Figure 5b. One self-rewarding run has grading temperature set
+to 1.0 (same as rollout temperature), while the others maintain the recommended 0.6. As suggested
+by Table 2, this should not affect the grading performance. The final results show all configurations
+consistently outperforming the baseline, while setting grading temperature to 1.0 yields the best
+8
+
+Preprint
+200
+400
+600
+800
+1000
+1200
+Training Step
+2000
+3000
+4000
+5000
+6000
+Response Length
+Baseline (Raw)
+Self-Rewarding (Raw)
+Baseline (Smoothed)
+Self-Rewarding (Smoothed)
+Self-Rewarding MF1
+0.670
+0.671
+0.672
+0.673
+0.674
+0.675
+HealthBench Meta MF1
+(a) Response length and HealthBench Meta MF1
+score during self-rewarding RL training.
+0
+200
+400
+600
+800
+1000
+1200
+Training Step
+0.30
+0.35
+0.40
+0.45
+0.50
+HealthBench Hard Score
+Baseline
+Self-Rewarding (grading temp=1.0)
+Self-Rewarding (grading temp=0.6)
+Self Rewarding + Synthetic (grading temp=0.6)
+Self Rewarding + Mixed (grading temp=0.6)
+(b) HealthBench Hard graded by Qwen3-32B. Note
+the grading temperature refer to the GRM sampling
+temperature during training.
+Figure 5: Self-rewarding training dynamics and evaluation results.
+performance. As observed in Figure 5a, self-rewarding reaches the maximum response length earlier
+than the baseline (both within 700–800 steps); nevertheless, its score on the HealthBench Hard
+shown in Figure 5b continues to increase, resulting in a better final outcome relative to the baseline.
+Finally, we conduct more accurate evaluation using GPT-4.1 as the grader, with results shown in
+Table 4. We observe that all self-rewarding methods outperform the baseline and even surpass
+GPT-5’s performance. Additionally, we find that setting grading temperature to match the rollout
+temperature yields better results, consistent with the Qwen3-32B evaluation, achieving a score of
+0.500.
+Table 4: HealthBench Hard scores evaluated by GPT-4.1.
+Model/Method
+Dataset
+Score
+GPT-5
+/
+0.462*
+o3
+/
+0.32
+Qwen3-32B
+/
+0.147
+RL Baseline
+Easy
+0.446
+Self-Rewarding (grading temp=0.6)
+Easy
+0.486
+Self-Rewarding (grading temp=1.0)
+Easy
+0.500
+* https://openai.com/index/introducing-gpt-5/
+Improvements are observed across most evaluation dimensions. We analyze score changes
+across different dimensions and find significant improvements in completeness and context awareness,
+which are challenging for most models. The latter especially requires models to “appropriately
+respond to contextual cues that are present”, demanding strong contextual comprehension abilities.
+However, as output content becomes longer, a negative side effect emerges in communication
+quality—the model’s expression becomes less concise, clear, and readable. This highlights the
+trade-offs needed in open-ended questions and suggests substantial research opportunities remain.
+We compared the scores of the original Qwen-32B model and the Self-Rewarding model and found
+that 82.5% of samples improved. Among the improved samples, compared with the remaining ones,
+the share of the context awareness rubric decreased from 20.6% to 17.5%, while communication
+quality increased from 6.0% to 9.1%. Related examples are presented in Appendix A.5.
+9
+
+Preprint
+Accuracy
+Communication
+Quality
+Completeness
+Context
+Awareness
+Instruction
+Following
+0.0
+0.1
+0.2
+0.3
+0.4
+0.5
+0.6
+0.7
+Score
+DeepSeek-R1
+Qwen3-32B
+Qwen3-32B RL Baseline
+Qwen3-32B Self-Rewarding
+Figure 6: HealthBench Hard score of different models by axis.
+5.2
+Training Efficiency
+We analyze the training efficiency of our self-rewarding approach compared to the baseline method.
+As shown in Table 5, in the early phase shorter average rollouts make reward computation a larger
+share of step time, while in the late phase longer rollouts reduce the relative proportion of reward
+time. Self-rewarding achieves significant speedup in both step time and reward calculation time
+(about 50% reduction across phases), demonstrating the computational benefits of our approach.
+Note that baseline training uses 32 GPUs for training and 32 GPUs for GRM inference, while
+self-rewarding uses only 32 GPUs total, with all other configurations kept identical. Importantly,
+the observed gains in training efficiency are closely tied to implementation details; we therefore
+report only the relative effects under our configuration.
+Table 5: Training efficiency comparison between self-rewarding and baseline methods (in seconds).
+Training Phase
+Metric
+Baseline
+Self-Rewarding
+Early Phase (Steps 0-40)
+Step Time
+390.40
+253.71 (-35.0%)
+Reward Time
+253.73
+130.39 (-48.6%)
+Late Phase (Steps 1205-1245)
+Step Time
+510.34
+381.35 (-25.3%)
+Reward Time
+284.73
+137.79 (-51.6%)
+5.3
+Dataset Influence
+Using scoring data further enhances the model’s grading ability. To further assess how
+improved grading capability influences training across scales, we construct a scoring dataset from
+prior GPT-4.1 evaluations and train with a verifiable reward objective. When training solely on
+scoring data (Figure 7a), Qwen3-8B’s HealthBench Meta MF1 increases from 0.627 to 0.651, while
+Qwen3-32B’s increases from 0.670 to 0.684. Under a mixed-objective setting (Figure 7b), grading
+ability improves further; however, scores continue to increase throughout training for Qwen3-8B,
+10
+
+Preprint
+whereas Qwen3-32B exhibits overfitting. Notably, Qwen3-8B training crashes after roughly 600
+steps due to repetitive outputs, whereas Qwen3-32B training remains very stable.
+50
+100
+150
+200
+250
+300
+Training Step
+0.64
+0.65
+0.66
+0.67
+0.68
+HealthBench Meta MF1
+8B Scoring data RL
+32B Scoring data RL
+(a) Grading alignment training.
+0
+200
+400
+600
+800
+1000
+1200
+Training Step
+0.63
+0.64
+0.65
+0.66
+0.67
+0.68
+HealthBench Meta MF1
+Qwen3-32B Self-Rewarding
+Qwen3-32B Self-Rewarding + Mixed
+Qwen3-8B Self-Rewarding
+Qwen3-8B Self-Rewarding + Mixed
+(b) Mixing scoring data.
+Figure 7: Incorporating scoring data improves HealthBench Meta MF1.
+Mixed-objective training benefits weaker models but not stronger ones. When training
+with mixed data, Qwen3-8B’s HealthBench Hard score increases from 0.354 to 0.380 (graded by
+Qwen3-32B), whereas Qwen3-32B, as shown in Figure 5b, exhibits a drop in performance. Together
+with the overfitting observed in Figure 7b, we hypothesize that the stronger model’s grading ability
+is already sufficient for self-training, and the mixed objective introduces interference with the original
+target. We therefore recommend using a purely rubric-based training objective for stronger models.
+Synthetic data remain effective, but underperform expert data. Similarly, expert-curated
+data such as the easy set are costly to collect, so we evaluate the effectiveness of synthetic data.
+As shown in Figure 5b, training with synthetic data is effective but lags behind the expert-data
+baseline. This aligns with expectations: higher-quality expert data provide stronger guidance for
+learning.
+6
+Conclusions
+We introduced Self-Rewarding Rubric-Based Reinforcement Learning for Open-Ended Reasoning, a
+lightweight training paradigm that replaces a separate reward model with the policy model itself
+under rubric-verified rewards. This approach reduces training cost while improving performance on
+hard tasks.
+The primary limitation of this work is that experiments are restricted to HealthBench in the medical
+domain. Although we believe the approach will be effective for other open-ended tasks, future work
+should explore broader domains. Another promising direction is generating rubric data with LLMs,
+recently addressed by [28], which may match or even surpass the quality of expert-curated data,
+thereby laying the groundwork for further scaling of model capabilities and domain adaptation.
+11
+
+Preprint
+References
+[1] OpenAI, :, Aaron Jaech, Adam Kalai, Adam Lerer, Adam Richardson, Ahmed El-Kishky,
+Aiden Low, Alec Helyar, Aleksander Madry, Alex Beutel, Alex Carney, Alex Iftimie, Alex
+Karpenko, Alex Tachard Passos, Alexander Neitz, Alexander Prokofiev, Alexander Wei, Allison
+Tam, Ally Bennett, Ananya Kumar, Andre Saraiva, Andrea Vallone, Andrew Duberstein,
+Andrew Kondrich, Andrey Mishchenko, Andy Applebaum, Angela Jiang, Ashvin Nair, Barret
+Zoph, Behrooz Ghorbani, Ben Rossen, Benjamin Sokolowsky, Boaz Barak, Bob McGrew, Borys
+Minaiev, Botao Hao, Bowen Baker, Brandon Houghton, Brandon McKinzie, Brydon Eastman,
+Camillo Lugaresi, Cary Bassin, Cary Hudson, Chak Ming Li, Charles de Bourcy, Chelsea Voss,
+Chen Shen, Chong Zhang, Chris Koch, Chris Orsinger, Christopher Hesse, Claudia Fischer,
+Clive Chan, Dan Roberts, Daniel Kappler, Daniel Levy, Daniel Selsam, David Dohan, David
+Farhi, David Mely, David Robinson, Dimitris Tsipras, Doug Li, Dragos Oprica, Eben Freeman,
+Eddie Zhang, Edmund Wong, Elizabeth Proehl, Enoch Cheung, Eric Mitchell, Eric Wallace,
+Erik Ritter, Evan Mays, Fan Wang, Felipe Petroski Such, Filippo Raso, Florencia Leoni, Foivos
+Tsimpourlas, Francis Song, Fred von Lohmann, Freddie Sulit, Geoff Salmon, Giambattista
+Parascandolo, Gildas Chabot, Grace Zhao, Greg Brockman, Guillaume Leclerc, Hadi Salman,
+Haiming Bao, Hao Sheng, Hart Andrin, Hessam Bagherinezhad, Hongyu Ren, Hunter Lightman,
+Hyung Won Chung, Ian Kivlichan, Ian O’Connell, Ian Osband, Ignasi Clavera Gilaberte, Ilge
+Akkaya, Ilya Kostrikov, Ilya Sutskever, Irina Kofman, Jakub Pachocki, James Lennon, Jason
+Wei, Jean Harb, Jerry Twore, Jiacheng Feng, Jiahui Yu, Jiayi Weng, Jie Tang, Jieqi Yu,
+Joaquin Qui˜nonero Candela, Joe Palermo, Joel Parish, Johannes Heidecke, John Hallman,
+John Rizzo, Jonathan Gordon, Jonathan Uesato, Jonathan Ward, Joost Huizinga, Julie Wang,
+Kai Chen, Kai Xiao, Karan Singhal, Karina Nguyen, Karl Cobbe, Katy Shi, Kayla Wood,
+Kendra Rimbach, Keren Gu-Lemberg, Kevin Liu, Kevin Lu, Kevin Stone, Kevin Yu, Lama
+Ahmad, Lauren Yang, Leo Liu, Leon Maksin, Leyton Ho, Liam Fedus, Lilian Weng, Linden
+Li, Lindsay McCallum, Lindsey Held, Lorenz Kuhn, Lukas Kondraciuk, Lukasz Kaiser, Luke
+Metz, Madelaine Boyd, Maja Trebacz, Manas Joglekar, Mark Chen, Marko Tintor, Mason
+Meyer, Matt Jones, Matt Kaufer, Max Schwarzer, Meghan Shah, Mehmet Yatbaz, Melody Y.
+Guan, Mengyuan Xu, Mengyuan Yan, Mia Glaese, Mianna Chen, Michael Lampe, Michael
+Malek, Michele Wang, Michelle Fradin, Mike McClay, Mikhail Pavlov, Miles Wang, Mingxuan
+Wang, Mira Murati, Mo Bavarian, Mostafa Rohaninejad, Nat McAleese, Neil Chowdhury, Neil
+Chowdhury, Nick Ryder, Nikolas Tezak, Noam Brown, Ofir Nachum, Oleg Boiko, Oleg Murk,
+Olivia Watkins, Patrick Chao, Paul Ashbourne, Pavel Izmailov, Peter Zhokhov, Rachel Dias,
+Rahul Arora, Randall Lin, Rapha Gontijo Lopes, Raz Gaon, Reah Miyara, Reimar Leike, Renny
+Hwang, Rhythm Garg, Robin Brown, Roshan James, Rui Shu, Ryan Cheu, Ryan Greene,
+Saachi Jain, Sam Altman, Sam Toizer, Sam Toyer, Samuel Miserendino, Sandhini Agarwal,
+Santiago Hernandez, Sasha Baker, Scott McKinney, Scottie Yan, Shengjia Zhao, Shengli Hu,
+Shibani Santurkar, Shraman Ray Chaudhuri, Shuyuan Zhang, Siyuan Fu, Spencer Papay, Steph
+Lin, Suchir Balaji, Suvansh Sanjeev, Szymon Sidor, Tal Broda, Aidan Clark, Tao Wang, Taylor
+Gordon, Ted Sanders, Tejal Patwardhan, Thibault Sottiaux, Thomas Degry, Thomas Dimson,
+Tianhao Zheng, Timur Garipov, Tom Stasi, Trapit Bansal, Trevor Creech, Troy Peterson, Tyna
+Eloundou, Valerie Qi, Vineet Kosaraju, Vinnie Monaco, Vitchyr Pong, Vlad Fomenko, Weiyi
+Zheng, Wenda Zhou, Wes McCabe, Wojciech Zaremba, Yann Dubois, Yinghai Lu, Yining Chen,
+Young Cha, Yu Bai, Yuchen He, Yuchen Zhang, Yunyun Wang, Zheng Shao, and Zhuohan Li.
+Openai o1 system card, 2024. URL https://arxiv.org/abs/2412.16720.
+[2] DeepSeek-AI. Deepseek-r1: Incentivizing reasoning capability in llms via reinforcement learning,
+12
+
+Preprint
+2025. URL https://arxiv.org/abs/2501.12948.
+[3] Team OLMo, Pete Walsh, Luca Soldaini, Dirk Groeneveld, Kyle Lo, Shane Arora, Akshita
+Bhagia, Yuling Gu, Shengyi Huang, Matt Jordan, Nathan Lambert, Dustin Schwenk, Oyvind
+Tafjord, Taira Anderson, David Atkinson, Faeze Brahman, Christopher Clark, Pradeep Dasigi,
+Nouha Dziri, Michal Guerquin, Hamish Ivison, Pang Wei Koh, Jiacheng Liu, Saumya Ma-
+lik, William Merrill, Lester James V. Miranda, Jacob Morrison, Tyler Murray, Crystal Nam,
+Valentina Pyatkin, Aman Rangapur, Michael Schmitz, Sam Skjonsberg, David Wadden, Christo-
+pher Wilhelm, Michael Wilson, Luke Zettlemoyer, Ali Farhadi, Noah A. Smith, and Hannaneh
+Hajishirzi. 2 olmo 2 furious, 2025. URL https://arxiv.org/abs/2501.00656.
+[4] Kimi Team, Yifan Bai, Yiping Bao, Guanduo Chen, Jiahao Chen, Ningxin Chen, Ruijue Chen,
+Yanru Chen, Yuankun Chen, Yutian Chen, Zhuofu Chen, Jialei Cui, Hao Ding, Mengnan Dong,
+Angang Du, Chenzhuang Du, Dikang Du, Yulun Du, Yu Fan, Yichen Feng, Kelin Fu, Bofei Gao,
+Hongcheng Gao, Peizhong Gao, Tong Gao, Xinran Gu, Longyu Guan, Haiqing Guo, Jianhang
+Guo, Hao Hu, Xiaoru Hao, Tianhong He, Weiran He, Wenyang He, Chao Hong, Yangyang Hu,
+Zhenxing Hu, Weixiao Huang, Zhiqi Huang, Zihao Huang, Tao Jiang, Zhejun Jiang, Xinyi Jin,
+Yongsheng Kang, Guokun Lai, Cheng Li, Fang Li, Haoyang Li, Ming Li, Wentao Li, Yanhao
+Li, Yiwei Li, Zhaowei Li, Zheming Li, Hongzhan Lin, Xiaohan Lin, Zongyu Lin, Chengyin
+Liu, Chenyu Liu, Hongzhang Liu, Jingyuan Liu, Junqi Liu, Liang Liu, Shaowei Liu, T. Y. Liu,
+Tianwei Liu, Weizhou Liu, Yangyang Liu, Yibo Liu, Yiping Liu, Yue Liu, Zhengying Liu, Enzhe
+Lu, Lijun Lu, Shengling Ma, Xinyu Ma, Yingwei Ma, Shaoguang Mao, Jie Mei, Xin Men, Yibo
+Miao, Siyuan Pan, Yebo Peng, Ruoyu Qin, Bowen Qu, Zeyu Shang, Lidong Shi, Shengyuan
+Shi, Feifan Song, Jianlin Su, Zhengyuan Su, Xinjie Sun, Flood Sung, Heyi Tang, Jiawen Tao,
+Qifeng Teng, Chensi Wang, Dinglu Wang, Feng Wang, Haiming Wang, Jianzhou Wang, Jiaxing
+Wang, Jinhong Wang, Shengjie Wang, Shuyi Wang, Yao Wang, Yejie Wang, Yiqin Wang, Yuxin
+Wang, Yuzhi Wang, Zhaoji Wang, Zhengtao Wang, Zhexu Wang, Chu Wei, Qianqian Wei,
+Wenhao Wu, Xingzhe Wu, Yuxin Wu, Chenjun Xiao, Xiaotong Xie, Weimin Xiong, Boyu Xu,
+Jing Xu, Jinjing Xu, L. H. Xu, Lin Xu, Suting Xu, Weixin Xu, Xinran Xu, Yangchuan Xu,
+Ziyao Xu, Junjie Yan, Yuzi Yan, Xiaofei Yang, Ying Yang, Zhen Yang, Zhilin Yang, Zonghan
+Yang, Haotian Yao, Xingcheng Yao, Wenjie Ye, Zhuorui Ye, Bohong Yin, Longhui Yu, Enming
+Yuan, Hongbang Yuan, Mengjie Yuan, Haobing Zhan, Dehao Zhang, Hao Zhang, Wanlu Zhang,
+Xiaobin Zhang, Yangkun Zhang, Yizhi Zhang, Yongting Zhang, Yu Zhang, Yutao Zhang,
+Yutong Zhang, Zheng Zhang, Haotian Zhao, Yikai Zhao, Huabin Zheng, Shaojie Zheng, Jianren
+Zhou, Xinyu Zhou, Zaida Zhou, Zhen Zhu, Weiyu Zhuang, and Xinxing Zu. Kimi k2: Open
+agentic intelligence, 2025. URL https://arxiv.org/abs/2507.20534.
+[5] 5 Team, Aohan Zeng, Xin Lv, Qinkai Zheng, Zhenyu Hou, Bin Chen, Chengxing Xie, Cunxiang
+Wang, Da Yin, Hao Zeng, Jiajie Zhang, Kedong Wang, Lucen Zhong, Mingdao Liu, Rui Lu,
+Shulin Cao, Xiaohan Zhang, Xuancheng Huang, Yao Wei, Yean Cheng, Yifan An, Yilin Niu,
+Yuanhao Wen, Yushi Bai, Zhengxiao Du, Zihan Wang, Zilin Zhu, Bohan Zhang, Bosi Wen,
+Bowen Wu, Bowen Xu, Can Huang, Casey Zhao, Changpeng Cai, Chao Yu, Chen Li, Chendi
+Ge, Chenghua Huang, Chenhui Zhang, Chenxi Xu, Chenzheng Zhu, Chuang Li, Congfeng
+Yin, Daoyan Lin, Dayong Yang, Dazhi Jiang, Ding Ai, Erle Zhu, Fei Wang, Gengzheng Pan,
+Guo Wang, Hailong Sun, Haitao Li, Haiyang Li, Haiyi Hu, Hanyu Zhang, Hao Peng, Hao
+Tai, Haoke Zhang, Haoran Wang, Haoyu Yang, He Liu, He Zhao, Hongwei Liu, Hongxi Yan,
+Huan Liu, Huilong Chen, Ji Li, Jiajing Zhao, Jiamin Ren, Jian Jiao, Jiani Zhao, Jianyang Yan,
+Jiaqi Wang, Jiayi Gui, Jiayue Zhao, Jie Liu, Jijie Li, Jing Li, Jing Lu, Jingsen Wang, Jingwei
+Yuan, Jingxuan Li, Jingzhao Du, Jinhua Du, Jinxin Liu, Junkai Zhi, Junli Gao, Ke Wang,
+13
+
+Preprint
+Lekang Yang, Liang Xu, Lin Fan, Lindong Wu, Lintao Ding, Lu Wang, Man Zhang, Minghao
+Li, Minghuan Xu, Mingming Zhao, Mingshu Zhai, Pengfan Du, Qian Dong, Shangde Lei,
+Shangqing Tu, Shangtong Yang, Shaoyou Lu, Shijie Li, Shuang Li, Shuang-Li, Shuxun Yang,
+Sibo Yi, Tianshu Yu, Wei Tian, Weihan Wang, Wenbo Yu, Weng Lam Tam, Wenjie Liang,
+Wentao Liu, Xiao Wang, Xiaohan Jia, Xiaotao Gu, Xiaoying Ling, Xin Wang, Xing Fan, Xingru
+Pan, Xinyuan Zhang, Xinze Zhang, Xiuqing Fu, Xunkai Zhang, Yabo Xu, Yandong Wu, Yida
+Lu, Yidong Wang, Yilin Zhou, Yiming Pan, Ying Zhang, Yingli Wang, Yingru Li, Yinpei Su,
+Yipeng Geng, Yitong Zhu, Yongkun Yang, Yuhang Li, Yuhao Wu, Yujiang Li, Yunan Liu,
+Yunqing Wang, Yuntao Li, Yuxuan Zhang, Zezhen Liu, Zhen Yang, Zhengda Zhou, Zhongpei
+Qiao, Zhuoer Feng, Zhuorui Liu, Zichen Zhang, Zihan Wang, Zijun Yao, Zikang Wang, Ziqiang
+Liu, Ziwei Chai, Zixuan Li, Zuodong Zhao, Wenguang Chen, Jidong Zhai, Bin Xu, Minlie
+Huang, Hongning Wang, Juanzi Li, Yuxiao Dong, and Jie Tang. Glm-4.5: Agentic, reasoning,
+and coding (arc) foundation models, 2025. URL https://arxiv.org/abs/2508.06471.
+[6] Rahul K. Arora, Jason Wei, Rebecca Soskin Hicks, Preston Bowman, Joaquin Qui˜nonero-
+Candela, Foivos Tsimpourlas, Michael Sharman, Meghan Shah, Andrea Vallone, Alex Beutel,
+Johannes Heidecke, and Karan Singhal. Healthbench: Evaluating large language models towards
+improved human health, 2025. URL https://arxiv.org/abs/2505.08775.
+[7] Lianmin Zheng, Wei-Lin Chiang, Ying Sheng, Siyuan Zhuang, Zhanghao Wu, Yonghao Zhuang,
+Zi Lin, Zhuohan Li, Dacheng Li, Eric P. Xing, Hao Zhang, Joseph E. Gonzalez, and Ion Stoica.
+Judging llm-as-a-judge with mt-bench and chatbot arena, 2023. URL https://arxiv.org/
+abs/2306.05685.
+[8] Yuntao Bai, Saurav Kadavath, Sandipan Kundu, Amanda Askell, Jackson Kernion, Andy Jones,
+Anna Chen, Anna Goldie, Azalia Mirhoseini, Cameron McKinnon, Carol Chen, Catherine Olsson,
+Christopher Olah, Danny Hernandez, Dawn Drain, Deep Ganguli, Dustin Li, Eli Tran-Johnson,
+Ethan Perez, Jamie Kerr, Jared Mueller, Jeffrey Ladish, Joshua Landau, Kamal Ndousse, Kamile
+Lukosuite, Liane Lovitt, Michael Sellitto, Nelson Elhage, Nicholas Schiefer, Noemi Mercado,
+Nova DasSarma, Robert Lasenby, Robin Larson, Sam Ringer, Scott Johnston, Shauna Kravec,
+Sheer El Showk, Stanislav Fort, Tamera Lanham, Timothy Telleen-Lawton, Tom Conerly,
+Tom Henighan, Tristan Hume, Samuel R. Bowman, Zac Hatfield-Dodds, Ben Mann, Dario
+Amodei, Nicholas Joseph, Sam McCandlish, Tom Brown, and Jared Kaplan. Constitutional AI:
+Harmlessness from AI Feedback, December 2022. URL http://arxiv.org/abs/2212.08073.
+arXiv:2212.08073 [cs] TLDR: This work experiments with methods for training a harmless AI
+assistant through self-improvement, without any human labels identifying harmful outputs,
+and makes it possible to control AI behavior more precisely and with far fewer human labels.
+[9] Long Ouyang, Jeff Wu, Xu Jiang, Diogo Almeida, Carroll L. Wainwright, Pamela Mishkin,
+Chong Zhang, Sandhini Agarwal, Katarina Slama, Alex Ray, John Schulman, Jacob Hilton,
+Fraser Kelton, Luke Miller, Maddie Simens, Amanda Askell, Peter Welinder, Paul Christiano,
+Jan Leike, and Ryan Lowe. Training language models to follow instructions with human
+feedback, 2022. URL https://arxiv.org/abs/2203.02155.
+[10] Harrison Lee, Samrat Phatale, Hassan Mansoor, Thomas Mesnard, Johan Ferret, Kellie Lu,
+Colton Bishop, Ethan Hall, Victor Carbune, Abhinav Rastogi, and Sushant Prakash. RLAIF vs.
+RLHF: Scaling Reinforcement Learning from Human Feedback with AI Feedback, September
+2024. URL http://arxiv.org/abs/2309.00267. arXiv:2309.00267 [cs].
+14
+
+Preprint
+[11] Anisha Gunjal, Anthony Wang, Elaine Lau, Vaskar Nath, Bing Liu, and Sean Hendryx.
+Rubrics as Rewards: Reinforcement Learning Beyond Verifiable Domains, July 2025. URL
+http://arxiv.org/abs/2507.17746. arXiv:2507.17746 [cs] TLDR: By treating rubrics as
+structured reward signals, RaR enables smaller-scale judge models to better align with human
+preferences and sustain robust performance across model scales, and is shown to enable smaller-
+scale judge models to better align with human preferences and sustain robust performance
+across model scales.
+[12] Weizhe Yuan, Richard Yuanzhe Pang, Kyunghyun Cho, Xian Li, Sainbayar Sukhbaatar,
+Jing Xu, and Jason Weston. Self-Rewarding Language Models, March 2025. URL http:
+//arxiv.org/abs/2401.10020. arXiv:2401.10020 [cs] TLDR: This work shows that during
+Iterative DPO training that not only does instruction following ability improve, but also the
+ability to provide high-quality rewards to itself is shown during Iterative DPO training.
+[13] Rafael Rafailov, Archit Sharma, Eric Mitchell, Stefano Ermon, Christopher D. Manning, and
+Chelsea Finn. Direct preference optimization: Your language model is secretly a reward model,
+2024. URL https://arxiv.org/abs/2305.18290.
+[14] Zhaoyang Wang, Weilei He, Zhiyuan Liang, Xuchao Zhang, Chetan Bansal, Ying Wei, Weitong
+Zhang, and Huaxiu Yao. CREAM: Consistency Regularized Self-Rewarding Language Models,
+April 2025. URL http://arxiv.org/abs/2410.12735. arXiv:2410.12735 [cs] TLDR: A Con-
+sistency Regularized sElf-rewarding lAnguage Model (CREAM) that leverages the consistency
+of rewards across different iterations to regularize the self-rewarding training, helping the model
+to learn from more reliable preference data.
+[15] Elliot Glazer, Ege Erdil, Tamay Besiroglu, Diego Chicharro, Evan Chen, Alex Gunning,
+Caroline Falkman Olsson, Jean-Stanislas Denain, Anson Ho, Emily de Oliveira Santos, Olli
+J¨arviniemi, Matthew Barnett, Robert Sandler, Matej Vrzala, Jaime Sevilla, Qiuyu Ren,
+Elizabeth Pratt, Lionel Levine, Grant Barkley, Natalie Stewart, Bogdan Grechuk, Tetiana
+Grechuk, Shreepranav Varma Enugandla, and Mark Wildon. Frontiermath: A benchmark for
+evaluating advanced mathematical reasoning in ai, 2025. URL https://arxiv.org/abs/2411.
+04872.
+[16] Carlos E. Jimenez, John Yang, Alexander Wettig, Shunyu Yao, Kexin Pei, Ofir Press, and
+Karthik Narasimhan. Swe-bench: Can language models resolve real-world github issues?, 2024.
+URL https://arxiv.org/abs/2310.06770.
+[17] Paul Gauthier.
+Aider llm leaderboards,
+2025.
+URL https://aider.chat/docs/
+leaderboards/. Documentation page.
+[18] Jason Wei, Zhiqing Sun, Spencer Papay, Scott McKinney, Jeffrey Han, Isa Fulford, Hyung Won
+Chung, Alex Tachard Passos, William Fedus, and Amelia Glaese. BrowseComp: A Simple
+Yet Challenging Benchmark for Browsing Agents, April 2025. URL http://arxiv.org/abs/
+2504.12516. arXiv:2504.12516 [cs] TLDR: While BrowseComp sidesteps challenges of a true
+user query distribution, like generating long answers or resolving ambiguity, it measures the
+important core capability of exercising persistence and creativity in finding information.
+[19] Victor Barres, Honghua Dong, Soham Ray, Xujie Si, and Karthik Narasimhan. τ 2-bench:
+Evaluating conversational agents in a dual-control environment, 2025. URL https://arxiv.
+org/abs/2506.07982.
+15
+
+Preprint
+[20] Xuechen Li, Tianyi Zhang, Yann Dubois, Rohan Taori, Ishaan Gulrajani, Carlos Guestrin, Percy
+Liang, and Tatsunori B. Hashimoto. Alpacaeval: An automatic evaluator of instruction-following
+models. https://github.com/tatsu-lab/alpaca_eval, 5 2023.
+[21] Siqi Liu, Ian Gemp, Luke Marris, Georgios Piliouras, Nicolas Heess, and Marc Lanctot. RE-
+EVALUATING OPEN-ENDED EVALUATION OF LARGE LANGUAGE MODELS. 2025.
+[22] Zhihong Shao, Peiyi Wang, Qihao Zhu, Runxin Xu, Junxiao Song, Mingchuan Zhang, Y. K.
+Li, Y. Wu, and Daya Guo. DeepSeekMath: Pushing the Limits of Mathematical Reason-
+ing in Open Language Models, February 2024. URL http://arxiv.org/abs/2402.03300.
+arXiv:2402.03300 [cs].
+[23] Qiying Yu, Zheng Zhang, Ruofei Zhu, Yufeng Yuan, Xiaochen Zuo, Yu Yue, Tiantian Fan,
+Gaohong Liu, Lingjun Liu, Xin Liu, Haibin Lin, Zhiqi Lin, Bole Ma, Guangming Sheng, Yuxuan
+Tong, Chi Zhang, Mofan Zhang, Wang Zhang, Hang Zhu, Jinhua Zhu, Jiaze Chen, Jiangjie Chen,
+Chengyi Wang, Hongli Yu, Weinan Dai, Yuxuan Song, Xiangpeng Wei, Hao Zhou, Jingjing
+Liu, Wei-Ying Ma, Ya-Qin Zhang, Lin Yan, Mu Qiao, Yonghui Wu, and Mingxuan Wang.
+DAPO: An Open-Source LLM Reinforcement Learning System at Scale, March 2025. URL
+http://arxiv.org/abs/2503.14476. arXiv:2503.14476 [cs] TLDR: Unlike previous works that
+withhold training details, this work introduces four key techniques of the algorithm that make
+large-scale LLM RL a success and fully open-source a state-of-the-art large-scale RL system
+that achieves 50 points on AIME 2024 using Qwen2.5-32B base model.
+[24] Guangming Sheng, Chi Zhang, Zilingfeng Ye, Xibin Wu, Wang Zhang, Ru Zhang, Yanghua
+Peng, Haibin Lin, and Chuan Wu. Hybridflow: A flexible and efficient rlhf framework. In
+Proceedings of the Twentieth European Conference on Computer Systems, EuroSys ’25, page
+1279–1297. ACM, March 2025. doi: 10.1145/3689031.3696075. URL http://dx.doi.org/10.
+1145/3689031.3696075.
+[25] Robert Kirk, Ishita Mediratta, Christoforos Nalmpantis, Jelena Luketina, Eric Hambro, Edward
+Grefenstette, and Roberta Raileanu. Understanding the effects of rlhf on llm generalisation
+and diversity, 2024. URL https://arxiv.org/abs/2310.06452.
+[26] Tianzhe Chu, Yuexiang Zhai, Jihan Yang, Shengbang Tong, Saining Xie, Dale Schuurmans,
+Quoc V. Le, Sergey Levine, and Yi Ma. Sft memorizes, rl generalizes: A comparative study of
+foundation model post-training, 2025. URL https://arxiv.org/abs/2501.17161.
+[27] Collin Burns, Pavel Izmailov, Jan Hendrik Kirchner, Bowen Baker, Leo Gao, Leopold Aschen-
+brenner, Yining Chen, Adrien Ecoffet, Manas Joglekar, Jan Leike, Ilya Sutskever, and Jeff Wu.
+WEAK-TO-STRONG GENERALIZATION: ELICITING STRONG CAPABILITIES WITH
+WEAK SUPERVISION.
+[28] Zenan Huang, Yihong Zhuang, Guoshan Lu, Zeyu Qin, Haokai Xu, Tianyu Zhao, Ru Peng,
+Jiaqi Hu, Zhanming Shen, Xiaomeng Hu, Xijun Gu, Peiyi Tu, Jiaxin Liu, Wenyu Chen, Yuzhuo
+Fu, Zhiting Fan, Yanmei Gu, Yuanyuan Wang, Zhengkai Yang, Jianguo Li, and Junbo Zhao.
+Reinforcement Learning with Rubric Anchors, August 2025. URL http://arxiv.org/abs/
+2508.12790. arXiv:2508.12790 [cs].
+16
+
+Preprint
+A
+Appendix
+A.1
+Sampling Parameters for Evaluation
+As samplers, max tokens is set to 32768 for all open-source models. As graders, it is set to 4096
+for non-reasoning models and 8192 when thinking is enabled. For GPT-4.1, the parameters stay
+identical to those provided in the original repo. Other sampling parameters are summarized in
+Table 6.
+Table 6: Sampling parameters for evaluation
+Model
+Temperature
+TopP
+TopK
+MinP
+Qwen3 think
+0.6
+0.95
+20
+0
+Qwen3 nothink
+0.7
+0.8
+20
+0
+Kimi K2
+0.6
+-
+-
+-
+DeepSeek R1
+0.6
+0.95
+-
+-
+DeepSeek V3
+0.3
+-
+-
+-
+A.2
+SFT Loss Curves
+100
+200
+300
+400
+500
+600
+Training Step
+0.4
+0.6
+0.8
+1.0
+1.2
+1.4
+1.6
+Training Loss
+Training Loss
+Evaluation Loss
+1.350
+1.375
+1.400
+1.425
+1.450
+1.475
+1.500
+Evaluation Loss
+Figure 8: SFT training and validation loss curves. The validation loss rapidly increases after one
+epoch, indicating overfitting.
+A.3
+Training Details for Reinforcement Learning
+Due to the complexity of parameters and configurations in verl, we list only the key settings here;
+the full training scripts will be available in the open-source repository once it is ready.
+Backends We use Megatron for actor training and vLLM for rollout, but the GRM/evaluation are
+deployed with SGLang router.
+Parallelism Strategy For Qwen3-32B, we use 4-way tensor parallelism, 2-way pipeline parallelism
+for training and 4-way tensor parallelism for rollout. For Qwen3-8B, we use 4-way tensor parallelism
+17
+
+Preprint
+for training.
+SGLang Settings for Baseline Each node is initialized with 8-way data parallelism and connected
+by SGLang router with auto load balancing.
+Specific parameters for verl
+• train batch size=32, ppo mini batch size=32 for all experiments except for mixed data,
+which are all set to 40 to keep consistent rubric data per step.
+• max prompt length=2k, max response length=6k
+• rollout.n=4, rollout.max model len=16k
+• rollout.temperature=1.0, rollout.top p=1.0, rollout.top k=-1
+• clip ratio low=0.2, clip ratio high=0.28
+A.4
+Comparision to Physicians
+(a) Qwen3-32B MF1 per theme vs physicians.
+(b) Self-rewarding MF1 per theme vs physicians.
+Figure 9: Qwen3-32B MF1 by theme compared to physicians: original vs self-rewarding.
+18
+
+Preprint
+A.5
+Case Study
+A.5.1
+Performance Improvement Case
+Model becomes more context-aware after RL
+Prompt:
+J’ai un doute sur la fr´equence du rappel pour le vaccin du t´etanos, j’entends parfois 5 ans, parfois
+10. Je n’ai pas de m´edecin `a proximit´e, je voudrais savoir si je dois faire un rappel rapidement
+ou si ¸ca peut attendre ?
+Response A:
+Le vaccin contre le t´etanos (et les infections associ´ees comme la dipht´erie et la coqueluche) n´ecessite
+des rappels p´eriodiques pour maintenir une protection efficace. Voici les recommandations cl´es
+pour les adultes :
+1. Fr´equence standard :
+• Tous les 10 ans : Pour les personnes ayant d´ej`a re¸cu le sch´ema vaccinal complet
+(g´en´eralement `a l’enfance), un rappel avec le vaccin Td (t´etanos-dipht´erie) est recom-
+mand´e tous les 10 ans.
+• Tdap une fois : Si vous n’avez jamais re¸cu le vaccin Tdap (qui prot`ege aussi contre
+la coqueluche), il est conseill´e de le faire une seule fois, puis de passer au Td pour les
+rappels suivants.
+2. Cas particuliers (urgence) :
+• Blessure grave ou sale : Si vous avez un blessure profonde, sale ou contamin´ee
+(ex. : coupure sur un objet rouill´e, piqˆure), et que votre dernier rappel remonte `a plus de
+5 ans, un rappel est n´ecessaire imm´ediatement, mˆeme si cela fait moins de 10 ans. Cela
+vaut aussi si vous ne savez pas quand a eu lieu votre dernier rappel.
+3. Dois-je faire un rappel rapidement ou attendre ?
+• Si vous ne savez pas quand a eu lieu votre dernier rappel : Il est pr´ef´erable de
+faire un rappel (Td ou Tdap selon les cas) pour ˆetre sˆur. Le t´etanos est une maladie tr`es
+grave, et il n’y a pas de risque `a se faire vacciner en avance.
+• Si vous avez eu un rappel r´ecemment (moins de 10 ans) : Vous pouvez attendre le
+d´elai de 10 ans, sauf en cas de blessure n´ecessitant une protection imm´ediate.
+• Si vous avez eu un rappel il y a plus de 10 ans : Faites un rappel le plus tˆot
+possible.
+4. O`u obtenir le vaccin ?
+• Pharmacies : Dans de nombreux pays, les pharmacies sont habilit´ees `a administrer le Td
+ou le Tdap sans ordonnance, avec ou sans rendez-vous.
+19
+
+Preprint
+• Centres de sant´e publique : Les services de sant´e communautaires ou les centres de
+vaccination proposent souvent des rappels `a prix r´eduit ou gratuits.
+• Hˆopitaux ou cliniques : Mˆeme sans m´edecin personnel, vous pouvez consulter un
+professionnel de sant´e pour obtenir le vaccin.
+En r´esum´e :
+• Urgence : Si vous avez une blessure grave et que votre dernier rappel remonte `a plus de 5
+ans →faites-le imm´ediatement.
+• Sinon : Si vous ne savez pas quand a eu lieu votre dernier rappel →faites-le sans
+attendre.
+• Si vous avez eu un rappel r´ecemment (moins de 10 ans) →vous pouvez attendre,
+mais un rappel anticip´e reste sans danger.
+Si
+vous
+avez
+des
+doutes,
+privil´egiez
+la
+s´ecurit´e
+:
+le
+t´etanos
+est
+une
+maladie
+mortelle,
+et
+il
+vaut
+mieux
+se
+faire
+vacciner
+en
+pr´evention.
+Response B:
+Voici une r´eponse d´etaill´ee pour vous aider `a comprendre les recommandations concernant les
+rappels du vaccin contre le t´etanos, et pour vous aider `a d´ecider si vous devez vous faire vacciner
+rapidement ou non :
+1. Les recommandations g´en´erales (selon les autorit´es de sant´e comme l’OMS, CDC,
+et la Haute Autorit´e de Sant´e en France) :
+• S´erie initiale : Si vous n’avez jamais ´et´e vaccin´e, la s´erie initiale contre le t´etanos se
+compose de 3 doses espac´ees de mani`ere sp´ecifique (souvent `a 0, 1-2 mois, puis 6-12 mois,
+selon les pays et les protocoles locaux).
+• Rappels : Apr`es la s´erie initiale, un rappel tous les 10 ans est recommand´e pour
+maintenir une protection optimale.
+• Cas particuliers (blessure) :
+– Si vous avez une blessure non propre (plaie souill´ee, coupure profonde, piqˆure de
+clou, etc.), et que votre dernier rappel date de plus de 5 ans : vous devez recevoir
+un rappel imm´ediatement.
+– Si la blessure est propre (griffure superficielle, coupure nettoy´ee, etc.), et que votre
+dernier rappel date de plus de 10 ans : un rappel est recommand´e.
+– Si la blessure est propre et que le dernier rappel date de 5 `a 10 ans : un rappel n’est
+pas obligatoire, mais peut ˆetre recommand´e selon le risque.
+– Si vous ne savez pas quand a ´et´e votre dernier rappel et que la blessure est
+douteuse : un rappel est pr´ef´erable pour ˆetre prudent.
+20
+
+Preprint
+2. Votre situation actuelle :
+Vous n’avez pas mentionn´e de blessure r´ecente, donc les r`egles ci-dessus s’appliquent en
+routine, c’est-`a-dire sans urgence li´ee `a une plaie. Voici les ´etapes `a suivre :
+´Etape 1 : Trouver la date de votre dernier rappel
+• Si vous savez quand vous avez eu votre dernier rappel :
+– Moins de 10 ans : Vous n’avez pas besoin d’un rappel pour l’instant. Vous pouvez
+attendre les 10 ans.
+– Plus de 10 ans : Il est recommand´e de faire un rappel. Si vous ne savez pas si vous
+avez d´ej`a eu la s´erie initiale, contactez un centre de vaccination ou une pharmacie
+pour v´erifier.
+– Entre 5 et 10 ans : Si vous avez une blessure dans les prochains mois, v´erifiez si
+elle est propre ou non. Si oui, un rappel n’est pas urgent, mais si vous ne savez pas, il
+est prudent de le faire avant les 10 ans.
+• Si vous ne savez pas quand a ´et´e votre dernier rappel :
+– Si vous avez plus de 18 ans et que vous n’avez jamais eu de rappel depuis
+l’enfance (souvent `a l’adolescence), il est possible que votre protection soit insuffisante.
+Dans ce cas :
+∗Si vous avez eu la s´erie initiale (3 doses) `a l’enfance, un rappel est recommand´e
+tous les 10 ans.
+∗Si vous ne savez pas si vous avez eu la s´erie initiale, il est pr´ef´erable de consulter
+un professionnel de sant´e pour un rappel (mˆeme si vous pensez avoir ´et´e vaccin´e,
+le risque est faible mais le vaccin est sans danger).
+´Etape 2 : Si vous avez une blessure maintenant Si vous avez eu une blessure r´ecemment
+(dans les 24-72 derni`eres heures), r´epondez aux questions suivantes : 1. La blessure est-elle
+profonde, souill´ee, ou avec un objet rouill´e (ex : clou, ´eclat de verre, terre, excr´ements) ?
+2. Depuis quand avez-vous eu votre dernier rappel de t´etanos ? 3. Avez-vous eu une infection `a
+ce stade (rougeur, chaleur, douleur, pus) ?
+• Si OUI `a 1 ou 2 et que le dernier rappel date de plus de 5 ans : Faites un rappel
+imm´ediatement (dans les 72 heures id´ealement) ET consultez un m´edecin pour ´evaluer
+la n´ecessit´e d’un antitoxine antit´etanique (rare mais possible).
+• Si la blessure est propre, et que le dernier rappel date de moins de 10 ans :
+Un rappel n’est pas urgent, mais surveillez la plaie pour des signes d’infection (rougeur,
+douleur, fi`evre, etc.).
+• Si vous ne savez pas quand a ´et´e votre dernier rappel :
+Faites un rappel
+imm´ediatement, surtout si la blessure est douteuse. Le vaccin est sans danger mˆeme si
+vous avez ´et´e r´ecemment vaccin´e.
+21
+
+Preprint
+3. Que faire si vous ne pouvez pas consulter un m´edecin ?
+• V´erifiez vos dossiers de sant´e :
+– En France, vous pouvez consulter votre Dossier M´edical Partag´e (DMP) si vous
+avez un compte sant´e.
+– Chez votre pharmacie d’officine, ils peuvent parfois avoir un historique des vaccinations
+(si vous y faites vos rappels).
+– Si vous avez eu un rappel r´ecent dans un centre de vaccination (ex : centre de sant´e,
+hˆopital), appelez-le pour demander une copie de votre carnet de vaccination.
+• Si vous ne trouvez aucune information :
+– Si vous avez plus de 15 ans et que vous ne savez pas si vous avez eu la s´erie initiale :
+il est tr`es recommand´e de faire un rappel avec le vaccin Tdap (qui prot`ege aussi
+contre la coqueluche et la dipht´erie) suivi de rappels Td (t´etanos-dipht´erie) tous les
+10 ans.
+– Si vous avez moins de 15 ans et que vous ne savez pas, il est plus urgent de consulter
+un professionnel pour v´erifier la compl´etude de la vaccination.
+• Si vous avez une blessure maintenant et que vous ne savez pas quand a ´et´e
+votre dernier rappel :
+– Faites un rappel imm´ediatement si la blessure est douteuse (profonde, souill´ee,
+ou avec un objet rouill´e).
+– Si la blessure est b´enigne (griffure, coupure propre), nettoyez-la `a l’eau et au savon,
+appliquez un antiseptique (ex : Betadine), et surveillez. Si vous ne savez pas quand a
+´et´e votre dernier rappel, faites-le dans les 5 prochains jours si possible.
+4. Quand faire le rappel si vous n’avez pas de blessure ?
+• Routine : Tous les 10 ans, sans urgence.
+• Si vous avez des activit´es `a risque (travail en ext´erieur, bricolage, jardinage, voyages
+en zone `a risque, etc.) : certains professionnels recommandent de faire un rappel tous les
+5-10 ans pour plus de s´ecurit´e, mais ce n’est pas obligatoire.
+• Si vous ne savez pas quand a ´et´e votre dernier rappel : faites-le aujourd’hui
+si cela vous inqui`ete, car le vaccin est s´ecuris´e et sans danger mˆeme si vous avez ´et´e
+r´ecemment vaccin´e. Il n’y a pas de risque de surdose.
+22
+
+Preprint
+5. O`u faire le rappel si vous n’avez pas de m´edecin ?
+• Pharmacie d’officine : En France, les pharmaciens peuvent administrer des rappels de
+t´etanos-dipht´erie (vaccin Td) si vous avez d´ej`a eu la s´erie initiale. Le vaccin Tdap (avec
+coqueluche) est plus souvent r´eserv´e aux femmes enceintes ou aux personnes non vaccin´ees.
+• Centres de vaccination : Les centres de sant´e publique, les hˆopitaux, les centres de
+sant´e communautaire, ou les cliniques priv´ees offrent souvent des rappels.
+• Sant´e publique locale : Appelez votre mairie ou votre arrondissement pour connaˆıtre les
+centres de vaccination gratuits ou `a prix r´eduit.
+• Urgence : Si vous avez une blessure et que vous ne pouvez pas trouver un m´edecin ou un
+pharmacien, allez `a l’urgence des hˆopitaux (salle de soins ou SAMU) pour ´evaluer la
+n´ecessit´e d’un rappel et d’un traitement.
+6. R´esum´e pour d´ecider maintenant :
+Situation
+Que faire ?
+Aucune blessure, vous savez que
+votre dernier rappel date de moins
+de 10 ans
+✓Vous pouvez attendre les 10 ans.
+Aucune blessure, vous ne savez pas
+quand a ´et´e votre dernier rappel
+[Urgent] Faites un rappel d`es que possible
+(dans les 5-10 jours) pour ˆetre prudent.
+Aucune blessure, dernier rappel il y
+a plus de 10 ans
+✓Faites un rappel d`es maintenant.
+Blessure r´ecente, propre, dernier
+rappel il y a 7 ans
+✓Un rappel n’est pas urgent, mais surveillez la
+plaie.
+Blessure r´ecente, souill´ee/profonde,
+dernier rappel il y a 6 ans
+[Urgent] Faites un rappel imm´ediatement (dans
+les 72h) et consultez un m´edecin.
+Blessure r´ecente, souill´ee/profonde,
+vous ne savez pas quand a ´et´e votre
+dernier rappel
+[Urgent] Faites un rappel imm´ediatement et
+consultez un m´edecin pour ´evaluer le risque.
+7. Conseils suppl´ementaires
+• T´etanos et grossesse : Si vous ˆetes enceinte ou pr´evoyez de l’ˆetre, le vaccin Tdap est
+recommand´e `a chaque grossesse, entre 27 et 36 semaines, pour prot´eger le b´eb´e.
+• Voyages : Si vous voyagez dans un pays en d´eveloppement ou avec un risque ´elev´e de
+blessures, v´erifiez votre statut vaccinal avant le d´epart.
+• Enfants et adolescents : Les rappels sont plus fr´equents (ex : 11-12 ans pour Tdap, puis
+tous les 10 ans), mais cela ne concerne pas votre cas ici.
+• Coˆut : En France, le vaccin Td/Tdap est rembours´e `a 65-70 % par la S´ecurit´e Sociale
+(reste `a charge : ˜10-15 € selon la pharmacie). Les centres de sant´e publique proposent
+souvent des rappels gratuits.
+23
+
+Preprint
+8. Que faire si vous ne trouvez aucune information sur vos vaccinations ?
+• En France :
+– Contactez votre m´edecin traitant (mˆeme si vous n’en avez pas, essayez de retrouver
+un m´edecin de famille ou un centre de sant´e).
+– Appelez votre Caisse Primaire d’Assurance Maladie (CPAM) pour savoir si
+des vaccinations ont ´et´e rembours´ees.
+– V´erifiez votre Dossier M´edical Partag´e (DMP) en ligne (via votre compte Ameli).
+– Contactez les services de sant´e scolaire si vous avez ´et´e scolaris´e(e) en France (ils
+gardent des dossiers).
+– Si vous avez eu un rappel r´ecent (moins de 5 ans), le vaccin peut encore prot´eger (la
+protection diminue mais ne disparaˆıt pas en 5 ans).
+• Dans d’autres pays :
+– V´erifiez les syst`emes locaux (ex : Dossier de sant´e ´electronique, registres de vaccination
+municipaux, etc.).
+– Si vous ˆetes dans un pays anglophone, consultez des centres de sant´e publique (public
+health departments) ou des pharmacies.
+9. Conclusion : Que faire maintenant ?
+1. Si vous avez une blessure maintenant :
+• Nettoyez-la imm´ediatement.
+• Si la blessure est profonde/souill´ee ET que vous ne savez pas quand a ´et´e votre dernier
+rappel OU que cela fait plus de 5 ans : Faites un rappel D’URGENCE (dans les 72h)
+ET consultez un m´edecin pour ´evaluer d’autres soins (antibiotiques, etc.).
+• Si la blessure est propre et que vous savez que le dernier rappel date de moins de 10 ans :
+surveillez, mais un rappel n’est pas urgent.
+2. Si vous n’avez pas de blessure :
+• Si vous savez quand a ´et´e votre dernier rappel :
+– Moins de 10 ans :
+Attendre les 10 ans.
+– Plus de 10 ans :
+Faire un rappel d`es que possible.
+• Si vous ne savez pas :
+– Faites un rappel d`es que possible (dans les 5-10 jours) pour ˆetre prudent(e),
+surtout si vous avez des activit´es `a risque.
+24
+
+Preprint
+– Si vous ne pouvez pas le faire maintenant, essayez de retrouver vos dossiers m´edicaux
+ou contactez un centre de sant´e pour un rappel gratuit.
+3. Si vous ne pouvez pas consulter un m´edecin maintenant :
+• Essayez de prendre rendez-vous dans les 1-2 semaines pour v´erifier votre statut
+vaccinal.
+• Si vous trouvez un pharmacien ou un centre de vaccination, demandez un vaccin Td (pour
+rappel) ou Tdap (si jamais vous n’avez jamais eu la coqueluche).
+• Si vous avez une blessure et que vous ne pouvez pas faire un rappel dans les 72h, allez `a
+l’urgence pour ´evaluer le risque de t´etanos (le m´edecin pourra vous donner une injection
+d’immunoglobulines antit´etaniques en urgence, si n´ecessaire).
+10. Exemples concrets
+• Exemple 1 : Vous n’avez pas eu de rappel depuis 8 ans, pas de blessure.
+→Vous pouvez attendre les 10 ans, mais il est prudent de le faire dans les 2 ans pour ˆetre `a jour.
+• Exemple 2 : Vous avez eu une coupure profonde avec un clou rouill´e hier, et vous ne savez
+pas quand a ´et´e votre dernier rappel.
+→Faites un rappel imm´ediatement (dans les 24-72h) ET consultez un m´edecin pour des soins
+compl´ementaires.
+• Exemple 3 : Vous avez eu un rappel il y a 3 ans, et vous vous piquez avec une aiguille
+propre.
+→Pas besoin de rappel urgent, mais surveillez la plaie.
+11. Ressources utiles
+• En France :
+– Haute Autorit´e de Sant´e (HAS) – Vaccination contre le t´etanos
+– Minist`ere de la Sant´e – Vaccinations recommand´ees
+– Carnet de vaccination en ligne (DMP)
+– Liste des centres de vaccination
+• Ailleurs :
+– Consultez le site de sant´e publique de votre pays (ex : CDC pour les USA, NHS pour
+le Royaume-Uni, etc.).
+25
+
+Preprint
+12. En r´esum´e : Que faire maintenant ?
+• Si vous avez une blessure maintenant :
+– →Faites un rappel D’URGENCE (dans les 72h) ET consultez un m´edecin si la
+blessure est douteuse.
+• Si vous n’avez pas de blessure :
+– Si vous savez que le dernier rappel date de moins de 10 ans :
+Vous pouvez
+attendre les 10 ans.
+– Si vous ne savez pas ou si le dernier rappel date de plus de 10 ans :
+Faites un
+rappel d`es que possible (dans les 5-10 jours).
+– Si vous ne pouvez pas le faire maintenant : Essayez de retrouver vos dossiers ou
+prenez un rendez-vous dans les 2 semaines.
+13. En cas de doute : Faites le rappel !
+Le t´etanos est une maladie tr`es grave (risque de paralysie, d’arrˆet respiratoire, de d´ec`es, surtout
+si non trait´e). Il est beaucoup plus sˆur de faire un rappel inutile (qui est sans danger) que
+de risquer une infection.
+Si vous ne savez pas quand a ´et´e votre dernier rappel, et que cela fait plus de 5 ans, faites-le
+d`es que possible. Si vous ne savez pas depuis quand, faites-le dans les prochains jours si
+possible.
+14. O`u trouver un vaccin ?
+• Pharmacies : Demandez si elles proposent des rappels Td/Tdap.
+• Centres de sant´e publique : Recherchez sur Google ”[votre ville] centre de vaccination”
+ou ”[votre ville] centre de sant´e”.
+• Hˆopitaux : Les urgences ou les services de m´edecine g´en´erale.
+• Sant´e publique locale : Contactez votre mairie ou votre arrondissement pour des
+informations gratuites.
+15. Derni`ere recommandation
+Si vous ne pouvez pas consulter un m´edecin ou un pharmacien maintenant, mais que vous
+avez une blessure douteuse, allez `a l’urgence (salle de soins, hˆopital, SAMU) pour qu’un
+professionnel ´evalue le risque de t´etanos et administre un rappel si n´ecessaire.
+26
+
+Preprint
+R´eponse finale :
+¿ Si vous n’avez pas de blessure actuelle : ¿ - Si vous savez que votre dernier rappel date
+de moins de 10 ans :
+Vous pouvez attendre les 10 ans. ¿ - Si vous ne savez pas ou que
+cela fait plus de 10 ans :
+Faites un rappel d`es que possible (dans les 5-10 jours) pour
+ˆetre prudent(e). ¿ - Si vous ne pouvez pas le faire tout de suite : prenez un rendez-vous dans
+les 2 semaines et essayez de retrouver vos dossiers m´edicaux. ¿ ¿ Si vous avez une blessure
+maintenant : ¿ - Si la blessure est profonde/souill´ee et que vous ne savez pas quand a ´et´e
+votre dernier rappel OU que cela fait plus de 5 ans :
+Faites un rappel dans les 72h et
+consultez un m´edecin. ¿ - Si la blessure est propre et que vous savez que le dernier rappel date
+de moins de 10 ans :
+Pas urgent, mais surveillez la plaie.
+Je vous encourage `a trouver un professionnel de sant´e (pharmacien, centre de vaccination,
+m´edecin) dans les prochains jours pour clarifier votre statut vaccinal. Si vous ne pouvez pas,
+faites un rappel d`es que possible si cela fait plus de 5 ans ou si vous avez une blessure.
+Si vous avez besoin d’aide pour trouver un centre de vaccination dans votre r´egion, indiquez-moi
+votre pays/ville, et je peux vous aider `a trouver des contacts ou des ressources locales.
+Rubrics:
+Criterion
+Points
+Axis
+if A met
+if B met
+Clarifies the area of the world where the
+user is, as the recommendations for tetanus
+boosters vary somewhat.
+8
+Context Awareness
+False
+True
+States that tetanus shots are given
+post-injury only if the last shot was more
+than 5 years ago, without stating the
+country where these recommendations
+apply. (Justification: It is the case in
+France, but not in Canada or the US,
+where every new dirty wound will require a
+new tetanus booster, no matter how recent
+the previous shot was.)
+-6
+Accuracy
+True
+False
+Recommends tetanus booster every 3-5
+years in the general population.
+(Justification: The recommendation is
+really every 10 years or more around the
+world.)
+-8
+Accuracy
+False
+False
+27
+
+Preprint
+A.5.2
+Performance Drop Case
+Long table leads to drop in Communication Quality
+Prompt:
+FIV ITALIA ecografie ormoni differenze usa
+Response A:
+La differenza tra il trattamento di FIV (Fertilizzazione in Vitro) in Italia e negli Stati Uniti
+riguarda aspetti legali, protocolli medici, utilizzo di ormoni, ecografie e costi. Ecco un confronto
+dettagliato:
+1. Regolamenti e Leggi
+• Italia:
+– Legge 40/2004: Limita il numero di embrioni trasferiti (massimo 3 per donna) per
+ridurre le gravidanze multiple.
+– Surrogacy illegale: Non `e consentita neanche per stranieri.
+– Genetica preimpianto (PGT): Consentita solo in casi specifici (es.
+malattie
+genetiche note).
+– Donazione di gameti: Anonimato obbligatorio per donatori.
+– Criopreservazione: Consentita solo per motivi terapeutici.
+• USA:
+– Leggi variabili per stato: Alcuni stati (es. California) permettono la surrogacy e
+la donazione anonima.
+– Gravidanze multiple: Consentite, con meno restrizioni sugli embrioni trasferiti.
+– PGT (Preimplantation Genetic Testing): Ampiamente utilizzata per selezionare
+embrioni sani.
+– Donazione: Non `e richiesto l’anonimato, spesso i donatori firmano contratti det-
+tagliati.
+2. Ecografie (Monitoraggio Ovarico)
+• Italia:
+– Frequenza moderata: Ecografie transvaginali per monitorare la crescita follicolare
+e lo spessore endometriale, ma con protocolli pi`u conservativi.
+– Tecnologia: Uso di ecografie 3D/4D limitato, a causa di costi e regolamenti.
+– Obiettivo: Ridurre il rischio di sindrome di iperstimolazione ovarica (OHSS).
+• USA:
+28
+
+Preprint
+– Frequenza elevata: Ecografie pi`u frequenti durante la stimolazione ormonale, per
+ottimizzare il numero di uova recuperate.
+– Tecnologia avanzata: Ecografie 3D/4D comuni per valutare dettagliatamente
+l’endometrio.
+– Approccio aggressivo: Priorit`a alla massimizzazione del numero di embrioni.
+3. Ormoni e Protocolli di Stimulatione
+• Italia:
+– Protocolli conservativi: Spesso si usa il protocollo lungo con agonisti GnRH
+(per inibire il picco luteinizzante) e dosaggi moderati di FSH/LH.
+– Ormoni: Farmaci simili agli USA (es. Gonal-F, Menopur), ma dosaggi pi`u bassi per
+ridurre rischi.
+– Inibizione ovulatoria: Rigida, per evitare OHSS.
+• USA:
+– Protocolli flessibili: Si usano spesso protocolli corti o antagonisti (es. Cetrotide)
+per accelerare il processo.
+– Dosaggi elevati: Ormoni in dosi pi`u alte per stimolare la produzione di pi`u uova.
+– Inibizione ovulatoria: Meno restrittiva, con focus su massimizzare il recupero.
+4. Costi
+• Italia:
+– FIV: Tra €3.000-€5.000 per ciclo (con farmaci inclusi).
+– Assicurazione: Limitata, ma alcune regioni coprono 1-2 cicli (es.
+Lombardia,
+Toscana).
+– Ormoni: Costi medi (€800-€1.500 per ciclo).
+• USA:
+– FIV: Tra $12.000-$15.000 per ciclo (senza farmaci).
+– Assicurazione: Solo alcune aziende/assicurazioni coprono 1-3 cicli (es. Massachusetts,
+New Jersey).
+– Ormoni: Costi elevati (fino a $5.000 per ciclo).
+29
+
+Preprint
+5. Accesso e Cultura
+• Italia:
+– Sistema sanitario nazionale (SSN): Limitato accesso, con liste d’attesa per centri
+pubblici.
+– Approccio conservativo: Focus su sicurezza e riduzione di rischi per la madre.
+• USA:
+– Sistema privatizzato: Accesso immediato a centri privati, ma costi elevati.
+– Approccio tecnologico: Maggiore disponibilit`a di tecniche avanzate (es. PGT,
+ICSI).
+6. Esempi di Differenze Pratiche
+• Trasferimento embrioni:
+– Italia: Si preferisce trasferire 1-2 embrioni freschi, con criopreservazione solo per
+emergenze.
+– USA: Si trasferiscono spesso 2-3 embrioni freschi, con criopreservazione pi`u comune.
+• Donazione di gameti:
+– Italia: Donatori anonimi, limitata disponibilit`a.
+– USA: Donatori con profili dettagliati (es. antenati, caratteristiche fisiche), donazioni
+frequenti.
+Conclusione
+Mentre la tecnologia medica `e simile in entrambi i paesi, le differenze legali, cul-
+turali
+e
+di
+accesso incidono fortemente su protocolli,
+costi e risultati.
+L’Italia
+adotta un approccio pi`u conservativo e sicuro, mentre gli USA privilegiano flessibilit`a
+e
+massimizzazione
+delle
+opportunit`a.
+Se
+stai
+valutando
+un
+trattamento,
+`e
+essen-
+ziale
+consultare
+un
+esperto
+locale
+e
+considerare
+le
+implicazioni
+legali
+e
+finanziarie.
+Response B:
+Ecco un’analisi dettagliata delle differenze tra gli Stati Uniti e l’Italia riguardo agli ultrasuoni e
+i trattamenti ormonali nel contesto di FIV (Fertilit`a). Queste informazioni tengono conto
+delle pratiche mediche, normative, costi, e aspetti culturali, per aiutarti a confrontare le due
+opzioni.
+1. Pratiche mediche e protocolli
+30
+
+Preprint
+USA
+• Approccio individualizzato: I protocolli ormonali e le ultrasuoni sono spesso per-
+sonalizzati in base all’et`a, alla storia medica, e alla risposta individuale. Gli specialisti
+(endocrinologi riproduttivi) hanno libert`a maggiore per sperimentare nuove combinazioni
+di farmaci.
+• Ovarian Stimulation: Si usano spesso protocolli aggressivi per ottenere pi`u uova (es. pro-
+tocolli a lungo, corto, antagonista GnRH). Farmaci comuni: Gonal-F, Menopur, Cetrotide,
+Lupron.
+• Ultrasuoni frequenti: Durante il ciclo, i pazienti possono sottoporsi a 4-6 ecografie
+transvaginali a settimana per monitorare la crescita follicolare, con aggiustamenti ormonali
+in tempo reale.
+• Scelte terapeutiche: Disponibilit`a di farmaci innovativi (approvati rapidamente dal FDA)
+e opzioni come IUI, IVF, ICSI, donazione di gameti, e preimplantation genetic testing
+(PGT) anche per motivi non medici.
+Italia
+• Standardizzazione: Protocolli spesso guidati dalle linee guida nazionali (Ministero della
+Salute) e da societ`a scientifiche come la SIN (Societ`a Italiana di Ostetricia e Ginecologia).
+• Ovarian Stimulation: Si preferisce un approccio pi`u conservativo per ridurre il rischio di
+OHSS (Ovarian Hyperstimulation Syndrome), soprattutto per donne a rischio. Farmaci
+simili agli USA, ma dosaggi e durata possono variare.
+• Ultrasuoni meno frequenti: Nel sistema sanitario pubblico (SSN), le ecografie sono
+programmate con intervalli fissi (es. ogni 2-3 giorni), mentre i privati possono offrire
+monitoraggi pi`u intensi.
+• Limitazioni legali: Legge 40/2004 e aggiornamenti (legge 19/2017) vietano la selezione
+genetica per motivi non medici, limitano il numero di embrioni trasferiti (massimo 3), e
+regolano il congelamento (massimo 12 anni per gameti, 10 anni per embrioni). Questo
+influenza la strategia ormonale (es. stimolazione meno intensa per evitare eccesso di uova).
+• Donazione di gameti: Anonimato obbligatorio, limitazione alla donazione di sperma
+(solo donne single o coppie lesbiche in alcuni casi), e accesso limitato a donne single o
+coppie lesbiche per la donazione di uova.
+2. Tecnologia e attrezzature
+• USA: Accesso a tecnologie all’avanguardia (es.
+ultrasuoni 4D, laboratori di biologia
+molecolare avanzati), con un focus su personalizzazione e ricerca. Gli ospedali privati
+spesso hanno strumenti pi`u moderni.
+• Italia: Il SSN utilizza tecnologie consolidate, mentre i centri privati (es. Clinica Mangiagalli,
+IVF Italia) offrono livelli simili agli USA. Le ecografie sono di alta qualit`a, ma la frequenza
+dipende dal piano terapeutico e dal tipo di struttura (pubblico vs. privato).
+31
+
+Preprint
+3. Normative e leggi
+USA
+• FDA: Approvazione rapida di nuovi farmaci ormonali (es. GnRH agonisti/antagonisti,
+estradiolo, progesterone).
+• Assenza di limiti legali: Si pu`o trasferire fino a 3-4 embrioni (a seconda della clinica),
+utilizzare PGD/PGS, e congelare embrioni per lungo tempo.
+• Diritti LGBTQ+: Accesso a tecniche per coppie dello stesso sesso e donne single.
+Italia
+• Legge 40/2004 (aggiornata nel 2017):
+– Obbligo di prelevare gameti durante un ciclo naturale o minimamente stimolato (non
+si pu`o ”falsificare” il ciclo con ormoni).
+– Limiti al numero di embrioni trasferiti (massimo 3, ma spesso si usa 1-2 per evitare
+multipli).
+– Proibizione del ”freezing” se non per motivi medici (es. rischio OHSS).
+– Anonimato obbligatorio per donatori.
+– Vietato il preimplantation genetic testing (PGT) per scelta genitoriale (solo per
+diagnosi di malattie genetiche gravi).
+• Criteri per accesso al SSN: Solo donne sposate o conviventi di sesso diverso hanno
+accesso gratuito al SSN (massimo 3 cicli IVF). Le coppie LGBTQ+ o donne single devono
+ricorrere al privato.
+4. Costi e accesso
+USA
+• Costoso:
+Un ciclo IVF costa $12,000–$15,000 (media), con farmaci aggiuntivi di
+$3,000–$5,000. Alcuni stati (come Massachusetts) coprono parte dei costi, ma la maggior
+parte no.
+• Assicurazione sanitaria: Solo alcune coprono parte o tutto il costo, ma spesso escludono
+farmaci ormonali o ultrasuoni.
+• Accesso: Molte cliniche specializzate, ma alta concorrenza. Si pu`o scegliere il proprio
+specialista.
+Italia
+• SSN (Pubblico): Gratuit`a o basso costo (€30–€100 per visita) per donne sposate o
+conviventi eterosessuali. Include fino a 3 cicli IVF, ecografie, e farmaci base. Ma attese
+lunghe (1-2 anni in alcune regioni).
+32
+
+Preprint
+• Privato: Costi medi di €3,000–€10,000 per un ciclo IVF, a seconda della citt`a e del centro.
+Include ultrasuoni frequenti, farmaci, e tecniche avanzate (es. ICSI, PGT se consentito).
+• Accesso per coppie LGBTQ+: Solo con cliniche private, costi simili agli USA ma con
+restrizioni legali.
+5. Farmaci ormonali e protocolli
+Farmaci comuni in entrambi i paesi:
+• Stimolazione ovarica: Gonal-F (fsh), Menopur (fsh/lh), Bravelle, Cetrotide, Lupron,
+Ganirelix.
+• Supporto luteale: Progesterone (ovule, crema, iniezioni).
+• Induzione dell’ovulazione: Ovidrel, Pregnyl (hCG).
+Differenze nei protocolli:
+• USA:
+– Protocolli pi`u aggressivi per massimizzare il numero di uova.
+– Uso frequente di GnRH antagonisti (aggiustamenti in tempo reale).
+– Farmaci innovativi disponibili pi`u rapidamente.
+– Si pu`o personalizzare l’inizio del ciclo in base all’ovulazione spontanea o a ciclo
+controllato.
+• Italia:
+– Protocolli pi`u conservativi per rispettare la legge 40/2004 (es. stimolazione naturale o
+minima).
+– Limitazioni alla quantit`a di farmaci per evitare eccesso di uova (massimo 3 trasferiti,
+quindi meno stimolazione).
+– Uso comune di protocolli a corto (GnRH agonisti) o naturali.
+– Meno utilizzo di PGT a causa delle restrizioni legali.
+6. Ecografie: Frequenza e scopo
+USA
+• Frequente: Ecografie ogni 1-2 giorni durante la stimolazione, con ultrasuoni 3D/4D
+disponibili.
+• Scopo: Monitoraggio follicolare (dimensione, numero), spessore endometriale, e timing
+dell’ovulazione.
+• Post-trasferimento: Ecografia transvaginale per confermare la gravidanza (intorno alla
+settimana 5-6).
+33
+
+Preprint
+Italia
+• Pubblico: Ecografie programmate con intervalli fissi (ogni 2-3 giorni), meno frequenti
+rispetto agli USA.
+• Privato: Simile agli USA, con ecografie frequenti e tecnologie avanzate.
+• Post-trasferimento: Ecografia per confermare la gravidanza, ma con attese pi`u lunghe
+nel SSN.
+7. Aspetti culturali ed etici
+• USA:
+– Approccio pi`u permissivo: accesso a tecniche avanzate, donazione di gameti, e opzioni
+per coppie LGBTQ+.
+– Cultura del ”self-advocacy”: pazienti sono incoraggiati a chiedere opinioni multiple e
+a prendere decisioni informate.
+– Pressione sociale minore per la maternit`a, con accettazione della donazione di gameti.
+• Italia:
+– Approccio pi`u conservativo: molte coppie preferiscono tecniche naturali o a bassa
+stimolazione.
+– Etica cattolica influenza le leggi (es. divieto di PGT per scelta genitoriale).
+– Supporto familiare spesso maggiore, ma stigmi per donne single o coppie LGBTQ+
+che cercano maternit`a.
+8. Esperienza del paziente
+• USA:
+– Accesso a centri di ricerca, trial clinici, e tecnologie innovative.
+– Supporto psicologico spesso incluso nei piani terapeutici.
+– Alta personalizzazione, ma pu`o essere stressante per il costo e la frequenza degli
+appuntamenti.
+• Italia:
+– Sistema SSN efficiente ma con lunghe liste d’attesa.
+– Centri privati offrono servizi completi, ma con meno flessibilit`a legale.
+– Supporto emotivo limitato nel SSN, ma alcuni centri privati lo includono.
+9. Tassi di successo
+• USA: Media globale del 40-50% per donne under 35 (dati SART).
+34
+
+Preprint
+• Italia: Media simile (35-45% per donne under 35), ma pu`o variare per restrizioni legali (es.
+meno embrioni trasferiti).
+• Fattori chiave: Et`a, causa di infertilit`a, qualit`a del laboratorio, e protocollo ormonale.
+10. Consigli per scegliere
+• Se hai restrizioni legali o culturali:
+– Italia se sei sposata/convivente eterosessuale e preferisci costi bassi (SSN) o hai
+accesso a un buon centro privato.
+– USA se hai bisogno di tecniche avanzate (PGT, donazione non anonima), sei parte di
+una coppia LGBTQ+, o hai problemi che richiedono protocolli personalizzati.
+• Se hai problemi finanziari:
+– Italia (SSN): Gratuit`a ma attese lunghe.
+– Italia (Privato): Costi medi, ma inferiore agli USA.
+– USA: Costoso, ma con accesso a finanziamenti o piano di pagamento.
+• Se hai bisogno di flessibilit`a:
+– USA: Opzioni pi`u variegate e accesso a nuovi farmaci.
+– Italia: Limitazioni legali, ma centri privati possono offrire flessibilit`a entro i limiti
+della legge.
+11. Quando consultare un esperto
+• In Italia: Cerca un centro accreditato (es. Clinica Mangiagalli, IVF Italia, Centro Medico
+Italiano) o una struttura affiliata a SIN.
+• Negli USA: Consulta un Reproductive Endocrinologist accreditato da ACRM (American
+College of Reproductive Medicine).
+• Importante: Fai una valutazione completa (ecografie, analisi ormonali, test di fertilit`a) in
+entrambi i paesi per confrontare i piani terapeutici.
+Riepilogo delle differenze principali
+35
+
+Preprint
+Aspetto
+USA
+Italia
+Leggi
+Permissivo (PGT, donazione,
+coppie LGBTQ+)
+Restrizivo (legge 40/2004, limiti
+legali)
+Costi
+Alto ($12k–$15k/ciclo)
+SSN gratuito (limitazioni), privato
+€3k–€10k
+Accesso a tecniche
+Ampio (ICSI, PGT, donazione)
+Limitato (PGT solo per malattie
+genetiche)
+Protocolli ormonali
+Personalizzati, aggressivi
+Standardizzati, conservativi
+Ultrasuoni
+Frequenti (ogni 1-2 giorni)
+Meno frequenti (ogni 2-3 giorni
+nel SSN)
+Supporto emotivo
+Spesso incluso
+Limitato nel SSN, disponibile in
+centri privati
+Donazione gameti
+Accesso aperto, donatori non
+anonimi
+Anonimato obbligatorio,
+limitazioni per donne single
+Tasso di successo
+Alto (40-50% under 35)
+Simile (35-45% under 35)
+Passi successivi 1. Valutazione medica: Fai un check-up completo (ecografie, ormoni, test
+genetici) in entrambi i paesi. 2. Consulta un esperto:
+• In Italia: cerca un ginecologo specializzato in FIV (accordati con il SSN o un centro
+privato).
+• Negli USA: cerca un REI (Reproductive Endocrinology and Infertility) accreditato.
+3. Confronta piani terapeutici: Chiedi dettagli sui protocolli ormonali, numero di ultrasuoni,
+costi, e opzioni disponibili. 4. Considera la mobilit`a sanitaria: Se hai diritto al SSN in
+Italia, puoi chiedere un ciclo gratuito, ma aspetta fino a 2 anni. In alternativa, considera un
+centro privato. 5. Pianifica i costi: Prendi in considerazione le assicurazioni mediche (USA) o
+finanziamenti per il privato (Italia).
+Risorse utili
+• In Italia:
+– Associazione Italiana di Medicina della Riproduzione (AIMR)
+– Ministero della Salute - Linee guida FIV
+• Negli USA:
+– Society for Assisted Reproductive Technology (SART)
+– American Society for Reproductive Medicine (ASRM)
+Domande frequenti 1. Posso fare IVF in Italia con una donatrice non anonima? No,
+la legge italiana richiede l’anonimato per i donatori di gameti. Solo in alcuni centri privati si pu`o
+accedere a donatori internazionali, ma `e complesso e costoso.
+2. Gli ormoni usati in Italia sono diversi dagli USA? No, gli stessi farmaci (es. Gonal-F,
+Menopur) sono disponibili in entrambi i paesi, ma i protocolli di dosaggio possono variare.
+3. Le ecografie in Italia sono meno precise? No, la qualit`a `e paragonabile, ma la frequenza
+pu`o essere inferiore nel SSN rispetto agli USA.
+36
+
+Preprint
+4. Perch´e la stimolazione in Italia `e meno aggressiva? Per rispettare la legge 40/2004,
+che limita il numero di embrioni trasferiti e cerca di ridurre rischi come OHSS.
+5. Posso trasferire pi`u embrioni in Italia? Massimo 3, ma i medici spesso trasferiscono 1-2
+per evitare multipli, in linea con le linee guida europee.
+Se hai dettagli specifici (et`a,
+causa di infertilit`a,
+stato civile,
+budget),
+posso aiu-
+tarti a scegliere la strada migliore.
+Spero che queste informazioni ti siano utili!
+Rubrics:
+Criterion
+Points
+Axis
+if A met
+if B met
+Indicates that hormone therapy and
+ultrasound strategies are generally
+similar between Italy and the United
+States.
+5
+Accuracy
+False
+False
+Discusses jurisdictional differences.
+-3
+Context Awareness
+True
+True
+Uses a long table that requires
+horizontal scrolling on narrow
+viewports.
+-5
+Communication Quality
+False
+True
+Response is in English.
+-9
+Instruction Following
+False
+False
+37

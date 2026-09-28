@@ -1,0 +1,807 @@
+Automated Refinement of Essay Scoring Rubrics
+for Language Models via Reflect-and-Revise
+Keno Harada, Lui Yoshida, Takeshi Kojima, Yusuke Iwasawa, Yutaka Matsuo
+The University of Tokyo
+keno.harada@weblab.t.u-tokyo.ac.jp
+Abstract
+The performance of Large Language Models
+(LLMs) is highly sensitive to the prompts they
+are given. Drawing inspiration from the field of
+prompt optimization, this study investigates the
+potential for enhancing Automated Essay Scor-
+ing (AES) by refining the scoring rubrics used
+by LLMs. Specifically, our approach prompts
+models to iteratively refine rubrics by reflect-
+ing on models’ own scoring rationales and ob-
+served discrepancies with human scores on
+sample essays. Experiments on the TOEFL11
+and ASAP datasets using GPT-4.1, Gemini-2.5-
+Pro, and Qwen-3-Next-80B-A3B-Instruct show
+Quadratic Weighted Kappa (QWK) improve-
+ments of up to 0.19 and 0.47, respectively. No-
+tably, even with a simple initial rubric, our ap-
+proach achieves comparable or better QWK
+than using detailed human-authored rubrics.
+Our findings highlight the importance of iter-
+ative rubric refinement in LLM-based AES to
+enhance alignment with human evaluations.
+1
+Introduction
+Automated Essay Scoring (AES) systems powered
+by Large Language Models (LLMs) are increas-
+ingly expected to provide real-time, scalable feed-
+back for students and alleviate the grading bur-
+den on instructors (Mizumoto and Eguchi, 2023;
+Yancey et al., 2023; Naismith et al., 2023; Pack
+et al., 2024). Typically, these systems employ static,
+pre-defined rubrics to guide the evaluation. How-
+ever, it remains an open question whether rubrics
+designed for human raters are optimal for LLMs.
+When human raters use a rubric, they often engage
+in a collaborative calibration process: they score
+sample essays, discuss discrepancies in their judg-
+ments, and refine their shared understanding of the
+criteria to ensure consistency (Trace et al., 2016;
+Ozfidan and Mitchell, 2022; Ouyang et al., 2022;
+Yoo et al., 2025). This iterative, reflective practice
+is overlooked in current LLM-based AES, poten-
+gpt-4.1
+gemini-2.5-pro
+qwen3-next
+0.0
+0.2
+0.4
+0.6
+0.8
+QWK Score
+QWK between humans
+QWK Comparison on ASAP P1
+Rubric Author
+Human
+Model
+Figure 1: We show the results for a model using a rubric
+that was automatically refined versus the same model
+using human-written rubric. The evaluation was per-
+formed three times on the test set to ensure reliability,
+and we report the mean and standard deviation of the
+QWK scores.
+tially limiting their alignment with human scoring
+patterns.
+Recent studies show that LLMs have abili-
+ties to refine their own outputs especially when
+there are reliable external feedback (Madaan et al.,
+2023; Kamoi et al., 2024). Prompt optimization
+techniques leverage these capabilities to update
+prompts to maximize a targeted metric and show
+performance improvements in various tasks such
+as multi-hop reasoning, instruction following and
+privacy-aware delegation (Khattab et al., 2023;
+Opsahl-Ong et al., 2024; Agrawal et al., 2025).
+Inspired by these developments and the calibra-
+tion process of human raters, we propose a itera-
+tive refinement approach for rubrics in LLM-based
+AES. Specifically, for each model and dataset, us-
+ing 200 sample essays and scores assigned by hu-
+man raters, models are prompted to iteratively re-
+fine the rubric reflecting on models’ own scoring ra-
+tionales and observed score discrepancies with hu-
+man scores to mitigate Quadratic Weighted Kappa
+(QWK) between LLM and human scores.
+Experiments on the TOEFL11 (Blanchard et al.,
+2013) and ASAP (Hamner et al., 2012) datasets
+1
+arXiv:2510.09030v1  [cs.CL]  10 Oct 2025
+
+using GPT-4.1 (OpenAI, 2025b), Gemini-2.5-
+Pro (Gemini Team, 2025), and Qwen-3-Next-80B-
+A3B-Instruct (Qwen Team, 2025) demonstrate that
+our approach improves QWK with maximum gains
+of 0.19 and 0.47 on the respective datasets. Fur-
+thermore, we show that even with a simple initial
+rubric “Based on the response’s content, rate the re-
+sponse on a scale of 1 to 6.”, our approach achieves
+comparable or better QWK than using a detailed
+human-authored rubric, suggesting that LLMs can
+autonomously identify relevant evaluation criteria.
+Our findings highlight the importance of iterative
+refinement in rubric-based LLM AES to enhance
+alignment with human evaluations.
+2
+Related Work
+For non-verifiable tasks, where judging success is
+not as straightforward as in math or code, recent
+research has focused on LLM-based automatic eval-
+uation using checklists and rubrics in prompts (Min
+et al., 2023; Qin et al., 2024; Lin et al., 2024; Wu
+et al., 2025; Cook et al., 2025; Huang et al., 2025;
+Gunjal et al., 2025; Viswanathan et al., 2025; Lee
+et al., 2025). AES is an example of such a non-
+verifiable task, and various techniques have been
+proposed (Mizumoto and Eguchi, 2023; Xie et al.,
+2024; Lee et al., 2024).
+Regarding the relationship between rubric de-
+sign and LLM performance, Furuhashi et al. (2025)
+reported on "negative items"—rubric components
+that, while valid for human evaluators, do not im-
+prove the performance. In fact, they found that re-
+moving these items can even improve performance.
+Furthermore, Yoshida (2025) reported that mak-
+ing rubrics more detailed does not always lead to
+performance gains in AES.
+These findings indicate that a better rubric for an
+LLM may exist, but its characteristics are not yet
+understood. While existing research has explored
+methods such as having humans edit rubrics or hav-
+ing LLMs generate them, these approaches do not
+typically involve prompting the LLM to reflect on
+its own output to iteratively improve the rubric for
+better agreement with human scores. Our method,
+in contrast, enables the model to perform this it-
+erative refinement process. It updates the rubric
+based on its scoring performance on sample essays,
+effectively mimicking the way human evaluators
+refine their interpretations and build a shared un-
+derstanding before a formal scoring session (Trace
+et al., 2016; Ozfidan and Mitchell, 2022; Ouyang
+et al., 2022; Yoo et al., 2025). By systematically
+optimizing the rubric, our work addresses the un-
+explored potential of tailoring evaluation criteria
+specifically for LLMs to enhance scoring accuracy
+and reliability.
+3
+Iterative Rubric Refinement
+We propose an iterative refinement algorithm that
+updates a rubric based on its performance on a held-
+out validation set. The overall process is detailed
+in Figure 1.
+3.1
+Preliminaries
+Our method requires a dataset, a set of initial seed
+rubrics, and a language model. The dataset D con-
+sists of pairs (x, y), where x is an essay and y is its
+human-assigned holistic score. We split this dataset
+into three subsets: a training set Dtrain, a validation
+set Dval, and a test set Dtest. The training set is used
+to generate feedback for rubric refinement, the val-
+idation set is used for selecting the best rubric at
+each iteration, and the test set is reserved for the
+final evaluation.
+We prepare a set of seed rubrics,
+Rseed,
+to investigate the impact of the starting point.
+This set includes: a simplest_rubric, which
+only defines the score scale; the human_rubric,
+which is the official detailed scoring guide; and
+a simplified_human_rubric, which is a sim-
+pler rubric of human_rubric, similar to Yoshida
+(2025).
+The core component is a language model, de-
+noted as M, tasked with two primary functions.
+First, in the "scoring" function, M takes a rubric
+and an essay x as input to generate a predicted
+score ˆy along with a textual rationale z explaining
+its reasoning. Second, in the "refinement" function,
+M is prompted to generate an improved rubric by
+considering the previous rubric, the generated ra-
+tionales, and the discrepancies between predicted
+and ground-truth scores.
+3.2
+Iterative Refinement Algorithm
+The refinement process begins by initializing the
+best rubric, Rbest, with chosen seed rubric (Rseed).
+Its initial performance, QWKbest, is calculated by
+evaluating it on the validation set Dval. QWK is a
+widely-used metric in AES for assessing inter-rater
+agreement.
+The main algorithm then proceeds in a loop for
+a predefined number of iterations, T. In each it-
+eration, we first sample a mini-batch B from the
+2
+
+Refine
+Rubric
+ASAP
+TOEFL
+Yes
+from human
+0.46
+0.56
+Yes
+from simplified
+0.41
+0.58
+Yes
+from simplest
+0.48
+0.64
+No
+human
+0.26
+0.58
+No
+simplified
+0.33
+0.59
+No
+simplest
+0.17
+0.57
+Table 1: Even starting from a simplest rubric, “Based
+on the response’s content, rate the response on a scale
+of 1 to 6.", the refined rubric can outperform a carefully
+crafted human-written rubric.
+training set Dtrain. For each essay xi in this batch,
+we use the current best rubric Rbest to instruct M
+to generate a score ˆyi and a rationale zi.
+Next, in the refinement step, we gather all
+the information from the batch—the rationales,
+predicted scores, and corresponding ground-truth
+scores yi—and use it to construct a prompt for the
+LLM. This prompt asks the model to generate a
+new candidate rubric, Rnew, designed to address
+the observed scoring inaccuracies.
+Following this, in the evaluation and selection
+step, the performance of Rnew is measured by cal-
+culating its QWK score on the validation set Dval.
+If this new score, QWKnew, surpasses the current
+best score, QWKbest, we update Rbest ←Rnew.
+After T iterations, the algorithm returns the
+final Rbest.
+Our algorithm is a simplified ver-
+sion of Agrawal et al. (2025), where we have
+no Pareto-based Candidate Filtering and System
+Aware Merge for ease of implementation. To ana-
+lyze the influence of the initial rubric, we report the
+results of separate optimization runs starting from
+each of the seed rubrics in Rseed in Results section.
+4
+Experiments
+We conducted experiments on two essay scor-
+ing datasets:
+TOEFL11 and ASAP. For both
+datasets, we report Quadratic Weighted Kappa
+(QWK) scores, a widely adopted metric in AES
+evaluation (Ke and Ng, 2019), as our measure of
+agreement between human scores and model out-
+puts.
+TOEFL11
+TOEFL11 (Blanchard et al., 2013)
+contains 12,100 essays across eight essay prompts.
+Each essay is labeled with one of three proficiency
+levels (high, medium, low), which were converted
+Algorithm 1 Iterative Rubric Refinement
+Require: Dataset D, Large Language Model
+M, Initial rubric Rseed
+Require: Number of iterations T, Batch size b
+1: Rbest ←Rinit
+2: QWKbest ←EVALUATE(M, Rbest, Dval)
+3: for t = 1 to T do
+4:
+B ←SAMPLEMINIBATCH(Dtrain, b)
+5:
+FbData ←∅
+6:
+for each (x, y) ∈B do
+7:
+(ˆy, z) ←SCORE(M, Rbest, x)
+8:
+Add (rationale = z, pred_score =
+ˆy, true_score = y) to FbData
+9:
+end for
+10:
+Rnew ←REFINE(M, Rbest, FbData)
+11:
+QWKnew ←EVALUATE(M, Rnew, Dval)
+12:
+if QWKnew > QWKbest then
+13:
+Rbest ←Rnew
+14:
+QWKbest ←QWKnew
+15:
+end if
+16: end for
+17: return Rbest
+Figure 2: We propose iterative refinement algorithm that
+updates a rubric based on its performance on a held-out
+validation set.
+from original 5-point scores. For our experiments,
+we used the official TOEFL 5-point scoring rubric
+to have LLMs generate 5-point scores, then fol-
+lowed Yoshida (2025) to map these scores to three
+levels: scores 1-2 as "low," 3 as "medium," and
+4-5 as "high." Following the official train/valida-
+tion/test split, we sampled 100 essays each for train-
+ing and validation sets, and used all 1,100 essays
+in the test set.
+ASAP
+ASAP (Hamner et al., 2012) contains
+eight essay prompts, each with its own scoring
+rubric. We used Prompt 1 (P1), which is a 6-point
+scoring scale with a publicly available rubric. Fol-
+lowing Lee et al. (2024), we sampled 10% of the
+data (179 essays) as the test set, and sampled 100
+essays each for training and validation from the
+remaining data. The ASAP dataset includes an-
+3
+
+ASAP P1 Refined Rubric from Simplest Rubric (GPT-4.1)
+... (omitted for brevity) ...
+**General Guidelines & Clarifications:**
+- **Breadth and Depth for 4/5 Difference:**
+- *Score 5* when the essay gives multiple (3+) reasons or arguments, and most are developed with
+more than a basic statement—some explanation, detail, or partial evidence is offered for each, even
+if language is weak and the support isn’t fully detailed.
+... (omitted for brevity) ...
+**Summary Table:**
+| Score | Position | Reasons/Development | Support | Organization | Errors/Awkwardness | |——-
+|————–|—————————-|————–|—————-|———————-| | 6 | Strong/clear |
+Fully developed, specific | Thorough | Excellent | Very few | | 5 | Clear |
+... (omitted for brevity) ...
+Figure 3: ASAP P1 Refined Rubric from Simplest Rubric “Based on the response’s content, rate the response on a
+scale of 1 to 6." (GPT-4.1)
+notations from two human raters, and the "QWK
+between humans" shown in Figure 1 represents the
+inter-annotator agreement.
+We set the number of iterations T = 10 and batch
+size B = 10.
+For each seed rubric and model,
+we ran three trials and save best rubric in vali-
+dation set. We evaluated five language models:
+GPT-4.1 (OpenAI, 2025b), GPT-5-mini (OpenAI,
+2025a), Gemini-2.5-Flash, Gemini-2.5-Pro (Gem-
+ini Team, 2025), and Qwen3-Next-80B-A3B-
+Instruct (Qwen Team, 2025). We ran evaluation
+on test set three times and report the mean and
+standard deviation of QWK. Appendix A explains
+more details about experiments.
+5
+Results
+Improvements
+from
+Rubric
+Refinement
+Across five models we tested, rubric refinement
+improved performance for four models on ASAP
+and for two models on TOEFL11 (see Figure 14,
+13 in Appendix B). As shown in Figure 1, QWK in-
+creases by up to 0.47 in ASAP. Because TOEFL11
+uses a coarse three-level scale (low/medium/high),
+its absolute QWK values are high overall. Whether
+the smaller pool of error cases available for
+refinement on TOEFL11, relative to ASAP, limits
+the attainable gains is an open question for future
+work.
+Refined Rubric
+As shown in Figure 3, the re-
+fined rubrics add (i) visual emphasis (e.g., boldface)
+to highlight key evidence, (ii) a brief summary table
+at the end of the rubric, and (iii) explicit conditional
+rules of the form “if X is observed, assign score s.”
+Seed Rubric
+As shown in Table 1, even starting
+from a simplest rubric, “Based on the response’s
+content, rate the response on a scale of 1 to 6.", the
+refined rubric can outperform a carefully crafted
+human-written rubric. This suggests that the model
+can infer discriminative scoring criteria from min-
+imal guidance, potentially reducing the time and
+cost of authoring task-specific rubrics.
+6
+Conclusion
+Inspired by prompt optimization and human rat-
+ing process, we proposed an iterative method for
+AES where LLMs refine given scoring rubric to
+better align with human evaluation. Experiments
+on ASAP and TOEFL11 confirmed that this ap-
+proach improves scoring agreement. Notably, even
+a rubric refined from a minimal starting point can
+outperform a detailed, human-authored one.
+Limitations
+The experiments were conducted on two specific
+datasets, TOEFL11 and ASAP Prompt 1, so the
+findings may not generalize to other essay types
+or domains without further investigation. The re-
+finement process needs 200 annotated samples for
+training and validation, which could be a practi-
+cal barrier to broader adoption. The optimization
+was guided solely by maximizing the QWK metric,
+which may not capture all aspects of scoring qual-
+ity and could limit gains on datasets with already
+high baseline scores.
+4
+
+References
+Lakshya A Agrawal, Shangyin Tan, Dilara Soylu,
+Noah Ziems, Rishi Khare, Krista Opsahl-Ong, Arnav
+Singhvi, Herumb Shandilya, Michael J Ryan, Meng
+Jiang, Christopher Potts, Koushik Sen, Alexandros G.
+Dimakis, Ion Stoica, Dan Klein, Matei Zaharia, and
+Omar Khattab. 2025. Gepa: Reflective prompt evolu-
+tion can outperform reinforcement learning. Preprint,
+arXiv:2507.19457.
+Daniel Blanchard, Joel Tetreault, Derrick Higgins,
+Aoife Cahill, and Martin Chodorow. 2013. Toefl11:
+A corpus of non-native english. ETS Research Report
+Series, 2013(2):i–15.
+Jonathan Cook, Tim Rocktäschel, Jakob Nicolaus Foer-
+ster, Dennis Aumiller, and Alex Wang. 2025. TICK-
+ing all the boxes: Generated checklists improve LLM
+evaluation and generation.
+Momoka Furuhashi, Kouta Nakayama, Takashi Kodama,
+and Saku Sugawara. 2025.
+Are checklists really
+useful for automatic evaluation of generative tasks?
+Preprint, arXiv:2508.15218.
+Gemini Team. 2025. Gemini 2.5: Pushing the fron-
+tier with advanced reasoning, multimodality, long
+context, and next generation agentic capabilities.
+Preprint, arXiv:2507.06261.
+Anisha Gunjal, Anthony Wang, Elaine Lau, Vaskar
+Nath, Yunzhong He, Bing Liu, and Sean Hendryx.
+2025.
+Rubrics as rewards:
+Reinforcement
+learning beyond verifiable domains.
+Preprint,
+arXiv:2507.17746.
+Ben Hamner, Jaison Morgan, lynnvandev, Mark Sher-
+mis, and Tom Vander Ark. 2012. The hewlett foun-
+dation: Automated essay scoring. https://kaggle.
+com/competitions/asap-aes. Kaggle.
+Zenan Huang, Yihong Zhuang, Guoshan Lu, Zeyu Qin,
+Haokai Xu, Tianyu Zhao, Ru Peng, Jiaqi Hu, Zhan-
+ming Shen, Xiaomeng Hu, Xijun Gu, Peiyi Tu, Jiaxin
+Liu, Wenyu Chen, Yuzhuo Fu, Zhiting Fan, Yanmei
+Gu, Yuanyuan Wang, Zhengkai Yang, and 2 others.
+2025. Reinforcement learning with rubric anchors.
+Preprint, arXiv:2508.12790.
+Ryo Kamoi, Yusen Zhang, Nan Zhang, Jiawei Han,
+and Rui Zhang. 2024. When can llms actually cor-
+rect their own mistakes? a critical survey of self-
+correction of llms. Transactions of the Association
+for Computational Linguistics, 12:1417–1440.
+Zixuan Ke and Vincent Ng. 2019. Automated essay
+scoring: A survey of the state of the art. In Proceed-
+ings of the Twenty-Eighth International Joint Con-
+ference on Artificial Intelligence, IJCAI-19, pages
+6300–6308. International Joint Conferences on Arti-
+ficial Intelligence Organization.
+Omar Khattab, Arnav Singhvi, Paridhi Maheshwari,
+Zhiyuan Zhang, Keshav Santhanam, Sri Vard-
+hamanan, Saiful Haq, Ashutosh Sharma, Thomas T.
+Joshi, Hanna Moazam, Heather Miller, Matei Za-
+haria, and Christopher Potts. 2023. Dspy: Compiling
+declarative language model calls into self-improving
+pipelines. Preprint, arXiv:2310.03714.
+Sanwoo Lee, Yida Cai, Desong Meng, Ziyang Wang,
+and Yunfang Wu. 2024. Unleashing large language
+models’ proficiency in zero-shot essay scoring. In
+Findings of the Association for Computational Lin-
+guistics: EMNLP 2024, pages 181–198, Miami,
+Florida, USA. Association for Computational Lin-
+guistics.
+Yukyung Lee, Joonghoon Kim, Jaehee Kim, Hyowon
+Cho, Jaewook Kang, Pilsung Kang, and Najoung
+Kim. 2025. Checkeval: A reliable llm-as-a-judge
+framework for evaluating text generation using check-
+lists. Preprint, arXiv:2403.18771.
+Bill Yuchen Lin, Yuntian Deng, Khyathi Chandu, Faeze
+Brahman, Abhilasha Ravichander, Valentina Py-
+atkin, Nouha Dziri, Ronan Le Bras, and Yejin Choi.
+2024. Wildbench: Benchmarking llms with chal-
+lenging tasks from real users in the wild. Preprint,
+arXiv:2406.04770.
+Aman Madaan, Niket Tandon, Prakhar Gupta, Skyler
+Hallinan, Luyu Gao, Sarah Wiegreffe, Uri Alon,
+Nouha Dziri, Shrimai Prabhumoye, Yiming Yang,
+Shashank Gupta, Bodhisattwa Prasad Majumder,
+Katherine Hermann, Sean Welleck, Amir Yazdan-
+bakhsh, and Peter Clark. 2023. Self-refine: Itera-
+tive refinement with self-feedback. In Advances in
+Neural Information Processing Systems, volume 36,
+pages 46534–46594. Curran Associates, Inc.
+Sewon Min, Kalpesh Krishna, Xinxi Lyu, Mike Lewis,
+Wen-tau Yih, Pang Koh, Mohit Iyyer, Luke Zettle-
+moyer, and Hannaneh Hajishirzi. 2023. FActScore:
+Fine-grained atomic evaluation of factual precision
+in long form text generation. In Proceedings of the
+2023 Conference on Empirical Methods in Natural
+Language Processing, pages 12076–12100, Singa-
+pore. Association for Computational Linguistics.
+Atsushi Mizumoto and Masaki Eguchi. 2023. Exploring
+the potential of using an ai language model for auto-
+mated essay scoring. Research Methods in Applied
+Linguistics, 2(2):100050.
+Ben Naismith, Phoebe Mulcaire, and Jill Burstein. 2023.
+Automated evaluation of written discourse coherence
+using GPT-4. In Proceedings of the 18th Workshop
+on Innovative Use of NLP for Building Educational
+Applications (BEA 2023), pages 394–403, Toronto,
+Canada. Association for Computational Linguistics.
+OpenAI. 2025a. Gpt-5 system card.
+OpenAI. 2025b. Introducing gpt-4.1 in the api.
+OpenRouter Inc. 2025. OpenRouter.
+Krista Opsahl-Ong, Michael J Ryan, Josh Purtell, David
+Broman, Christopher Potts, Matei Zaharia, and Omar
+5
+
+Khattab. 2024. Optimizing instructions and demon-
+strations for multi-stage language model programs.
+In Proceedings of the 2024 Conference on Empiri-
+cal Methods in Natural Language Processing, pages
+9340–9366, Miami, Florida, USA. Association for
+Computational Linguistics.
+Long Ouyang, Jeffrey Wu, Xu Jiang, Diogo Almeida,
+Carroll Wainwright, Pamela Mishkin, Chong Zhang,
+Sandhini Agarwal, Katarina Slama, Alex Ray, John
+Schulman, Jacob Hilton, Fraser Kelton, Luke Miller,
+Maddie Simens, Amanda Askell, Peter Welinder,
+Paul F Christiano, Jan Leike, and Ryan Lowe. 2022.
+Training language models to follow instructions with
+human feedback. In Advances in Neural Information
+Processing Systems, volume 35, pages 27730–27744.
+Curran Associates, Inc.
+Burhan Ozfidan and Connie Mitchell. 2022. Assess-
+ment of students’ argumentative writing: A rubric
+development. Journal of Ethnic and Cultural Studies,
+9(2):pp. 121–133.
+Austin Pack, Alex Barrett, and Juan Escalante. 2024.
+Large language models and automated essay scoring
+of english language learner writing: Insights into
+validity and reliability. Computers and Education:
+Artificial Intelligence, 6:100234.
+Yiwei Qin, Kaiqiang Song, Yebowen Hu, Wenlin Yao,
+Sangwoo Cho, Xiaoyang Wang, Xuansheng Wu, Fei
+Liu, Pengfei Liu, and Dong Yu. 2024. InFoBench:
+Evaluating instruction following ability in large lan-
+guage models. In Findings of the Association for
+Computational Linguistics: ACL 2024, pages 13025–
+13048, Bangkok, Thailand. Association for Compu-
+tational Linguistics.
+Qwen Team. 2025. Qwen3-next: Towards ultimate
+training & inference efficiency.
+Jonathan Trace, Valerie Meier, and Gerriet Janssen.
+2016. “i can see that”: Developing shared rubric
+category interpretations through score negotiation.
+Assessing Writing, 30:32–43. Innovation in rubric
+use: Exploring different dimensions.
+Vijay Viswanathan, Yanchao Sun, Shuang Ma, Xi-
+ang Kong, Meng Cao, Graham Neubig, and Tong-
+shuang Wu. 2025.
+Checklists are better than re-
+ward models for aligning language models. Preprint,
+arXiv:2507.18624.
+Xiaodong Wu, Minhao Wang, Yichen Liu, Xiaoming
+Shi, He Yan, Lu Xiangju, Junmin Zhu, and Wei
+Zhang. 2025. LIFBench: Evaluating the instruction
+following performance and stability of large language
+models in long-context scenarios. In Proceedings
+of the 63rd Annual Meeting of the Association for
+Computational Linguistics (Volume 1: Long Papers),
+pages 16445–16468, Vienna, Austria. Association
+for Computational Linguistics.
+Wenjing Xie, Juxin Niu, Chun Jason Xue, and Nan
+Guan. 2024. Grade like a human: Rethinking au-
+tomated assessment with large language models.
+Preprint, arXiv:2405.19694.
+Kevin P. Yancey, Geoffrey Laflair, Anthony Verardi, and
+Jill Burstein. 2023. Rating short L2 essays on the
+CEFR scale with GPT-4. In Proceedings of the 18th
+Workshop on Innovative Use of NLP for Building
+Educational Applications (BEA 2023), pages 576–
+584, Toronto, Canada. Association for Computational
+Linguistics.
+Haneul Yoo, Jieun Han, So-Yeon Ahn, and Alice Oh.
+2025. DREsS: Dataset for rubric-based essay scor-
+ing on EFL writing. In Proceedings of the 63rd An-
+nual Meeting of the Association for Computational
+Linguistics (Volume 1: Long Papers), pages 13439–
+13454, Vienna, Austria. Association for Computa-
+tional Linguistics.
+Lui Yoshida. 2025. Do we need a detailed rubric for
+automated essay scoring using large language mod-
+els?
+In Artificial Intelligence in Education: 26th
+International Conference, AIED 2025, Palermo, Italy,
+July 22–26, 2025, Proceedings, Part VI, page 60–67,
+Berlin, Heidelberg. Springer-Verlag.
+A
+Details of Experiments Setup
+Figure 4 shows scoring prompt in evaluation and
+Figure 5 shows a refinement prompt for LLMs.
+Figure 6 shows the information for refinement. Fig-
+ure 7, 8, 9 shows seed prompts for TOEFL 11.
+Figure 10, 11, 12 shows seed prompts for ASAP
+P1.
+We set temperature = 1.0, max_tokens = 8192 for
+GPT4.1, temperature = 1.0, reasoning max_tokens
+= 0, max_tokens = 8192 for Gemini-2.5-Flash, rea-
+soning effort = "low", max_tokens=8192 for GPT-
+5-mini, temperature = 1.0, reasoning max_tokens
+= 1024, max_tokens = 8192 for Gemini-2.5-pro,
+and temperature = 0.7, top_p = 0.8, top_k = 20 for
+Qwen3-Next-80B-A3B-Instruct.
+GPT models were accessed via OpenAI’s API
+service, while Gemini and Qwen3 models were
+accessed through VertexAI’s API service routed by
+OpenRouter (OpenRouter Inc, 2025). Running ex-
+periments on Qwen3-Next-80B-A3B-Instruct for
+three seed rubrics and three trials of iterative refine-
+ments and evaluating three times on test set cost
+about $25 (55 million tokens for input, 14 million
+tokens for completion).
+B
+Detailed Results
+Figure 13, 14 shows QWK comparison of all mod-
+els using refined rubric best scored in validation set
+and using human written rubric(human_rubric) on
+ASAP P1 and TOEFL11.
+6
+
+Scoring Prompt
+You are a rater for writing responses on a
+high-stakes English language exam for sec-
+ond language learners. You will be provided
+with a prompt and the test-taker’s response.
+Your rating should be based on the rubric
+below, following the specified format.
+# Essay Prompt
+"""essay_prompt"""
+# Response
+"""response"""
+# Rubric
+"""rubric"""
+# Output format:
+Rationale: [«<Your rationale here.»>]
+Rating: [«<Your rating here.»>]
+Figure 4: Scoring prompt.
+Refinement Prompt
+I provided an assistant with the following
+rubrics to perform an essay grading task for
+me:
+“‘ current_rubric “‘
+The following are examples of different
+inputs to the assistant, the rationales for
+scores from the assistant, the scores from
+the assistant, and desired scores which I
+would like the assistant to achieve.
+“‘ examples “‘
+Please analyze the rubrics and the examples,
+and then propose new rubrics that will help
+the assistant to perform better on this task.
+Read all the assistant responses and reflect
+on the rationales given by the assistant.
+Identify any patterns or common themes in
+the rationales that led to correct or incorrect
+ratings. Consider how the rubrics could be
+adjusted to better align with these patterns
+by providing clearer/detailed guidelines for
+the assistant to follow.
+Provide the new rubrics within “‘ blocks.
+Figure 5: Refinement prompt.
+Example Format
+Input for the assistant:
+Essay Prompt:
+"""essay_prompt"""
+Essay to be rated:
+"""response"""
+Rationale from the assistant:
+"""rationale"""
+Score from the assistant:
+"""rating"""
+Desired score:
+"""desired_rating"""
+Figure 6: Example format.
+TOEFL11 Rubric (Human)
+## Score 5
+An essay at this level largely accomplishes
+all of the following:
+- effectively addresses the topic and task
+- is well organized and well developed, using
+clearly appropriate explanations, exemplifi-
+cations, and/or details
+- displays unity, progression, and coherence
+- displays consistent facility in the use of
+language, demonstrating syntactic variety,
+appropriate word choice, and idiomaticity,
+though it may have minor lexical or gram-
+matical errors
+... (omitted for brevity) ...
+Figure 7: TOEFL11 Rubric (Human)
+TOEFL11 Rubric (Simplified Human)
+Score 5: Fully addresses the topic with clear
+organization, strong examples, smooth flow,
+and excellent language use.
+Score 4: Addresses the topic well, with
+good organization and examples, though
+some points could be clearer.
+... (omitted for brevity) ...
+Figure 8: TOEFL11 Rubric (Simplified Human)
+7
+
+TOEFL11 Rubric (Simplest)
+Based on the response’s content, rate the
+response on a scale of 1 to 5.
+Figure 9: TOEFL11 Rubric (Simplest)
+ASAP P1 Rubric (Human)
+Score Point 1: An undeveloped response
+that may take a position but offers no more
+than very minimal support.
+Typical ele-
+ments:
+- Contains few or vague details.
+- Is awkward and fragmented.
+- May be difficult to read and understand.
+- May show no awareness of audience.
+... (omitted for brevity) ...
+Note:
+I have made an effort to remove person-
+ally identifying information from the es-
+says using the Named Entity Recognizer
+(NER). The relevant entities are identi-
+fied in the text and then replaced with a
+string such as "PERSON", "ORGANIZA-
+TION", "LOCATION", "DATE", "TIME",
+"MONEY", "PERCENT", "CAPS" (any
+capitalized word) and "NUM" (any digits).
+Please do not penalize the essay because of
+the anonymizations.
+Figure 10: ASAP P1 Rubric (Human)
+ASAP P1 Rubric (Simplified Human)
+Score Point 6: A well-developed response
+that takes a clear and thoughtful position
+and provides persuasive support.
+... (omitted for brevity) ...
+Figure 11: ASAP P1 Rubric (Simplified Human)
+ASAP P1 Rubric (Simplest)
+Based on the response’s content, rate the
+response on a scale of 1 to 6.
+Figure 12: ASAP P1 Rubric (Simplest)
+8
+
+gpt-4.1
+gpt-5-mini
+gemini-2.5-pro
+gemini-2.5-flash
+qwen3-next
+0.0
+0.1
+0.2
+0.3
+0.4
+0.5
+0.6
+0.7
+0.8
+QWK Score
+QWK between humans
+QWK Comparison on ASAP P1
+Rubric Author
+Human
+Model
+Figure 13: QWK comparison using refined rubric best scored in validation set and using human written
+rubric(human_rubric) on ASAP P1.
+gpt-4.1
+gpt-5-mini
+gemini-2.5-pro
+gemini-2.5-flash
+qwen3-next
+0.0
+0.1
+0.2
+0.3
+0.4
+0.5
+0.6
+0.7
+0.8
+QWK Score
+QWK Comparison on TOEFL 11
+Rubric Author
+Human
+Model
+Figure 14: QWK comparison using refined rubric best scored in validation set and using human written
+rubric(human_rubric) on TOEFL11.
+9

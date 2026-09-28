@@ -1,0 +1,808 @@
+Vision-language models know more about agriculture
+than they show and rubric-grounded verifications close
+the gap
+Earl Ranario
+University of California, Davis
+ewranario@ucdavis.edu
+Jared Smith
+University of California, Davis
+jrssmith@ucdavis.edu
+Lars Lundqvist
+University of California, Davis
+llund@ucdavis.edu
+Urmil Jatin Chandarana
+University of California, Davis
+uchandar@ucdavis.edu
+J. Mason Earles
+University of California, Davis
+jmearles@ucdavis.edu
+Abstract
+Vision-language models (VLMs) show promise as assistive tools for agricultural
+classification, but their zero-shot performance on disease, pest, damage, quality, and
+species identification remains poor, and it is unclear whether this stems from weak
+visual features or from a failure to connect those features to domain knowledge.
+We build a benchmark of 116 datasets, 834 classes, and 8,324 images spanning
+these task types and use it to isolate where the gap arises. Linear probing shows
+that VLM vision encoders already encode agricultural features nearly as separable
+as a self-supervised DINOv3 baseline, ruling out weak visual representations as the
+primary bottleneck. Conditioning each model on an oracle reference description,
+an upper bound on its parametric knowledge, closes most of the gap left by an
+unaided lower bound, showing that VLMs already know more about agriculture
+than they show. To close this gap without an oracle description at inference time,
+we structure test-time reasoning around a fixed, per-task diagnostic rubric. The
+model generates K candidate responses to the rubric and a Probabilistic Pivot
+Tournament (PPT) verifier, scored pairwise against the same rubric, selects the best
+candidate. This nearly doubles judged F1 over the lower bound and matches or
+exceeds the oracle upper bound on several tasks, most notably pushing Gemma 4
+E4B-it’s disease F1 to 0.71, above its own upper bound of 0.60. However, we find
+that the verifier’s letter-scale confidence score has the opposite of its intended effect.
+Filtering to the verifier’s most confident predictions does not improve accuracy, and
+correlates negatively with correctness across every model and candidate pool size
+tested, indicating that the resulting score cannot be used as a measure of predictive
+uncertainty and that most of the observed gain likely comes from the single-pass,
+rubric-grounded generation step rather than from the pairwise verification itself.
+1
+Introduction
+Artificial intelligence (AI) drives innovation within modern agriculture such as integration of auto-
+mated machinery, robotic harvesting, and precision farming and management [2]. Plant diseases, a
+Preprint.
+arXiv:2609.09417v2  [cs.CV]  14 Sep 2026
+
+major threat to global food production, can be efficiently monitored and detected from drone images
+[1]. AI has even been used for crop breeding to evaluate genotype and environment interactions
+[5]. However, the performance of these methods is limited by the availability of labeled data and
+resources [11]. There is an effort on expanding publicly available datasets for various agricultural
+tasks but this may not adequately address the complexities of multi-domain scenarios [20]. In other
+words, a model trained with one or more datasets does not guarantee it will generalize to another
+domain due to differences in lighting, camera angle, or plant species.
+The promise of foundation models (FMs) is that they aim to be task-agnostic as they were pretrained
+on massive datasets to acquire general-purpose knowledge [36]. Vision-language models (VLMs), a
+form of FMs, were further trained to link general-purpose visual representations to textual semantics
+[21]. But it remains unclear if VLMs are reliable enough for agricultural classification tasks. Existing
+agricultural benchmarks have begun to explore this question revealing the gaps between VLMs and
+domain-specific requirements [4], [12], [24]. Agricultural data is inherently complex, as classification
+of diseases, pest or species relies on different temporal patterns, management practices, and locations
+[35]. As noted in [23], current VLMs are not yet agricultural ready. While they show promises as
+assistive components, their zero-shot failures indicate a fundamental disconnect between perception
+and domain knowledge.
+Research questions and hypotheses.
+With that in mind, we ask these questions: What drives the
+inability of current VLMs to zero-shot agricultural classification tasks? Does the information gap in
+agricultural VLM performance stem from an inability to extract visual features from images, or an
+inability to map those features to a diagnosis? Our hypotheses to these questions include:
+1. Vision is good: Vision towers do encode sufficient fine-grained features for agricultural
+classification. But, language components may lack specific agricultural textual knowledge
+to generate reliable answers.
+2. Descriptions help ground visual features: Detailed, visual descriptions can help identify
+complex features found in images. This is motivated by how agricultural identification is
+typically taught and practiced in the field. Disease and species diagnosis relies on matching
+fine-grained physical characteristics against a written description, much like a field guide or
+dichotomous key.
+Contributions.
+To answer these questions, we propose a diagnostic pipeline to isolate and test
+vision and alignment components of VLMs using an agricultural benchmark that spans different
+tasks: disease, pest, damage and weed species classification. Contributions include:
+• Constructed a benchmark suite from the AgML data repository for image classification. We
+yielded a total of 116 datasets that is composed of 834 classes and 8,324 images across
+different crops and locations.
+• Performed linear probing on the vision towers of VLMs and found that agricultural features
+are linearly separable at F1 scores comparable to DINOv3, indicating that VLM vision
+towers already encode sufficient task-relevant information.
+• Investigated the lower and upper bounds of performance and found that VLMs actually
+know more than they show. With a reference description that accurately describes the visual
+detail needed to identify a class, the model is able to recall and apply what it already learned
+during training.
+• Applied a per-task diagnostic rubric to anchor structured candidate generation then used a
+Probabilistic Pivot Tournament (PPT) verifier scored against that same rubric to select the
+best reasoning trajectories per image.
+2
+Setup and prior analysis
+2.1
+Datasets and models
+All images are drawn from the AgML collection on the Hugging Face Hub (https://huggingface.
+co/Project-AgML) [10], a curated aggregation of publicly released agricultural image classification
+datasets spanning from disease diagnosis, pest and physical/abiotic damage, quality and species
+2
+
+Figure 1:
+Images are drawn from the AgML collection https://huggingface.co/
+Project-AgML, a curated aggregation of publicly released agricultural datasets. We yielded a
+total of 116 datasets that is composed of 834 classes and 8,324 images across different crops and
+locations.
+identification. We yielded a total of 116 datasets that is composed of 834 classes and 8,324 images
+across different crops and locations. As seen in Figure 1, we get 340 classes for species identification,
+323 classes for disease, 91 for pest or damage, and 80 for quality. This pool is used for evaluation
+across all experiments.
+We use DINOv3 (facebook/dinov3-vitb16-pretrain-lvd1689m) [25] and a YOLOv11 classification
+backbone (yolov11x-cls, Ultralytics) [14] as frozen vision encoders for the linear-probe separability
+analysis. For the downstream VLM reasoning experiments, we evaluate up to four instruction-tuned
+multimodal models spanning two families and parameter scales: Gemma 4 E4B-it (google/gemma-4-
+E4B-it) and Gemma 4 26B-A4B-it (google/gemma-4-26B-A4B-it) [29], alongside Qwen3.5-9B and
+Qwen3.5-27B (Qwen/Qwen3.5-9B, Qwen/Qwen3.5-27B) [31]. The fixed LLM judge used to score
+every condition’s free-text predictions is Gemma 4 26B-A4B-it, held constant across all evaluated
+models except where a model judges its own outputs.
+2.2
+Linear probing setup
+Model (or specifically mechanistic) interpretability (MI) is an emerging sub-field of interpretability
+that seeks to understand a neural network model by reverse-engineering its internal computations
+into human understandable mechanisms [22]; as FMs become more advanced, understanding the
+safety, reliability, generalizability and robustness of their usage and deployment becomes increasingly
+difficult [6], [32]. A linear probe measures how much task-relevant structure is already present in a
+frozen encoder’s latent space, independent of the model’s ability to reason about or verbalize it, by
+fitting a linear classifier to predict classes from a supervised dataset [3]. Probing has been used to
+detect original pretraining data for language models [19], linguistic properties [8], and to enhance
+vision and text compression [18]; studies further show that intermediate layers in multimodal models
+are more effective at capturing global cross-modal interactions, whereas later layers emphasize local
+details or textual biases [17], [28]. We test whether similar findings hold for agricultural data, which
+we assume is a small fraction of the training data used by these models.
+Let D = {(xi, yi)}N
+i=1 be a dataset of agricultural images xi with class labels yi ∈{1, . . . , K}. We
+freeze all parameters of the vision encoder V and register a forward hook at its final layer, before the
+vision-language projector, to capture patch-level feature maps. For each image, the hook yields a
+sequence of P patch tokens where d is the dimension size for each patch:
+Hi = V (xi) ∈RP ×d
+(1)
+We apply mean pooling over the patch sequence to obtain a single fixed-size image embedding:
+3
+
+vi = 1
+P
+P
+X
+p=1
+H(p)
+i
+∈Rd
+(2)
+A single fully-connected linear layer Fθ : Rd →RK is trained on the frozen embeddings by
+minimizing the cross-entropy loss:
+min
+θ
+N
+X
+i=1
+LCE(Fθ(vi), yi)
+(3)
+Fθ is optimized with Adam (lr = 10−3, batch size = 256) for 50 epochs with all backbone parameters
+frozen. To control for dataset size effects, embeddings are sampled at 10 images per class across all
+datasets, which are merged into a single combined training set before fitting the probe.
+Fitting a linear probe requires a supervised dataset (input and labeled output); we used labeled
+data from each dataset that is outside the sampled test set mentioned in Section 2.1. Therefore, we
+deliberately restrict the probe to a single linear layer with no hidden units (d × K + K ≈num.
+of parameters) to ensure that classification performance reflects the quality of the frozen visual
+representations rather than the capacity of the classifier. A high-capacity head could compensate for
+poor features, causing the probing metrics to be unfaithful to visual separability.
+For probing metrics, we use an F1 macro score calculated using:
+F1k = 2 Pk Rk
+Pk + Rk
+,
+F1macro = 1
+K
+K
+X
+k=1
+F1k
+(4)
+where Pk and Rk are the precision and recall of class k, computed from the classifier’s predictions
+ˆyi = arg maxc Fθ(vi)c against the ground-truth labels yi. We then average F1k uniformly over the
+K classes.
+We include these purely vision-trained models, DINOv3 and YOLOv11, to test whether their feature
+spaces exhibit better class separability than the VLM’s own vision encoder, which is trained under
+a contrastive, language-aligned objective rather than for discriminative visual recognition. This
+comparison lets us isolate whether the VLM’s vision encoder itself is a limiting factor in downstream
+task performance, or whether the bottleneck lies elsewhere in the pipeline.
+All confidence intervals reported in this work are computed via a percentile bootstrap resampled over
+classes rather than over individual predictions, since each class already has a well defined F1 score
+and macro averaging is simply their mean. We draw 2000 resamples of the class set with replacement,
+recompute the mean F1macro for each resample, and report the 2.5th and 97.5th percentiles of the
+resulting distribution as the 95% confidence interval.
+Figure 2: Linear probe F1-macro separability by backbone and task category, averaged over 4 seeds
+with 95% confidence intervals.
+4
+
+2.3
+Vision towers encode sufficient information
+Figure 2 reports F1-macro separability for each backbone across the four task categories, averaged
+over 4 seeds with 95% confidence intervals. DINOv3 achieves the highest separability on every task
+(disease: 0.67, pest/damage: 0.60, quality: 0.68, species: 0.82), consistent with its self-supervised
+pretraining on a larger, more diverse corpus than YOLO11x-cls’s detection-oriented training, which
+trails by a wide margin on every task (0.17–0.33). Among the VLM vision encoders, Qwen3.5-
+9B underperforms (0.09–0.13), while Qwen3.5-27B recovers substantially (0.36–0.51). Gemma
+4’s encoders are the strongest VLM backbones tested, with Gemma 4 26B-A4B-it approaching or
+matching DINOv3 on every task (disease: 0.68, pest/damage: 0.60, quality: 0.69, species: 0.78) and
+Gemma 4 E4B-it close behind (0.55–0.64). This indicates the vision encoder itself is not the primary
+bottleneck. Any degradation in end-to-end classification is more plausibly attributable to how well
+these visual features are aligned with and surfaced through the language modeling pathway than to a
+representational limitation of the vision encoder.
+2.4
+Lower and upper bound of expected performance
+Figure 3: Baseline classification question used for each task
+type, shared across the lower bound, upper bound, and Man-
+ual CoT conditions.
+For every class in our benchmark,
+we synthesize a reference visual de-
+scription once (not per image), reused
+as context for every image of that
+class. As seen in [23], in-context sam-
+ples (provided images and labels) sig-
+nificantly boosts model performance.
+This insight should tell us that if the
+model is able to provide itself a rea-
+sonable description of the image, it
+can bring itself to the correct answer.
+Traditionally, disease identification in
+the field is given by identifying visual
+descriptions and associating them to
+a specific disease type. We follow the
+same principle. The pipeline to gener-
+ate the descriptions proceeds in three
+stages. First, web-source grounding:
+for each class, we query Wikipedia
+[30] and live web search for reference material and prompt a VLM to synthesize a 2-3 sentence visual
+description. Second, vision-based fallback: when web sources are absent or contain insufficient
+visual detail, we instead caption a small number of images from the class and synthesize a consensus
+description across the individual captions. Third, merge: when both a web-grounded and a vision-
+grounded description exist for a class, they are combined into a single description that retains only
+the visual details both sources support or that are directly observable in the photograph-grounded
+description.
+To isolate how much of a model’s vision-language classification performance is attributable to these
+reference descriptions versus the model’s own unaided visual reasoning, we evaluate every model
+under two conditions that bracket the range of expected performance:
+1. Lower bound: The model is shown only the image and a classification question (seen in
+Figure 3) with no textual context of any kind. This measures the model’s raw visual reasoning
+ability and establishes the performance floor we expect for an open-ended question.
+2. Upper bound:
+The model is shown the image together with the class’s reference de-
+scription prepended to the same classification question. Because the reference description
+was synthesized specifically to contain the visual detail needed to identify the class, this
+condition approximates an upper bound. In other words, we can assume that this num-
+ber is representative of its ability to recall information that it was trained on (parametric
+knowledge).
+5
+
+Figure 4: Judged F1macro under the lower-bound and upper-bound conditions, for every evaluated
+model. All four models improve substantially from lower to upper bound, with Gemma 4 E4B-it
+showing the largest gain despite starting from the lowest unaided baseline.
+Both conditions use an identical open-ended classification question format, differing only in whether
+a reference description is prepended, isolating the contribution of the description itself rather than
+any other prompt variation.
+Both conditions are scored identically. Predictions are matched against the ground-truth class
+label via exact/substring resolution to compute F1macro (Eq. 4).
+An independent VLM judge
+(google/gemma-4-26B-A4B-it fixed across every model being evaluated) additionally re-scores
+predictions the exact-match resolver fails to resolve, correcting for free-text answers that are semanti-
+cally correct but do not literally match the class vocabulary, as seen in [23]. For classes whose raw
+label is a cryptic code or regional name rather than a recognizable term (e.g. a species abbreviation or
+cultivar ID), the judge is additionally shown any known alternate names for that class, so it is not
+penalized for not recognizing an opaque identifier it was never shown a definition for.
+2.5
+Descriptions help ground visual features
+Figure 4 reports judged F1macro for every evaluated model under both the lower-bound and upper-
+bound conditions (see Section 2.4). Every model improves substantially when given the reference
+description as context. Gemma 4 E4B-it shows the largest gain in the overall section (∆= 0.15),
+followed by Gemma 4 26B-A4B-it (∆= 0.11). As on the full corpus, Gemma 4 E4B-it starts from
+the lowest unaided baseline of the four models but, once given the reference description, matches or
+exceeds the larger Gemma 4 26B-A4B-it. This suggests that its comparatively weak lower-bound
+performance reflects a gap in unaided visual reasoning or parametric recall rather than a limitation in
+its capacity to ground and utilize visual detail when it is made explicit.
+It is important to be precise about what the upper-bound condition actually measures. Because the
+reference description was synthesized specifically to contain the visual detail needed to identify
+the class, this condition does not measure a model’s ability to reason about a novel description.
+It measures whether the model can correctly answer once it is handed exactly the information it
+needs. We can therefore treat the upper bound as approximating a ceiling on the model’s parametric
+knowledge.
+3
+Proposed solution and results
+3.1
+Verifier methodology
+Scaling compute at test time, rather than training data or parameter count [9], [13], offers a key
+advantage. Test-time and pretraining compute are not 1-to-1 “exchangeable,” since easy-to-medium
+questions are typically within a model’s capabilities while harder ones demand more inference-time
+compute [27]. As a methodological choice, we structure this test-time reasoning around a fixed,
+task-specific diagnostic rubric: a manually authored chain of criteria for each of our three task types,
+disease/pest and damage, species/weed identification, and quality/ripeness (Figure 5), mirroring the
+sequence of observations a domain expert would make before reaching a diagnosis. We use this same
+rubric for both structured candidate generation, below, and pairwise verification. We also tested the
+6
+
+Figure 5: Fixed diagnostic criteria chains used as the shared rubric for structured candidate generation
+and pairwise verification, for each task type. The model answers each criterion in sequence, appended
+to the base classification question in Figure 3, before producing its final label. No criterion contains
+class names or other information about the ground-truth answer.
+rubric in isolation, as a standalone single-pass prompting condition (Manual CoT) scored identically
+to the lower and upper bound conditions; see Appendix A for that setup and its results.
+Verification effectiveness, alongside extended token generation, remains unclear and limited. Typical
+approaches include LM judges [34], process-supervised reward models (PRMs) [7], and outcome-
+supervised reward models (ORMs) [16]. LM judges collapse response scoring into discrete values,
+leading to poor discrimination [26]; PRMs and ORMs often fail to generalize across domains [33].
+Kwok et al. introduce LLM-as-a-Verifier, a general-purpose, training-free framework that estimates
+candidate quality via the expectation over scoring-token logits rather than discrete LM-judge scores,
+and scales verification along two dimensions, repeated evaluations (reducing variance) and criteria
+decomposition (reducing prompt bias), for higher verification accuracy [15].
+For each image, the model generates K candidate responses using this same diagnostic rubric, but
+answered in a single fill-in-the-blank turn rather than across separate conversational turns, which is
+what makes sampling K candidates efficient. Each candidate is sampled independently at t = 0.8.
+The pool is ranked by a single pass of the Probabilistic Pivot Tournament (PPT) from [15], and the top
+ranked candidate is reported as the final prediction. Refer to the original paper for the full derivation.
+Each pairwise comparison itself is scored following the fine grained reward formulation from [15].
+The verifier is shown both candidate trajectories and is asked to evaluate them against the same task
+specific rubric summarized in Figure 5, in a single holistic pass. Rather than asking the verifier for
+a single discrete judgement, its probability distribution over an ordered twenty letter scale is read
+directly from the model’s output logits. The full verifier prompt can be found in Appendix B. The
+reward for a trajectory τ is the expectation of that distribution:
+¯R(τ) =
+G
+X
+g=1
+pθ(vg | τ) ϕ(vg)
+(5)
+where G = 20 is the granularity of the scale, vg is the g-th score token, and ϕ(vg) is its scalar
+value, with ϕmin = 1 and ϕmax = 20. Following [15], we linearly rescale ¯R(τ) to [0, 1] as
+R(τ) =
+  ¯R(τ) −ϕmin
+
+/ (ϕmax −ϕmin). Given the two normalized rewards Ra and Rb produced
+for a compared pair, the probability that candidate a is preferred over candidate b follows the Bradley
+Terry model:
+p(a ≻b) = σ(Ra −Rb) =
+1
+1 + e−(Ra−Rb)
+(6)
+3.2
+Verifier and rubric results
+Figure 6 reports absolute judged F1macro per task for the verifier condition under the corrected
+letter-scale scoring prompt, for both models at K = 4 and K = 8. The verifier’s benefit is highly
+task-dependent. On disease, Gemma 4 E4B-it reaches 0.69 at K = 4 and 0.71 at K = 8, exceeding
+7
+
+Figure 6: Absolute judged F1macro by task for the verifier condition (Gemma 4 26B-A4B-it and
+Gemma 4 E4B-it, K ∈4, 8), with each model’s upper bound shown as a dotted line. The verifier
+matches or exceeds the upper bound on several tasks, most notably Gemma 4 E4B-it on disease,
+while gains from K = 4 to K = 8 are minimal within each model.
+its own upper bound of 0.60, meaning the verifier surpasses the oracle-description ceiling rather
+than merely approaching it. Pest damage shows a similar pattern for E4B-it (0.51 at both K = 4
+and K = 8, above its upper bound), while Gemma 4 26B-A4B-it remains below its upper bound
+on this task (0.41 and 0.43). On quality identification, both models land close to their respective
+upper bounds (26B-A4B-it: 0.56 and 0.58; E4B-it: 0.51 and 0.51), and on species identification, the
+hardest task for both models, verifier performance tracks the upper bound closely without exceeding
+it (26B-A4B-it: 0.25 and 0.26; E4B-it: 0.12 and 0.11). Within each model, increasing K from 4 to
+8 changes every task’s score by at most 0.02, indicating that most of the verifier’s gain is already
+realized at K = 4 and additional candidates contribute little beyond that point.
+The letter-scale scoring introduced by [15] produces the inverse of the effect it is meant to provide.
+If win rate were a genuine confidence signal, filtering out low-scoring responses and keeping only
+the verifier’s most confident predictions should increase accuracy. Figure 8 (Appendix C) shows
+the opposite. For both Gemma 4 26B-A4B-it and Gemma 4 E4B-it at K = 4 and K = 8, accuracy
+on the retained set falls almost monotonically as the win rate threshold is raised, and the point-
+biserial correlation between win rate and correctness is negative in every configuration tested (exact
+values reported in Appendix C). We therefore conclude that the fine-grained reward score, at least
+as implemented here, cannot be used as a measure of predictive uncertainty. This also complicates
+attributing the verifier’s overall performance gain to the scoring and ranking mechanism itself. Since
+a fixed rubric is answered in a single pass during structured candidate generation, rather than across
+the multiple conversational turns Manual CoT uses (Appendix A), it is plausible that most of the
+observed improvement comes from this single-pass, rubric-grounded generation step rather than from
+the pairwise verification and selection that follows it.
+4
+Conclusion
+Our results point squarely to alignment, not vision, as the bottleneck. Linear probes recover agri-
+cultural structure from frozen VLM vision encoders at separability close to a purpose-built self-
+supervised backbone, and simply handing a model the description it needs closes most of the
+remaining gap, showing that VLMs already know more about agriculture than they show unaided.
+Structuring test-time reasoning around a fixed, per-task diagnostic rubric and selecting among K
+candidates with a Probabilistic Pivot Tournament verifier recovers much of this latent knowledge
+without ever supplying that privileged description, nearly doubling judged F1 over the unaided
+lower bound and, on several tasks, matching or exceeding the oracle upper bound itself. However,
+the verifier’s letter-scale score collapses toward the top of its scale and correlates negatively with
+correctness, so it should not be used as a confidence signal to filter or gate predictions; the evidence
+instead points to the rubric-grounded, single-pass candidate generation itself as the more likely source
+of improvement. Future work should target a verification score that stays discriminative across its
+full range and isolate how much of the gain is attributable to generation versus selection directly.
+8
+
+References
+[1]
+A. Abbas et al., “Drones in Plant Disease Assessment, Efficient Monitoring, and Detection: A
+Way Forward to Smart Agriculture,” en, Agronomy, vol. 13, no. 6, p. 1524, May 2023, ISSN:
+2073-4395. DOI: 10.3390/agronomy13061524 Accessed: Jul. 13, 2026. [Online]. Available:
+https://www.mdpi.com/2073-4395/13/6/1524
+[2]
+N. Aijaz, H. Lan, T. Raza, M. Yaqub, R. Iqbal, and M. S. Pathan, “Artificial intelligence in
+agriculture: Advancing crop productivity and sustainability,” en, Journal of Agriculture and
+Food Research, vol. 20, p. 101 762, Apr. 2025, ISSN: 26661543. DOI: 10.1016/j.jafr.2025.
+101762 Accessed: Apr. 15, 2026. [Online]. Available: https://linkinghub.elsevier.
+com/retrieve/pii/S2666154325001334
+[3]
+G. Alain and Y. Bengio, Understanding intermediate layers using linear classifier probes,
+arXiv:1610.01644 [stat.ML], Nov. 2018. DOI: 10.48550/arXiv.1610.01644 Accessed:
+Jul. 15, 2026. [Online]. Available: http://arxiv.org/abs/1610.01644
+[4]
+M. A. Arshad et al., Leveraging Vision Language Models for Specialized Agricultural Tasks,
+arXiv:2407.19617 [cs.LG], Mar. 2025. DOI: 10.48550/arXiv.2407.19617 Accessed:
+Jul. 13, 2026. [Online]. Available: http://arxiv.org/abs/2407.19617
+[5]
+J. Berlingeri et al., “Integration of crop modeling and sensing into molecular breeding for
+nutritional quality and stress tolerance,” en, Theoretical and Applied Genetics, vol. 138, no. 9,
+p. 205, Aug. 2025, ISSN: 1432-2242. DOI: 10.1007/s00122-025-04984-y Accessed:
+Apr. 15, 2026. [Online]. Available: https://doi.org/10.1007/s00122-025-04984-y
+[6]
+Y. Chang et al., “A Survey on Evaluation of Large Language Models,” ACM Transactions on
+Intelligent Systems and Technology, vol. 15, no. 3, 39:1–39:45, Mar. 2024, ISSN: 2157-6904.
+DOI: 10.1145/3641289 Accessed: Aug. 10, 2026. [Online]. Available: https://dl.acm.
+org/doi/10.1145/3641289
+[7]
+K. Cobbe et al., Training Verifiers to Solve Math Word Problems, arXiv:2110.14168 [cs.LG],
+Nov. 2021. DOI: 10.48550/arXiv.2110.14168 Accessed: Jul. 24, 2026. [Online]. Available:
+http://arxiv.org/abs/2110.14168
+[8]
+A. Conneau, G. Kruszewski, G. Lample, L. Barrault, and M. Baroni, What you can cram into
+a single vector: Probing sentence embeddings for linguistic properties, arXiv:1805.01070
+[cs.CL], Jul. 2018. DOI: 10.48550/arXiv.1805.01070 Accessed: Jul. 15, 2026. [Online].
+Available: http://arxiv.org/abs/1805.01070
+[9]
+L. Gao, J. Schulman, and J. Hilton, Scaling Laws for Reward Model Overoptimization,
+arXiv:2210.10760 [cs.LG], Oct. 2022. DOI: 10.48550/arXiv.2210.10760 Accessed:
+Jul. 24, 2026. [Online]. Available: http://arxiv.org/abs/2210.10760
+[10]
+Hugging Face, Hugging face – the ai community building the future, https://huggingface.
+co/.
+[11]
+Y. Jiang and C. Li, “Convolutional Neural Networks for Image-Based High-Throughput
+Plant Phenotyping: A Review,” Plant Phenomics, vol. 2020, p. 4 152 816, Jan. 2020, ISSN:
+2643-6515. DOI: 10.34133/2020/4152816 Accessed: Jul. 13, 2026. [Online]. Available:
+https://www.sciencedirect.com/science/article/pii/S2643651524000475
+[12]
+A. Joshi, D. Guevara, and M. Earles, “Standardizing and Centralizing Datasets for Efficient
+Training of Agricultural Deep Learning Models,” Plant Phenomics, vol. 5, p. 0084, Jan.
+2023, ISSN: 2643-6515. DOI: 10.34133/plantphenomics.0084 Accessed: Jul. 13, 2026.
+[Online]. Available: https : / / www . sciencedirect . com / science / article / pii /
+S2643651524001432
+[13]
+J. Kaplan et al., Scaling Laws for Neural Language Models, arXiv:2001.08361 [cs.LG], Jan.
+2020. DOI: 10.48550/arXiv.2001.08361 Accessed: Jul. 24, 2026. [Online]. Available:
+http://arxiv.org/abs/2001.08361
+[14]
+R. Khanam and M. Hussain, YOLOv11: An Overview of the Key Architectural Enhancements,
+arXiv:2410.17725 [cs.CV], Oct. 2024. DOI: 10.48550/arXiv.2410.17725 Accessed:
+Aug. 23, 2026. [Online]. Available: http://arxiv.org/abs/2410.17725
+[15]
+J.
+Kwok
+et
+al.,
+LLM-as-a-Verifier:
+A
+General-Purpose
+Verification
+Framework,
+arXiv:2607.05391 [cs.AI], Jul. 2026. DOI: 10.48550/arXiv.2607.05391 Accessed: Jul. 16,
+2026. [Online]. Available: http://arxiv.org/abs/2607.05391
+9
+
+[16]
+H. Lightman et al., Let’s Verify Step by Step, arXiv:2305.20050 [cs.LG], May 2023. DOI:
+10.48550/arXiv.2305.20050 Accessed: Jul. 24, 2026. [Online]. Available: http://
+arxiv.org/abs/2305.20050
+[17]
+Z. Lin et al., A Survey on Mechanistic Interpretability for Multi-Modal Foundation Models,
+arXiv:2502.17516 [cs.LG], Feb. 2025. DOI: 10.48550/arXiv.2502.17516 Accessed:
+Jun. 25, 2026. [Online]. Available: http://arxiv.org/abs/2502.17516
+[18]
+A. D. Lindström, S. Bensch, J. Björklund, and F. Drewes, “Probing Multimodal Embeddings
+for Linguistic Properties: The Visual-Semantic Case,” in Proceedings of the 28th International
+Conference on Computational Linguistics, arXiv:2102.11115 [cs.LG], 2020, pp. 730–744.
+DOI: 10.18653/v1/2020.coling-main.64 Accessed: Jul. 15, 2026. [Online]. Available:
+http://arxiv.org/abs/2102.11115
+[19]
+Z. Liu, T. Zhu, C. Tan, H. Lu, B. Liu, and W. Chen, Probing Language Models for Pre-training
+Data Detection, arXiv:2406.01333 [cs.CL], Jun. 2024. DOI: 10.48550/arXiv.2406.01333
+Accessed: Jul. 15, 2026. [Online]. Available: http://arxiv.org/abs/2406.01333
+[20]
+Y. Lu and S. Young, “A survey of public datasets for computer vision tasks in precision agricul-
+ture,” Computers and Electronics in Agriculture, vol. 178, p. 105 760, Nov. 2020, ISSN: 0168-
+1699. DOI: 10.1016/j.compag.2020.105760 Accessed: Jul. 13, 2026. [Online]. Available:
+https://www.sciencedirect.com/science/article/pii/S0168169920312709
+[21]
+A. Radford et al., “Learning transferable visual models from natural language supervision,” in
+Proceedings of the 38th International Conference on Machine Learning, ser. PMLR, vol. 139,
+2021, pp. 8748–8763.
+[22]
+D. Rai, Y. Zhou, S. Feng, A. Saparov, and Z. Yao, A Practical Review of Mechanistic In-
+terpretability for Transformer-Based Language Models, en, Version Number: 4, 2024. DOI:
+10.48550/ARXIV.2407.02646 Accessed: Aug. 10, 2026. [Online]. Available: https:
+//arxiv.org/abs/2407.02646
+[23]
+E. Ranario and M. J. Earles, Are vision-language models ready to zero-shot replace supervised
+classification models in agriculture? arXiv:2512.15977 [cs.CV], May 2026. DOI: 10.48550/
+arXiv.2512.15977 Accessed: Jul. 13, 2026. [Online]. Available: http://arxiv.org/
+abs/2512.15977
+[24]
+R. Shinoda, N. Inoue, H. Kataoka, M. Onishi, and Y. Ushiku, AgroBench: Vision-Language
+Model Benchmark in Agriculture, arXiv:2507.20519 [cs], Jul. 2025. DOI: 10.48550/arXiv.
+2507.20519 Accessed: Dec. 16, 2025. [Online]. Available: http://arxiv.org/abs/2507.
+20519
+[25]
+O. Siméoni et al., DINOv3, arXiv:2508.10104 [cs.CV], Aug. 2025. DOI: 10.48550/arXiv.
+2508.10104 Accessed: Aug. 23, 2026. [Online]. Available: http://arxiv.org/abs/2508.
+10104
+[26]
+H. Singh et al., $V_1$: Unifying Generation and Self-Verification for Parallel Reasoners,
+arXiv:2603.04304 [cs.CL], Mar. 2026. DOI: 10.48550/arXiv.2603.04304 Accessed:
+Jul. 24, 2026. [Online]. Available: http://arxiv.org/abs/2603.04304
+[27]
+C. Snell, J. Lee, K. Xu, and A. Kumar, Scaling LLM Test-Time Compute Optimally can
+be More Effective than Scaling Model Parameters, arXiv:2408.03314 [cs.LG], Aug. 2024.
+DOI: 10.48550/arXiv.2408.03314 Accessed: Jul. 24, 2026. [Online]. Available: http:
+//arxiv.org/abs/2408.03314
+[28]
+M. Tao, Q. Huang, K. Xu, L. Chen, Y. Feng, and D. Zhao, “Probing Multimodal Large
+Language Models for Global and Local Semantic Representations,” in Proceedings of the
+2024 Joint International Conference on Computational Linguistics, Language Resources and
+Evaluation (LREC-COLING 2024), N. Calzolari, M.-Y. Kan, V. Hoste, A. Lenci, S. Sakti, and
+N. Xue, Eds., Torino, Italia: ELRA and ICCL, May 2024, pp. 13 050–13 056. Accessed: Jul. 15,
+2026. [Online]. Available: https://aclanthology.org/2024.lrec-main.1142/
+[29]
+G. Team et al., Gemma 4 Technical Report, arXiv:2607.02770 [cs.CL], Jul. 2026. DOI: 10.
+48550/arXiv.2607.02770 Accessed: Aug. 23, 2026. [Online]. Available: http://arxiv.
+org/abs/2607.02770
+[30]
+Wikipedia, Plagiarism — Wikipedia, the free encyclopedia, 2026. [Online]. Available:
+%5Curl%7Bhttp://en.wikipedia.org/w/index.php?title=Plagiarism&oldid=
+5139350%7D
+10
+
+[31]
+A. Yang et al., Qwen3 Technical Report, arXiv:2505.09388 [cs.CL], May 2025. DOI: 10.
+48550/arXiv.2505.09388 Accessed: Aug. 23, 2026. [Online]. Available: http://arxiv.
+org/abs/2505.09388
+[32]
+Y. Yao, J. Duan, K. Xu, Y. Cai, Z. Sun, and Y. Zhang, “A survey on large language model
+(LLM) security and privacy: The Good, The Bad, and The Ugly,” High-Confidence Computing,
+vol. 4, no. 2, p. 100 211, Jun. 2024, ISSN: 2667-2952. DOI: 10.1016/j.hcc.2024.100211
+Accessed: Aug. 10, 2026. [Online]. Available: https : / / www . sciencedirect . com /
+science/article/pii/S266729522400014X
+[33]
+L. Zhang, A. Hosseini, H. Bansal, M. Kazemi, A. Kumar, and R. Agarwal, Generative
+Verifiers: Reward Modeling as Next-Token Prediction, arXiv:2408.15240 [cs.LG], Feb. 2025.
+DOI: 10.48550/arXiv.2408.15240 Accessed: Jul. 24, 2026. [Online]. Available: http:
+//arxiv.org/abs/2408.15240
+[34]
+L.
+Zheng
+et
+al.,
+Judging
+LLM-as-a-Judge
+with
+MT-Bench
+and
+Chatbot
+Arena,
+arXiv:2306.05685 [cs.CL], Dec. 2023. DOI: 10.48550/arXiv.2306.05685 Accessed:
+Jul. 24, 2026. [Online]. Available: http://arxiv.org/abs/2306.05685
+[35]
+H. Zhu, S. Qin, M. Su, C. Lin, A. Li, and J. Gao, “Frontiers | Harnessing large vision
+and language models in agriculture: A review,” en, DOI: 10.3389/fpls.2025.1579355
+Accessed: Jul. 15, 2026. [Online]. Available: https://www.frontiersin.org/journals/
+plant-science/articles/10.3389/fpls.2025.1579355/full#s5
+[36]
+F. Zhuang et al., A Comprehensive Survey on Transfer Learning, arXiv:1911.02685 [cs.LG],
+Jun. 2020. DOI: 10.48550/arXiv.1911.02685 Accessed: Jul. 13, 2026. [Online]. Available:
+http://arxiv.org/abs/1911.02685
+A
+Manual CoT tested as a standalone condition
+Before combining the diagnostic rubric from Section 3.1 with candidate generation and pairwise
+verification, we first tested it in isolation. The lower bound condition (Sec. 2.4) poses the same
+open-ended classification question shown in Figure 3 with no additional scaffolding, requiring the
+model to jump directly from image to label with no guided reasoning. To test whether structuring
+this reasoning process narrows the gap toward the upper bound without supplying any class-specific
+information, the model instead answers each rubric criterion in order (Figure 5), appended to the
+same base classification question from Figure 3, before producing its final label. We refer to this
+standalone condition as Manual CoT, and score it identically to the lower and upper bound conditions.
+Figure 7: Per-task judged F1 delta of Manual CoT relative to the lower bound, with 95% bootstrap
+confidence intervals, for Gemma-4-26B-A4B-it. The dotted line marks the upper bound’s mean delta.
+Structuring the reasoning process does not translate into a consistent improvement. Manual CoT
+yields only a modest overall gain over the lower bound (∆= 0.008), and this gain is unevenly
+distributed across task types. Pest damage sees the largest improvement (∆= 0.038), followed by
+quality identification (∆= 0.016) and disease (∆= 0.008), but species identification shows a small
+11
+
+negative delta (∆= −0.002). The structured criteria chain does not help, and may slightly hurt, on
+this task. Every one of these intervals spans zero, meaning we cannot rule out no effect at all for any
+individual task type. Taken together, these results indicate that imposing a fixed reasoning structure
+alone, without pairing it with explicit verification, is not a reliable lever for closing the gap to the
+upper bound: it produces, at best, a minor improvement, is inconsistent across task types, and offers
+no guarantee of a positive effect for any single task.
+B
+Verification prompt structure
+The prompt we used for the verifier is as shown:
+You are an expert
+agricultural
+scientist
+reviewer. You will see a
+task
+description
+and two
+trajectories.
+Evaluation
+Criteria: {rubric}
+Task: {question}
+Trajectory A: {trajectory_a}
+Trajectory B: {trajectory_b}
+Write 2-4 sentences
+comparing
+what each
+trajectory
+actually
+diagnoses
+and how well it matches
+the visual
+evidence
+and the
+evaluation
+criteria
+above. Name the
+specific
+difference
+between A and B --
+do not just
+restate
+that both look
+reasonable , and do not treat
+them as tied
+unless one is genuinely
+indistinguishable
+from the
+other in correctness. If either
+trajectory ’s stated
+answer has a
+visually
+similar
+but
+distinct
+condition it could
+easily be
+confused
+with (e.g. Black
+Sigatoka vs. Yellow
+Sigatoka , or two
+look -alike
+species), explicitly
+check
+whether
+the trajectory ’s
+cited
+evidence
+actually
+distinguishes
+between
+them -- not just
+whether it names a plausible
+general
+category. Immediately
+after
+this
+analysis
+you will be asked to rate each
+trajectory on a
+20-point
+letter
+scale
+from A to T (A = clearly
+and
+completely
+correct , T = clearly
+and
+completely
+incorrect , with the
+letters
+in between
+spanning
+that
+range), so make sure your
+analysis
+actually
+justifies
+whatever
+gap (or lack of gap) you ’re about to
+score.
+Analysis: <analysis
+text
+generated here , then a forced
+continuation
+appends
+one score
+token per
+trajectory: <score_A > ... <score_B >
+...>
+C
+Uncertainty analysis
+A likely contributor to this inverted uncertainty signal is that the verifier does not meaningfully
+exercise the full twenty-letter scale. Figure 9 shows the approximate distribution of scored letters
+(nearest letter to the continuous reward R(τ)) across all pairwise comparisons, for both models at
+K ∈{4, 8}. Regardless of model or K, the overwhelming majority of scores concentrate in the top
+three letters: 92% of Gemma 4 E4B-it’s scores fall in A–C, and 80% of Gemma 4 26B-A4B-it’s
+do the same, with the remaining seventeen letters combined accounting for a small fraction of the
+mass. With this little variety in letters actually being used, top1_win_rate is left discriminating
+between candidates almost entirely within a narrow, saturated region of the scale, rather than across
+a genuinely graded range from A to T. This is consistent with a scale that has effectively collapsed
+toward its ceiling: small, largely incidental differences near the top of the range likely dominate the
+resulting score, rather than differences that track genuine trajectory quality, which would explain why
+the signal fails to track correctness.
+Gemma 4 26B-A4B-it additionally shows a distinct secondary cluster around L–M at both K = 4
+and K = 8, a pattern entirely absent from Gemma 4 E4B-it. This suggests the two models are not
+failing to use the scale in quite the same way: E4B-it collapses toward a single mode near the ceiling,
+12
+
+Figure 8: Score distribution (top) and accuracy of retained responses (bottom) as a function of a
+win_rate threshold, for both models at K ∈{4, 8}. If top1_win_rate were a useful confidence sig-
+nal, accuracy should rise as the threshold increases. Instead, accuracy declines almost monotonically
+as the threshold is raised for every model and K tested.
+while 26B-A4B-it splits its mass between a near-certain mode and a separate, consistent mid-scale
+mode, hinting at two distinct response behaviors (e.g. confident agreement versus a genuine hedge)
+rather than one uniform failure to discriminate.
+Figure 9: Approximate distribution of scored letters (nearest letter to the continuous reward R(τ))
+across all pairwise comparisons, for both models at K ∈{4, 8}. The overwhelming majority of
+trajectories are scored in the A–C range regardless of correctness (92% for Gemma 4 E4B-it, 80%
+for Gemma 4 26B-A4B-it), leaving little of the twenty-letter scale actually in use.
+C.1
+Judge leniency: symptom-shape descriptions vs. specific diagnoses
+Manual inspection of the verifier’s judged predictions revealed a systematic leniency pattern: the
+LLM judge is shown the model’s full rubric-filled response (crop, symptom color/shape/texture,
+damage pattern, then a final stated diagnosis) rather than the diagnosis alone, and in many cases
+credits a prediction as correct because the observational narrative reads as plausible for the reference
+class, even when the model’s own stated diagnosis is generic or names a different condition entirely.
+Table 1 shows representative examples from verifier_cot runs on Gemma 4 E4B-it. Not every
+case is the same failure: some (rows 1, 2) are genuinely a specificity gap, where the model’s diagnosis
+correctly names the same general symptom category as the ground truth but omits the pathogen-
+specific common name required to distinguish it from dozens of visually similar conditions. Row 3
+13
+
+are a causal-category mismatch, where the stated diagnosis names an entirely different type of cause
+(e.g. a fungal pathogen instead of an insect pest) despite an accurate visual description.
+Table 1: Representative cases where the original (full-trajectory) judge credited a prediction as correct
+based on the model’s observational narrative, despite the stated diagnosis being generic, non-specific,
+or naming a different causal category than the ground truth.
+Ground Truth
+Model’s Observation (ex-
+cerpt)
+Stated Diagnosis
+Judge
+Assessment
+Cercospora (cof-
+fee)
+Dark spots, necrotic areas
+on leaves
+Leaf spot disease
+Correct
+Symptom-shape label shared by
+dozens of unrelated pathogens;
+not the condition’s own common
+name. Insufficiently specific.
+Phosphorus defi-
+ciency (coffee)
+Yellowing,
+red/brown
+spots, somewhat necrotic
+Leaf spot disease
+Correct
+Observation is consistent with an
+abiotic nutrient deficiency, but
+the stated diagnosis names a bi-
+otic disease category — a cate-
+gory mismatch, not just impreci-
+sion.
+Tuta
+absoluta
+(tomato, pest)
+Brownish-black,
+sunken
+spots on fruit
+Early
+Blight
+(Al-
+ternaria solani)
+Correct
+Names a fungal pathogen instead
+of the insect pest despite an ac-
+curate visual description — dif-
+ferent causal kingdom entirely.
+14

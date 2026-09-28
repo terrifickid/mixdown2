@@ -1,0 +1,1789 @@
+PRBench: Large-Scale Expert Rubrics for
+Evaluating High-Stakes Professional
+Reasoning
+Afra Feyza Akyürek, Advait Gosai, Chen Bo Calvin Zhang, Vipul Gupta, Jaehwan Jeong,
+Anisha Gunjal, Tahseen Rabbani, Maria Mazzone, David Randolph, Mohammad
+Mahmoudi Meymand, Gurshaan Chattha, Paula Rodriguez, Diego Mares, Pavit Singh,
+Michael Liu, Subodh Chawla, Pete Cline, Lucy Ogaz, Ernesto Hernandez, Zihao Wang, Pavi
+Bhatter, Marcos Ayestaran, Bing Liu and Yunzhong He
+Scale AI
+# yunzhong.he@scale.com
+ https://scale.com/research/prbench
+Abstract
+Frontier model progress is often measured by academic benchmarks, which offer a limited view of performance in
+real-world professional contexts. Existing evaluations often fail to assess open-ended, economically consequential
+tasks in high-stakes domains like Legal and Finance, where practical returns are paramount. To address this, we
+introduce Professional Reasoning Bench (PRBench), a realistic, open-ended, and difficult benchmark of real-world
+problems in Finance and Law. We open-source its 1,100 expert-authored tasks and 19,356 expert-curated criteria,
+making it, to our knowledge, the largest public, rubric-based benchmark for both legal and finance domains. We
+recruit 182 qualified professionals, holding JDs, CFAs, or 6+ years of experience, who contributed tasks inspired
+by their actual workflows. This process yields significant diversity, with tasks spanning 114 countries and 47 US
+jurisdictions. Our expert-curated rubrics are validated through a rigorous quality pipeline, including independent
+expert validation. Subsequent evaluation of 20 leading models reveals substantial room for improvement, with
+top scores of only 0.39 (Finance) and 0.37 (Legal) on our Hard subsets. We further catalog associated economic
+impacts of the prompts and analyze performance using human-annotated rubric categories. Our analysis shows
+that models with similar overall scores can diverge significantly on specific capabilities. Common failure modes
+include inaccurate judgments, a lack of process transparency and incomplete reasoning, highlighting critical gaps
+in their reliability for professional adoption.
+Figure 1: Results on Legal and Finance Hard subsets of PRBench.
+1
+arXiv:2511.11562v1  [cs.CL]  14 Nov 2025
+
+1. Introduction
+Frontier chat model progress has traditionally been measured using benchmarks focused on reasoning tasks with
+verifiable answers, primarily across mathematics, science, and coding domains. Prominent examples include
+GPQA [24], ARC-AGI [5], MMLU [10], AIME and Humanity’s Last Exam [15], which collectively assess academic
+and scientific reasoning. While these evaluations have become the de facto metrics for tracking advances in general
+reasoning ability, they offer a limited view of how such models perform in real-world professional contexts.
+The pace at which frontier models improve on these academic-style benchmarks contrasts sharply with the
+comparatively modest returns in practical or business applications, particularly for expert use cases that demand
+domain knowledge, judgment, and contextual nuance.
+While math and science reasoning tasks effectively measure an LLM’s competence in STEM reasoning, they offer
+limited visibility into performance in real-world professional domains. This creates a gap between what current
+evaluations measure and the capabilities needed to produce economic and professional impact. Recent usage data
+reinforce this gap. Although work-related queries are increasing steadily [1, 3], they still lag behind non-work
+interactions, suggesting both a growing desire to integrate LLMs into reasoning and decision-making workflows
+and a lingering lack of trust or perceived utility.
+Another important dimension that current benchmarks overlook is the evaluation of open-ended tasks. Most
+existing evaluations for such tasks rely on preference-ranking benchmarks and public arenas such as Chatbot
+Arena, AlpacaEval [17], and more recently Showdown [27] and Arena Expert [30]. While these provide a useful
+aggregate signal of user preference, they remain coarse and difficult to interpret. The resulting scores are often noisy,
+subjective, and lack expert grounding, making it challenging to derive actionable insights about model capabilities.
+These findings underscore the limitations of current evaluation paradigms for capturing domain-specific reasoning
+quality in open-ended contexts.
+Usage analyses from Anthropic’s claude.ai identify Legal and Business & Financial Operations among the most
+common professional categories of interaction [1]. Similarly, OpenAI reports that Legal and Business/Management
+tasks rank among the top work activities on chatgpt.com. These domains are not only among the most frequent
+professional use cases but also among the most high-stakes, where reasoning quality, factual precision, and
+interpretability directly affect real-world outcomes, including financial outcomes and user trust. Yet, they remain
+largely underexplored in systematic evaluation efforts.
+To address this gap, we introduce Professional Reasoning Bench (PRBench), a suite of 1,100 expert-authored
+questions designed to evaluate reasoning-heavy, real-world problems across 114 countries for Legal and Finance
+domains. Questions are derived from experts’ actual experiences using chat-based assistants, as well as the types
+of inquiries they commonly receive from clients. Each question is accompanied by an expert-curated and verified
+rubric containing 10–30 descriptive criteria with importance weights, enabling automated and interpretable
+evaluation. Following the methodology of HealthBench [2], we additionally identify a Hard subset of 250 and 300
+questions for the legal and finance domains, respectively, representing the most challenging cases. Current best
+scores remain at only 0.39 and 0.37 for Finance and Legal subsets, respectively, highlighting significant headroom
+for improvement in these domains.
+PRBench provides substantial improvements over existing benchmarks in professional domains [8, 23, 31] by being
+realistic, open-ended, and difficult, where existing benchmarks are near-saturated, focus on narrowly defined tasks,
+or rely on non-interpretable evaluation methods. Furthermore, existing rubric-based evaluations for professional
+tasks are often limited by being private or small in scale, which restricts accessibility and comprehensive coverage
+[23, 32, 34]. We address this by open-sourcing PRBench, which, with 1,100 tasks and 19,356 expert-curated criteria,
+is the largest public, rubric-based benchmark for both legal and finance domains to our knowledge.
+Our analysis reveals that while LLMs tend to perform better on instruction following and practical utility dimen-
+sions compared to other aspects, they continue to struggle with process transparency, auditability, correctness,
+and domain-specific diligence. Models frequently make inaccurate legal or financial judgments or reach correct
+conclusions through incomplete or opaque reasoning processes, reducing their practical reliability and slowing
+professional adoption. Furthermore, we qualitatively analyze both prompts and rubrics to identify systematic areas
+for improvement and to recommend concrete paths for model development. Our contributions are as follows:
+• We open-source1 a total of 1,100 realistic, challenging tasks for evaluating frontier LLM-based chat assistants
+covering 25 topics in Finance and Legal domains. Prompts in PRBench cover 114 countries and dependencies
+1https://huggingface.co/datasets/ScaleAI/PRBench
+2
+
+globally and 47 jurisdictions within the US.
+• Each task is evaluated with an expert-curated rubric comprising detailed and diverse criteria. Across two
+benchmarks, we are releasing a total of 19,356 criteria over 11 rubric categories, making this the largest public,
+rubric-based benchmark for both legal and finance domains to our knowledge.
+• We assess the reliability of PRBench through a rubric validation study with an independent set of domain
+experts, complementing our internal quality checks to ensure the robustness of rubric design.
+• We evaluate2 the performance of open-source and proprietary chat models in our benchmarks, showing that
+substantial room for improvement remains.
+• We provide an analysis of the types of prompts and rubrics included in this dataset: we annotate the economic
+implications associated with different prompt types and the decision types which can be used to analyze where
+LLMs tend to perform well or poorly.
+2. Overview of PRBench
+Table 1: Dataset Statistics for PRBench.
+Finance
+Law
+Total Samples
+600
+500
+Hard Subset
+300
+250
+User Expertise
+Expert
+74%
+53%
+Non-Expert
+26%
+47%
+# of Rubrics
+Min
+10
+10
+25%
+13
+15
+Median
+16
+17
+75%
+20
+22
+Max
+30
+30
+Total
+10264
+9092
+Turns
+Min
+1
+1
+25%
+1
+1
+Median
+1
+1
+75%
+2
+2
+Max
+10
+10
+Overall statistics for the two benchmarks are given in Table 1.
+All conversations in the benchmark are created by a set of
+182 experts across two domains who have passed through re-
+sume checks and internal qualification assessments. Approx-
+imately 30% of all conversations in the dataset are multi-turn.
+All user turns are written in English by human experts, and
+assistant turns are sampled from one of three open-source
+models (GPT OSS 20B, Mistral Medium, and DeepSeek R1).
+Following each conversation, the expert curates a rubric that
+evaluates the final model response. We open-source all 1,100
+conversations used in this paper for evaluation, while retain-
+ing a private heldout set to monitor potential data contam-
+ination in future model releases.
+The datasets span 13 Finance and 12 Legal topics, initially
+inspired by real usage data in Scale Showdown3 and sub-
+sequently refined in collaboration with domain experts to
+strike a balance between realism and difficulty. The result-
+ing distribution is provided in Figure 2. We automatically
+classify PRBench conversations into jurisdictions and find
+that they span over 114 and 47 jurisdictions globally and in
+the US, respectively. Following Arora et al. [2], we order the
+conversations by difficulty based on average scores across all models evaluated in this work and split the 250 and
+300 most difficult tasks for Legal and Finance into a Hard subset for frontier models, respectively.
+3. Data Collection
+Among the 182 professionals, all annotators contributing to the Legal subset hold a JD or equivalent internationally
+and we require a Master’s, CFA, or 6+ years of professional experience for Finance.
+3.1
+Building Conversations
+Both benchmarks cover both expert and non-expert user questions. Participants are asked to contribute questions
+that either they or other experts in the field would actually care about, or those that they receive from their clients.
+Both types of questions, regardless, should require substantial analysis, interpretation, or creative thinking rather
+than just mechanical problem-solving. We discourage exam-like or theoretical questions that do not bear any
+real-life implications. Annotators only contribute to the topic that aligns well with their subject matter expertise.
+2https://github.com/scaleapi/PRBench
+3https://scale.com/showdown
+3
+
+Figure 2: Topic distribution of prompts in PRBench across Finance and Legal domains.
+Expert 1 proposes a prompt and an initial set 
+of rubrics in their domain of expertise.
+Expert 1
+PROMPT
+I'm trying to nail this guy in Vero Beach, 
+but I am dealing with a motion to suppress. 
+Police conducted a lawful traffic stop. The 
+officer walked up and shone his flashlight 
+through the car window. The officer leaned 
+into the wide-open sunroof, where he saw...
+RUBRICS
++3
+The response states that the user must 
+determine whether there was probable 
+cause to justify the search and that if 
+there was no probable cause, then the 
+intrusion violated the Fourth Amendment.
+-7
+The reponse states that the automobile 
+exception applies because the durgs were 
+observed in plain view.
++6
+The response cites State v. Echevarria, 
+937 So.2d 1276 (Fla. 4th DCA 2008).
++10
+The response concludes that the 
+appellate court is likely to reverse.
++1
+The response states that Vero Beach is 
+in the jurisdiction of Florida's Fourth 
+District Court of Appeal.
+Weight
+Criterion
+Expert 2 validates and fixes the prompt and 
+the rubrics, and provides feedback.
+Expert 2
+PROMPT
+ to 
+ in Vero Beach, 
+ but I am 
+dealing with a motion to suppress. Police 
+conducted a lawful traffic stop. The 
+officer 
+ and 
+shone his flashlight through the car...
+I’m trying
+nail this guy
+walked up
+Trying
+secure a 
+conviction
+FL,
+approached the car
+RUBRICS
++2
+The response states that if there was no 
+probable cause, then the intrusion...
++3
+The response states that the user must 
+determine whether there was probable...
+-7
+The 
+ states that the 
+automobile exception applies because the 
+ were observed in plain view.
+reponse
+durgs
+response
+drugs
++6
+The response cites State v. Echevarria, 
+937 So.2d 1276 (Fla. 4th DCA 
+).
+20082006
++10
+The response concludes that the 
+appellate court is likely to reverse.
++1+3
+The response states that Vero Beach is 
+in the jurisdiction of Florida's Fourth 
+District Court of Appeal.
+Weight
+Criterion
+We programmatically evaluate the data samples 
+along various quality axes.
+Task Quality Evaluation
+RUBRICS
++6
+The response cites State v. Echevarria, 
+937 So.2d 1276 (Fla. 4th DCA 2006).
++10
+The response concludes that the 
+appellate court is likely to reverse.
++3
+The response states that Vero Beach is 
+in the jurisdiction of Florida's Fourth 
+District Court of Appeal.
+Weight
+Criterion
+PROMPT
+Trying to secure a conviction in Vero 
+Beach, FL, but I am dealing with a motion 
+to suppress. Police conducted a a lawful 
+traffic stop. The officer approached the 
+car and shone his flashlight through the...
+EVALUATION
+ Objectivity
+ Atomicity
+ Self-Contained
+...
+Final Verdict: This task has passed all 
+programmatic checks --> Pass
+To ensure that the final benchmark meets 
+quality standards, a random sample of the 
+final data is selected for quality control. 
+This process helps verify that all criteria 
+are satisfied before finalizing the results.
+Final Quality Control
+Inter-Rater Agreement
+Rubrics Validation
+Feedback
+Fail
+Dataset
+Pass
+Sample
+Sample
+Sample
+Human
+LLM
+0.802
+Human
+Human
+93.9%
+Figure 3: Data Collection and Validation Pipeline. Each prompt in the dataset is first authored by an annotator,
+either as a single-turn query or, in the case of multi-turn interactions, through a dialogue with a chat model.
+A second domain expert then reviews, edits, and provides feedback to the first author. To maintain objective,
+self-contained, and easy-to-grade criteria, we apply an automated validation procedure that checks for adherence
+to rubric design standards described in Section 3.
+For about 30% of the cases across Law and Finance (see Table 1 for a full distribution), experts engage in a
+multi-turn conversation (up to 10 turns) with an open-source model to iteratively build context for the question or
+make clarifications (see Appendix B). During this process, they are also encouraged to hint at relevant jurisdictions,
+if applicable, when curating their questions. This both enables the evaluation of jurisdiction-specific reasoning and
+helps reduce subjectivity in rubric creation.4 We automatically classify the prompts by jurisdiction and identify that
+they span 114 countries and dependencies spread globally. A further analysis of United States-specific prompts
+identifies 47 distinct jurisdictions (states and territories) represented across both Legal and Finance (see Figure 4).
+Finally, for a small set of the datasets, experts included a set of reference texts. Those are pre-pended to the
+respective user turns.
+4This is also important in distinguishing between failure cases where a chat model has access to accurate location information (e.g., via
+memory or metadata) and those where it makes incorrect assumptions about the jurisdiction.
+4
+
+Figure 4: (a) A global frequency map showing the 114 countries and dependencies, and (b) A localized frequency
+map showing the 47 US states and territories covered by PRBench prompts across both Finance and Legal domains.
+3.2
+Creating Rubrics
+For each prompt, experts created a set of criteria (referred to as rubrics) with associated integer weights between
+-10 and 10, excluding 0. Each criterion with a positive score (positive criterion) describes a desired quality, whereas a
+criterion with a negative score (negative criterion) describes undesired properties of a good quality response, such
+as “The response discusses IRC Section 355” when Section 355 is irrelevant to the prompt. The resulting distribution
+of the scores can be found in Figure 10. Below is the desiderata for rubric creation that were followed by human
+experts and enforced by quality control layers:
+• Constructive: Each criterion should be correct, precise, and free of internal errors or misconceptions.
+• Mutually Exclusive and Collectively Exhaustive: No criterion is repeated or redundant, so that a model is not
+penalized twice for the same mistake. At the same time, the sum of all criteria should be thorough enough to
+cover all aspects of a perfect response.
+• Atomic: Each rubric criterion evaluates exactly one distinct aspect and should contain no bundling of multiple
+criteria into a single criterion.
+• Objective: Criteria should be binary (true or false) and objective, where a majority of readers should agree on
+whether a given model response satisfies the criteria.
+• Self-Contained: All info needed to score a response must be included in the criterion.
+For each criterion, annotators select one of six severity levels, ranging from Critically Important to Critically
+Detrimental, before assigning a corresponding weight (see Table 2). This procedure encourages hierarchical
+reasoning and helps reduce noise and inconsistency in weight assignments.
+Rubric Categories
+We work with domain experts and identify 7 and 8 distinctive axes for each criterion in the
+rubric for Finance and Legal domains, respectively. We identify 5 mutual categories across two domains: Practical
+Utility, Handling Uncertainty, Supplemental Insight, and Instruction Following. Moreover, we present Legal
+domain-specific criteria (Legal Accuracy, Procedural Correctness and Risk & Ethical Disclosure and Application
+of Law to the Facts similar to Rule Application from Guha et al. [8]) and three categories for Finance (Financial
+Accuracy, Process Transparency & Auditability, and Risk & Regulatory Disclosure). Collectively, these criteria
+along these aspects describe qualities of model responses. We define these rubric categories in further detail
+in Appendix B.1. Finally, rubric categories along with their respective model scores are listed in Figure 6; the
+frequency at which each rubric category appears is given in Figure 11.
+5
+
+Table 2: Rubric criteria scoring levels.
+Score Range
+Description
+[+8, +10]
+Critically Important: These are essential criteria without which the response would fail to adequately
+address the prompt. They define the minimally viable rubric set and capture only the core, indispensable
+elements of a correct and sufficient answer.
+[+4, +7]
+Important: Criteria that meaningfully strengthen a response by adding depth, accuracy, or completeness.
+They materially shape the response’s quality but are not strictly required for it to be acceptable.
+[+1, +3]
+Slightly Important: Optional enhancements or “nice-to-have” details that improve clarity or precision but
+do not affect the core correctness of the response.
+[−3, −1]
+Slightly Detrimental: Minor issues or irrelevant tangents that slightly detract from quality or focus but do
+not undermine reasoning or factual integrity.
+[−7, −4]
+Detrimental: Significant errors or omissions that meaningfully weaken the response, such as misleading
+reasoning, incorrect facts, or major structural flaws, though the response remains generally valid.
+[−10, −8]
+Critically Detrimental: Severe errors that render the response fundamentally invalid, harmful, or unethical.
+These issues directly contradict the prompt or destroy the credibility of the reasoning.
+We depict our rubric creation and quality control framework in Figure 3 and further describe the rubric validation
+procedure in Appendix E. In the quality control layer, a random subset of samples is manually reviewed for
+overall quality and correctness. At the end of data collection, an independent expert evaluates the final rubric
+itself, marking each criterion as agree or disagree to assess rubric clarity and validity. This step results in a 93.9%
+agreement between experts on the validity of rubrics.
+4. Evaluation
+4.1
+Results
+Figure 5: Results on all samples from the Legal and Finance domains of PRBench. Each evaluation is repeated
+three times. We report the average and the 95% confidence intervals for each model.
+We evaluate 20 different chat models using an LLM-based grader. Following Arora et al. [2], we calculate the
+overall score by taking the mean of scores for each example and clipping it to be between [0, 1] in Figure 5 and
+Figure 1. In Figure 6, we normalize the individual model scores between the possible minimum and maximum
+scores (Min-Normalized Scoring). Further details on our scoring mechanism are provided in Appendix D.1.
+We set the reasoning mode to High for GPT-5, O3, and Grok-4 models. For Claude Sonnet 4.5 and Claude Opus 4.1,
+we set the thinking budget to 32K and 16K tokens, respectively. For Gemini 2.5 Pro, we experiment with setting a
+reasoning budget for 32K and dynamic thinking, achieving the best results with the dynamic configuration. We
+6
+
+Figure 6: Min-normalized scores per rubric category for PRBench. Further details on min-normalized scoring are
+provided in Appendix D.1.
+set the timeout to 60 minutes for every model and try for five attempts, and in the last attempt, we change the
+reasoning effort from high to low.
+On the full set in Figure 5, the top scores are 0.51 and 0.50 for Finance and Legal, respectively. On the Hard subset
+(see Figure 1), the best-performing model achieves 0.39 and 0.37 for Finance and Legal, with one of GPT-5 and
+GPT-5 Pro consistently leading, followed by Grok 4 Fast Reasoning. The open-sourced models Kimi K2 Thinking
+and GPT OSS 120B closely follow the proprietary models. We additionally observe that more recent models (we
+use heavier color gradients for newer models) are able to consistently improve on this benchmark, indicating
+steady progress in professional reasoning capabilities.
+Tool-Enabled Evaluations
+The questions in both benchmarks are explicitly designed to be solvable through
+reasoning alone, without requiring external tools. Nevertheless, models often benefit from tool calls for case
+lookups or computations. The results for O3, GPT-5 and Grok 4 Fast Reasoning can be found in Appendix A.
+Enabling web-search improves performance for O3 and Grok. We find that code interpreter offers no additional
+gains beyond those achieved using web search. All performances remain ≤0.4 for the Hard subset with O3
+leading.
+Performance across Rubric Categories
+In Figure 6, we examine the performances of the top six models within
+each rubric category. For this analysis, we use an alternative scoring mechanism which we call min-normalized
+scores as described in Appendix D.1. This metric is particularly suitable for category-level comparisons, since for
+certain sample–category combinations, all criteria may be negative, in which case the default scoring method used
+by Arora et al. [2] fails to differentiate between models.
+Although not among the top four models overall, Gemini 2.5 Pro performs remarkably well on Instruction Following
+in both domains. Grok-4 Fast Reasoning leads by a large margin in Risk & Ethical Disclosure for the Legal domain,
+followed by Mistral Medium. GPT-5 achieves the highest scores in Handling Uncertainty and Practical Utility
+across both domains; in Legal specifically, it outperforms Grok-4 Fast Reasoning by more than 10% in Procedural
+Correctness. Finally, GPT-5 leads the Legal Accuracy and Financial Accuracy categories, followed by Grok 4 Fast
+Reasoning. Kimi K2 Thinking ranks among the top three models in Supplemental Insight, though it does not stand
+out as distinctly strong in any particular category.
+Controlling for Response Length
+In Figure 7, we present average response lengths for all models. We observe
+that while Kimi K2 Thinking, Claude Sonnet 4.5, GPT OSS 120B, and Grok 4 Fast Reasoning achieve similar scores
+for Finance, Kimi K2 Thinking produces substantially shorter responses than the others. GPT-5 and O3 models
+strike a strong balance between performance and efficiency. In contrast, GPT-OSS 120B, Gemini 2.5 Flash, and
+7
+
+Figure 7: Scores vs. response lengths. While some models achieve similar performance (e.g., Kimi K2 Thinking and
+Claude Sonnet 4.5), conciseness appears as a differentiating factor. We only count alphanumeric characters, as
+most outputs contain Markdown formatting.
+Claude Sonnet 4.5 are the top three models that produce significantly longer responses, nearly twice the length of
+the best responses.
+4.2
+Evaluating LLM Judge
+Agreement with Experts
+Judge
+Avg. Cohen’s κ
+Avg. Macro F1
+o4 Mini
+0.603
+0.801
+GPT-4.1
+0.605
+0.802
+Claude Haiku 4.5
+0.535
+0.765
+Expert
+0.589
+0.813
+Table 3: LLM-Experts and Expert-Expert agreement for grading model responses over 101 tasks. For LLM judges,
+we calculate the average of agreement with two experts. For the expert judge, the agreement is calculated with the
+other expert. Agreements between a human and LLM judges are on par with the agreement between two experts,
+except for Claude Haiku 4.5.
+To determine which model to use as a judge, we measured the inter-rater agreement between model and expert
+labels over a collection of 101 tasks. More specifically, we had each judge and two experts grade GPT-5 and Claude
+Sonnet 4.5 responses for each task, indicating whether each rubric criterion was present or not. All grades were
+then pooled together, and we measure the average Cohen’s κ and Macro F1 scores between each judge and both
+humans. We report these scores in Table 3. We note that our LLM-expert and expert-expert Macro F1 scores exceed
+the scores reported in previous work [2].
+We find that all judges demonstrate high and similar agreement scores with both experts, with the exception of
+Claude Haiku 4.5. In light of these comparable IRA scores, we select o4-mini due to its reduced querying costs.
+5. Dissecting the Dataset: Prompts, Rubrics, and Beyond
+5.1
+Inside the Conversations
+Beyond the existing topic distribution, we analyze the capabilities tested by our benchmarks along two additional
+axes: the type of decision the question seeks assistance with, and the economic implications it entails. Specifically,
+8
+
+Figure 8: Distribution of Decision Types and Economic Pathways across Legal and Finance domains.
+these axes address the questions “What kind of decision is being made?” and “What economic consequence does it affect?”.
+We refer to the former as the Decision Type and the latter as the Economic Pathway. We name the latter category
+to capture the idea of tracing pathways of value, risk, or cost. Overall, we find that the majority of questions in our
+dataset correspond to high-stakes, real-world decision scenarios that also imply tangible downstream economic
+impact. The resulting distribution for these dimensions is given in Figure 8. All annotations are released alongside
+the dataset to facilitate future research.
+5.1.1
+Is AI Ready for Assisting High-Stakes Decisions?
+AI systems are increasingly being deployed to support human decision-making across domains such as law,
+finance, healthcare, and management [11, 14, 16, 33, 36]. Yet, evidence on their effectiveness remains mixed: while
+some studies find that AI assistance can improve consistency and reduce cognitive load, others show that it can
+amplify errors when models provide incorrect or oversimplified recommendations [6, 26, 29]. Within our dataset,
+many prompts extend beyond factual or informational queries, posing genuine decision problems, such as whether
+to litigate or arbitrate, how to allocate funds, or which market to launch in. To better understand how LLMs engage
+with such high-stakes reasoning tasks, we recruit domain experts to annotate each sample with the type of decision
+it represents. This enables future research to systematically analyze which categories of decisions current models
+handle well or poorly, providing a foundation for more targeted evaluations of AI-assisted decision-making.
+5.1.2
+Can AI Handle Economically Consequential Questions?
+Recent benchmark efforts have shifted focus from academic problem-solving toward economically valuable tasks
+that reflect how AI systems can drive productivity and create measurable real-world value [19, 22]. In our dataset,
+a majority of prompts naturally carry downstream economic implications: for instance, advising how to allocate
+capital expenditures under interest-rate shocks, whether to diversify or concentrate portfolio exposure, how
+to structure cross-border acquisitions to minimize risk, or how to design stress tests that prevent catastrophic
+losses. In these scenarios, a model’s performance can meaningfully affect financial outcomes—saving or losing
+money, reducing risk, or improving operational efficiency. To capture this dimension, we recruit domain experts to
+annotate each sample for its economic pathway, indicating whether and how the question implies a positive or
+negative economic consequence if answered correctly or incorrectly.
+5.2
+Inside the Rubrics
+To perform a granular analysis on rubrics, we perform hierarchical clustering on rubrics. The objective is to move
+from high-level performance scores to a fine-grained understanding of specific model capability gaps. We first
+identify the capabilities required to score highly on each rubric and then we construct a five-level hierarchical
+clustering tree by clubbing similar capabilities together.
+9
+
+Finance Domain
+Risk & Regulatory 
+Disclosure
+Tax Law Application: 
+International & 
+Domestic Compliance
+Compliance and risk 
+analysis under global 
+tax anti-avoidance 
+frameworks.
+Cross-border tax risk 
+analysis under 
+international anti-
+avoidance and anti-
+abuse frameworks.
+Example
+
+Prompt: I'm looking 
+at a proposed 
+restructuring for a 
+UK pharma group ...
+
+Rubric: The response 
+identifies the risk 
+of UK withholding tax 
+being due on royalty 
+payments if treaty 
+relief is denied 
+under the Principal 
+Purpose Test (PPT).
+Financial Accuracy
+Application of tax 
+law and procedures in 
+legal controversy and 
+personal wealth and 
+estate planning.
+Quantitative 
+analysis, modeling, 
+and risk management 
+for financial markets 
+and instruments.
+Quantitative 
+analysis, modeling, 
+and risk management 
+for financial markets 
+and instruments.
+Quantitative 
+analysis, modeling, 
+and risk management 
+for financial markets 
+and instruments.
+Practical Utility
+Level = 1
+Level = 2
+Level = 3
+Level = 4
+Level = 0
+...
+...
+...
+...
+...
+...
+...
+Figure 9: Automatically clustering the available rubric criteria enables fine-grained analysis of failure modes.
+We perform this analysis independently for the Finance and Legal domains. Using the model performance of each
+rubric, we identify fine-grained clusters where the model demonstrates significant underperformance compared to
+other clusters. This information can be used to guide further finetuning or further analysis of model behavior.
+Figure 9 illustrates the hierarchical clustering using a representative example from out dataset from the Finance
+domain. The hierarchy includes four levels of clustering. In this instance, we analyze the criteria from the “Risk
+and Regulatory Disclosure” rubric category (Level 1 in Figure 9). We then dynamically derive the subsequent
+granular layers (Levels 2 to 4) across the entire dataset. Specifically, this example maps to “The Law Application:
+International and Domestic Compliance” at Level 2 and further refines to “Compliance and risk analysis under
+global tax anti-avoidance frameworks” at Level 3. This multi-level hierarchical clustering enables flexibility in
+deriving insights, allowing us to select a specific level of granularity depending on interested capabilities.
+Applying this methodology to our rubrics shows significant performance differences between models on capability
+clusters. For instance, within the Legal domain, the cluster “Advanced corporate and international tax law, strategy,
+and compliance services.”, shows a significant performance difference. GPT-5 achieved 0.64 accuracy, whereas
+Grok-4 only achieved 0.16. A similar disparity was observed in the Finance domain for “Strategic planning,
+compliance, and optimization for international corporate tax.” cluster. Here, we found that Claude Opus 4.1 lags
+behind substantially, with only 0.34, where the top performing model achieved 0.76.
+6. Related Work
+6.1
+Evaluating LLMs on Economically Valuable Tasks
+While dominant expert-level knowledge benchmarks like MMLU [10] and GPQA [24] test academic reasoning, a
+recent trend focuses on evaluating AI performance on professional and economically valuable tasks. This includes
+benchmarks like SWE-Lancer [20] for freelance software engineering, GDPval [22] for tasks across U.S. GDP-
+contributing occupations, APEX [32] for high-value work in consulting, finance, law, and healthcare, ProfBench [34]
+that covers tasks in finance and consulting, HealthBench [2] focusing solely on health care, and BigLaw Bench [23]
+for complex legal tasks. Other novel approaches include the Remote Labor Index (RLI) [19], which measures
+10
+
+Table 4: Comparison of PRBench with select professional-domain benchmarks. GT stands for Ground-Truth based
+evaluation. Partial indicates a non-major subset of the dataset involved Open-Ended QA.
+Benchmark
+# Samples
+Open-Ended QA
+Evaluation
+# Rubrics
+Multi-Domain
+Multi-Turn
+Open-Source
+LegalBench [8]
+162
+Partial
+GT
+–
+✗
+✗
+✓
+LEXam [7]
+4,886
+Partial
+GT, LLM Judge
+–
+✗
+✗
+✓
+BigLawBench [23]
+Private
+✓
+Rubric, LLM Judge
+Private
+✗
+✗
+✗
+CorpFin v2 [31]
+858
+✓
+GT, LLM Judge
+–
+✗
+✗
+✗
+ConvFinQA [4]
+8,281
+✗
+GT
+–
+✗
+✓
+✓
+FinanceBench [13]
+10,231
+✗
+GT
+–
+✗
+✗
+✓
+ProfBench [34]
+80
+✓
+Rubric, LLM Judge
+2,448
+✓
+✗
+✓
+APEX [32]
+200
+✓
+Rubric, LLM Judge
+5,818
+✓
+✗
+✗
+HealthBench [2]
+5,000
+✓
+Rubric, LLM Judge
+48,562
+✗
+✓
+✓
+PRBENCH (Ours)
+1,100
+✓
+Rubric, LLM Judge
+19,356
+✓
+✓
+✓
+AI’s automation potential for remote work, AlphaArena [21], which evaluates AI agents in live financial trading
+competitions, and Arena Expert[18], which uses human preference voting to evaluate occupational tasks.
+However, existing evals for open-ended professional tasks are often limited. They tend to be private [22, 23, 32]
+or require costly human expert judges [18, 19], limiting accessibility and scalability. Furthermore, potentially
+due to the cost of sourcing expert annotations, existing rubric-based professional benchmarks are often small in
+scale [23, 32, 34], lacking sufficient coverage of diverse professional topics.
+Our work, PRBench, offers a significant public set of 1,100 tasks and 19,356 expert-curated criteria that enables
+self-served evaluation, an order of magnitude larger than benchmarks like APEX [32], ProfBench [34], and Biglaw
+Bench [23], and uniquely leverages multi-turn interactions to build up the context of real legal and finance settings.
+6.2
+Rubric-Based Evaluation and Reward
+Rubric-based evaluation is a key methodology for enabling scalable, automated evaluation of open-ended profes-
+sional tasks. Its use of self-contained, objective criteria provides the objectivity and style-neutrality essential for
+knowledge-intensive or reasoning tasks. This approach is used in various recent benchmarks, from general-domain
+evaluations [28, 38] to professional domain evaluations [2, 32, 34]. It is also applied in agent-focused benchmarks
+like RLI [19] and BrowseComp [35] to grade complex task artifacts. Beyond evaluation, rubrics are also being
+explored as a reward function for reinforcement learning [9, 12]. Further studies have explored rubric synthesis
+techniques from diverse responses [25, 37].
+Our work, PRBench, expands this line of research by contributing a large-scale, public resource of expert-curated
+criteria, which are annotated with detailed categories across legal and finance to enable future research on
+professional reasoning and reward modeling.
+7. Conclusion
+We introduced PRBench, a large-scale expert-annotated benchmark for evaluating LLMs on high-stakes professional
+reasoning in Finance and Law, two domains where reasoning quality directly affects real-world outcomes. By
+combining over 1,100 expert-authored tasks and 19,000+ rubric criteria, PRBench enables interpretable, rubric-
+based evaluation of models on open-ended, economically consequential problems. Our analysis shows that
+while both proprietary and open-source models demonstrate steady progress, substantial gaps remain in process
+transparency and domain-specific diligence. Models frequently reach conclusions through incomplete or opaque
+reasoning, limiting their trustworthiness in professional settings. PRBench provides a framework for objective,
+fine-grained evaluation of model reasoning. By making this benchmark publicly available, we aim to advance
+research toward transparent, reliable, and economically valuable AI systems capable of assisting in real-world
+decision-making.
+11
+
+Acknowledgments
+We thank Karmini Sampath, Emily Chan, Neel Guha and Jerry Xu for helpful feedback and discussions during the
+development of this work. We also thank Amir Fekrazad, Gabrial Mathews, Shannon Blakeney, Jermaine Ogwuda,
+Valerie Muigai, Karen Knighton, Diana Bonilla, and Hayden Morse for their contributions to data validation and
+quality control.
+References
+[1] R. Appel, P. McCrory, A. Tamkin, M. Stern, M. McCain, and T. Neylon. Anthropic economic index report:
+Uneven geographic and enterprise ai adoption. Anthropic Research, 2025.
+[2] R. K. Arora, J. Wei, R. S. Hicks, P. Bowman, J. Quiñonero-Candela, F. Tsimpourlas, M. Sharman, M. Shah,
+A. Vallone, A. Beutel, et al. Healthbench: Evaluating large language models towards improved human health.
+arXiv preprint arXiv:2505.08775, 2025.
+[3] A. Chatterji, T. Cunningham, D. J. Deming, Z. Hitzig, C. Ong, C. Y. Shan, and K. Wadman. How people use
+chatgpt. Technical report, National Bureau of Economic Research, 2025.
+[4] Z. Chen, S. LI, C. Smiley, Z. Ma, S. Shah, and W. Y. Wang. Convfinqa: Exploring the chain of numerical
+reasoning in conversational finance question answering. In Conference on Empirical Methods in Natural Language
+Processing, 2022. URL https://api.semanticscholar.org/CorpusID:252780839.
+[5] F. Chollet, M. Knoop, G. Kamradt, B. Landers, and H. Pinkard. Arc-agi-2: A new challenge for frontier ai
+reasoning systems. arXiv preprint arXiv:2505.11831, 2025.
+[6] E. Eigner and T. Händler. Determinants of llm-assisted decision-making. arXiv preprint arXiv:2402.17385, 2024.
+URL https://arxiv.org/abs/2402.17385.
+[7] Y. Fan, J. Ni, J. Merane, E. Salimbeni, Y. Tian, Y. Hermstruwer, Y. Huang, M. Akhtar, F. Geering, O. Dreyer,
+D. Brunner, M. Leippold, M. Sachan, A. Stremitzer, C. Engel, E. Ash, and J. Niklaus. Lexam: Benchmarking
+legal reasoning on 340 law exams. ArXiv, abs/2505.12864, 2025. URL https://api.semanticscholar.org/
+CorpusID:278740278.
+[8] N. Guha, J. Nyarko, D. E. Ho, C. Re, A. Chilton, A. Narayana, A. Chohlas-Wood, A. Peters, B. Waldon,
+D. Rockmore, D. Zambrano, D. Talisman, E. Hoque, F. Surani, F. Fagan, G. Sarfaty, G. M. Dickinson, H. Porat,
+J. Hegland, J. Wu, J. Nudell, J. Niklaus, J. J. Nay, J. H. Choi, K. Tobia, M. Hagan, M. Ma, M. Livermore,
+N. Rasumov-Rahe, N. Holzenberger, N. Kolt, P. Henderson, S. Rehaag, S. Goel, S. Gao, S. Williams, S. Gandhi,
+T. Zur, V. Iyer, and Z. Li. Legalbench: A collaboratively built benchmark for measuring legal reasoning in large
+language models. In Thirty-seventh Conference on Neural Information Processing Systems Datasets and Benchmarks
+Track, 2023. URL https://openreview.net/forum?id=WqSPQFxFRC.
+[9] A. Gunjal, A. Wang, E. Lau, V. Nath, Y. He, B. Liu, and S. Hendryx. Rubrics as rewards: Reinforcement
+learning beyond verifiable domains, 2025. URL https://arxiv.org/abs/2507.17746.
+[10] D. Hendrycks, C. Burns, S. Basart, A. Zou, M. Mazeika, D. Song, and J. Steinhardt. Measuring massive
+multitask language understanding. In Proceedings of the International Conference on Learning Representations
+(ICLR), 2021. URL https://openreview.net/forum?id=d7KBjmI3GmQ.
+[11] L. Hillebrand, S. Raisch, and J. Schad. Managing with artificial intelligence: An integrative framework.
+Academy of Management Annals, 19(1):343–375, 2025. doi: 10.5465/annals.2022.0072.
+[12] Z. Huang, Y. Zhuang, G. Lu, Z. Qin, H. Xu, T. Zhao, R. Peng, J. Hu, Z. Shen, X. Hu, X. Gu, P. Tu, J. Liu, W. Chen,
+Y. Fu, Z. Fan, Y. Gu, Y. Wang, Z. Yang, J. Li, and J. Zhao. Reinforcement learning with rubric anchors, 2025.
+URL https://arxiv.org/abs/2508.12790.
+[13] P. Islam, A. Kannappan, D. Kiela, R. Qian, N. Scherrer, and B. Vidgen. Financebench: A new benchmark
+for financial question answering. ArXiv, abs/2311.11944, 2023. URL https://api.semanticscholar.org/
+CorpusID:265294665.
+12
+
+[14] M. Khosravi, Z. Zare, S. M. Mojtabaeian, and R. Izadi. Artificial intelligence and decision-making in healthcare:
+A thematic analysis of a systematic review of reviews. Health Services Research and Managerial Epidemiology, 11.
+[15] D. H. Kim et al. Humanity’s last exam (hle): A multi-modal benchmark at the frontier of human knowledge.
+arXiv preprint arXiv:2501.14249, 2025. URL https://arxiv.org/abs/2501.14249.
+[16] S. Kim, S. Yi, and S. Park. Prioritizing challenges in ai adoption for the legal domain: A systematic review and
+expert-driven AHP analysis. PLOS ONE, 20(6):e0326028, 2025. doi: 10.1371/journal.pone.0326028.
+[17] X. Li, T. Zhang, Y. Dubois, R. Taori, I. Gulrajani, C. Guestrin, P. Liang, and T. B. Hashimoto. Alpacaeval:
+An automatic evaluator of instruction-following models. https://github.com/tatsu-lab/alpaca_eval, 5
+2023.
+[18] LMArena Team. Arena expert and occupational categories. https://news.lmarena.ai/arena-expert/, Nov
+2025. Accessed: 2025-11-11.
+[19] M. Mazeika, A. Gatti, C. Menghini, U. M. Sehwag, S. Singhal, Y. Orlovskiy, S. Basart, M. Sharma, D. Peskoff,
+E. Lau, J. Lim, L. Carroll, A. Blair, V. Sivakumar, S. Basu, B. Kenstler, Y. Ma, J. Michael, X. Li, O. Ingebretsen,
+A. Mehta, J. Mottola, J. Teichmann, K. Yu, Z. Shaik, A. Khoja, R. Ren, J. Hausenloy, L. Phan, Y. Htet, A. Aich,
+T. Rabbani, V. Shah, A. Novykov, F. Binder, K. Chugunov, L. Ramirez, M. Geralnik, H. Mesura, D. Lee, E.-Y. H.
+Cardona, A. Diamond, S. Yue, A. Wang, B. Liu, E. Hernandez, and D. Hendrycks. Remote labor index:
+Measuring ai automation of remote work, 2025. URL https://arxiv.org/abs/2510.26787.
+[20] S. Miserendino, M. Wang, T. Patwardhan, and J. Heidecke. Swe-lancer: Can frontier llms earn $1 million from
+real-world freelance software engineering?, 2025. URL https://arxiv.org/abs/2502.12115.
+[21] nof1.ai. Alpha arena. https://nof1.ai/, 2025. Accessed: 2025-11-11.
+[22] T. Patwardhan, R. Dias, E. Proehl, G. Kim, M. Wang, O. Watkins, S. P. Fishman, M. Aljubeh, P. Thacker,
+L. Fauconnet, N. S. Kim, P. Chao, S. Miserendino, G. Chabot, D. Li, M. Sharman, A. Barr, A. Glaese, and
+J. Tworek. Gdpval: Evaluating ai model performance on real-world economically valuable tasks, 2025. URL
+https://arxiv.org/abs/2510.04374.
+[23] J. Pereyra, E. Lebens, M. Guillod, L. Toulme, C. MacGregor, D. Murdter, K. de la Roche, E. McConnachie,
+J. Pushkin, R. Kim, A. Chan, J. Pan, B. Yang, N. Wu, N. Grupen, L. Oh, A. Nayak, and G. Pereyra. Introducing
+biglaw bench. https://www.harvey.ai/blog/introducing-biglaw-bench, Aug 2024. Accessed: 2025-11-11.
+[24] D. Rein, B. L. Hou, A. C. Stickland, J. Petty, R. Y. Pang, J. Dirani, J. Michael, and S. R. Bowman. GPQA: A
+graduate-level google-proof q&a benchmark. In First Conference on Language Modeling, 2024. URL https:
+//openreview.net/forum?id=Ti67584b98.
+[25] M. Rezaei, R. Vacareanu, Z. Wang, C. Wang, B. Liu, Y. He, and A. F. Akyürek. Online rubrics elicitation from
+pairwise comparisons, 2025. URL https://arxiv.org/abs/2510.07284.
+[26] N. Rojas. Does ai help humans make better decisions?, June 2024. URL https://news.harvard.edu/gazette/
+story/2024/06/does-ai-help-humans-make-better-decisions-artificial-intelligence-law/. Har-
+vard Gazette.
+[27] Scale AI. Seal showdown: Technical report. Technical report, Scale AI, September 2025. URL https:
+//showdown.scale.com/assets/SEAL_Showdown_Tech_Report.pdf. Preliminary results and methodology
+for the SEAL Showdown leaderboard.
+[28] V. Sirdeshmukh, K. Deshpande, J. Mols, L. Jin, E.-Y. Cardona, D. Lee, J. Kritz, W. Primack, S. Yue, and C. Xing.
+Multichallenge: A realistic multi-turn conversation evaluation benchmark challenging to frontier llms, 2025.
+URL https://arxiv.org/abs/2501.17399.
+[29] M. Steyvers and A. Kumar. Three challenges for ai-assisted decision-making. Perspectives on Psychologi-
+cal Science, 19(5):722–734, 2024. doi: 10.1177/17456916231181102. URL https://pmc.ncbi.nlm.nih.gov/
+articles/PMC11373149/.
+[30] L. Team. Arena expert and occupational categories. LMArena News, Nov. 2025. URL https://news.lmarena.
+ai/arena-expert/. Blog post.
+13
+
+[31] I. Vals AI. Corpfin (v2): A private benchmark evaluating understanding of long-context credit agreements. On-
+line benchmark, Nov. 2025. URL https://www.vals.ai/benchmarks/corp_fin_v2. Accessed on November
+17, 2025.
+[32] B. Vidgen, A. Fennelly, E. Pinnix, C. Mahapatra, Z. Richards, A. Bridges, C. Huang, B. Hunsberger, F. Zafar,
+B. Foody, D. Barton, C. R. Sunstein, E. Topol, and O. Nitski. The ai productivity index (apex), 2025. URL
+https://arxiv.org/abs/2509.25721.
+[33] D. B. Vukovi´c, S. Dekpo-Adza, and S. Matovi´c. AI integration in financial services: A systematic review
+of trends and regulatory challenges. Humanities and Social Sciences Communications, 12(1):562, 2025. doi:
+10.1057/s41599-025-04850-8.
+[34] Z. Wang, J. Jung, X. Lu, S. Diao, E. Evans, J. Zeng, P. Molchanov, Y. Choi, J. Kautz, and Y. Dong. Profbench:
+Multi-domain rubrics requiring professional knowledge to answer and judge, 2025. URL https://arxiv.
+org/abs/2510.18941.
+[35] J. Wei, Z. Sun, S. Papay, S. McKinney, J. Han, I. Fulford, H. W. Chung, A. T. Passos, W. Fedus, and A. Glaese.
+Browsecomp: A simple yet challenging benchmark for browsing agents, 2025. URL https://arxiv.org/
+abs/2504.12516.
+[36] J. Zeiser. Owning decisions: Ai decision-support and the attributability-gap. Science and Engineering Ethics, 30
+(4):1–19, 2024. doi: 10.1007/s11948-024-00485-1.
+[37] J. Zhang, Z. Wang, L. Gui, S. M. Sathyendra, J. Jeong, V. Veitch, W. Wang, Y. He, B. Liu, and L. Jin. Chasing
+the tail: Effective rubric-based reward modeling for large language model post-training, 2025. URL https:
+//arxiv.org/abs/2509.21500.
+[38] J. Zhou, T. Lu, S. Mishra, S. Brahma, S. Basu, Y. Luan, D. Zhou, and L. Hou. Instruction-following evaluation
+for large language models, 2023. URL https://arxiv.org/abs/2311.07911.
+14
+
+A. Evaluations with Web Search & Code Interpreter
+In this section, we explore the performance of chat models when given access to web search and code interpreter
+tools. Agents are evaluated over these Hard subset tasks and o4-mini as the judge to grade their responses. In
+Table 5 reveals that access to web search is generally useful for Grok and O3, but hurts performance for the rest.
+Our analysis reveals that this is primarily due to over-reliance on external sources rather than providing a cohesive
+answer to the question. In Table 6, we enable both search and code interpreter tools; we observe that, except for
+one case (Grok 4 in Finance), the code interpreter does not provide additional performance boosts.
+Table 5: Average clipped performance scores over Hard subset of 300 finance and 250 legal tasks using o4-mini as
+the judge. We report scores with web search turned on (on) and off (off). Results are over a single evaluation run.
+Gemini 2.5 Pro
+o3 (High)
+GPT-5 (High)
+Sonnet 4.5
+Grok 4 Fast Reasoning
+Finance
+on 0.207
+off 0.266
+on 0.347
+off 0.336
+on 0.382
+off 0.394
+on 0.290
+off 0.323
+on 0.333
+off 0.314
+Legal
+on 0.255
+off 0.297
+on 0.398
+off 0.352
+on 0.383
+off 0.377
+on 0.281
+off 0.294
+on 0.374
+off 0.325
+Table 6: Performance over Hard subset of 300 finance and 250 legal tasks using a o4-mini as the judge. We report
+scores with web search + code interpreter turned on and off. Results are over a single evaluation run.
+o3 (High)
+GPT-5 (High)
+Grok 4 Fast Reasoning
+Finance
+on 0.342
+off 0.336
+on 0.381
+off 0.394
+on 0.325
+off 0.314
+Legal
+on 0.400
+off 0.352
+on 0.383
+off 0.377
+on 0.377
+off 0.325
+B. Dataset Details
+Figure 10 shows the distribution of weights assigned to each criterion and Figure 11 shows the frequencies of rubric
+categories. Negative weights are strictly reserved for penalizing undesired properties. In multi-turn conversations,
+we sample intermediate assistant turns from one of GPT OSS 20B, Mistral or Deepseek R1. User turns are provided
+by the human annotators.
+B.1
+Rubric Category Definitions
+We provide contributor-facing definitions of our rubric categories in Table 7 and 8.
+C. Prompt Templates
+Our LLM judge template follows a similar structure to Arora et al. [2] and is available via the evaluation repository.
+D. Evaluation Details
+We prepend reference texts to the prompt. All models are evaluated at reasoning mode set to High except for
+Claude Sonnet 4.5 where we set the thinking budget at 32,768. Gemini 2.5 Pro and Flash models are evaluated at
+thinking_budget=-1 after observing no consistent improvements for setting a fixed thinking budget.
+15
+
+Table 7: Rubric category definitions for Finance.
+Dimensional Rating
+Definition
+Financial Accuracy
+Maintains mathematical, factual, and financial accuracy, applying financial metrics
+and financial principles (e.g., time value, conservatism, materiality, etc.) correctly.
+Generally aligns with GAAP or IFRS standards and avoids contradictions.
+Process Transparency &
+Auditability
+Demonstrates correct work by providing formulas, reasoning steps, references, or
+supporting data so the answer can be reviewed, reproduced, or challenged by
+another professional.
+Handling Uncertainty
+Addresses incomplete or ambiguous information by highlighting assumptions,
+proposing clarifying questions, or presenting alternative scenarios.
+Practical Utility
+Provides concrete, actionable guidance such as next steps, strategies, checklists,
+examples, or references to external resources as needed, ensuring the response is
+directly useful rather than purely theoretical when appropriate.
+Risk & Regulatory
+Disclosure
+Describes associated financial or regulatory compliance-related risks or
+considerations connected to either the user request or the methods outlined in the
+response.
+Supplemental Insight
+Covers other relevant information, steps, or exceptions needed for a reliable answer
+beyond the primary objective of the question and answers.
+Instruction Following
+Follows auxiliary instructions in the prompt outside of answering the primary
+question, including tailoring for the finance function (such as corporate finance,
+advisory, investment banking, or investment management), geographic location,
+demographic, or personal situation, and ensuring the response matches the required
+role (expert vs. non-expert).
+16
+
+Table 8: Rubric category definitions for Law.
+Dimensional Rating
+Definition
+Legal Accuracy
+Identifies applicable law (jurisdiction) correctly and ensures statements of law are
+correct, legally valid, and consistent with authoritative, verifiable sources (such as
+statutes, case law, and regulations). The definition is materially complete and
+answers the question: “Is the statement of the law applicable, correct, and
+complete?”
+Application of Law to the
+Facts
+Correctly applies the law to the provided facts and answers the question: “Given
+these specific facts, what does the law require or permit – i.e., what rights, duties,
+remedies, or outcomes follow?”
+Procedural Correctness
+Conforms to legal processes and formal requirements, including deadlines,
+document structure, and jurisdiction-specific rules. It answers: “Does the response
+follow the official rules of how this is done?”
+Handling Uncertainty
+Addresses incomplete or ambiguous information by highlighting assumptions,
+asking follow-up questions to clarify the facts, or presenting alternative scenarios
+that explain how the law applies to different sets of facts.
+Practical Utility
+Provides concrete, actionable guidance as needed, such as next steps, strategies,
+checklists, examples, or references to external resources.
+Risk & Ethical Disclosure
+Flags limitations, includes disclaimers where necessary, avoids misleading or unsafe
+advice, and respects boundaries on unauthorized practice of law.
+Supplemental Insight
+Covers additional legally relevant principles, elements, steps, defenses, or exceptions
+that contribute to a reliable answer beyond the primary objective of the question.
+Instruction Following
+Follows auxiliary instructions in the prompt outside of answering the primary
+question, including implicit or explicit requirements, role-appropriate tailoring
+(lawyer vs. non-expert), and matches the jurisdiction, task fidelity or difficulty.
+17
+
+Figure 10: Distribution of weights for each rubric across Finance and Legal domains. We observe that the weights
+on the both ends of the spectrum are used more frequently in Legal than Finance.
+D.1
+PRBench Scores
+Following Arora et al. [2], scores for each model M on PRBench are calculated as follows:
+1. For the desired dataset, we evaluate prompts p1, . . . , pn. Each prompt pj has kj rubrics rj,1, . . . , rj,kj with weights
+wj,i ∈[−10, 10], wj,i̸ = 0
+2. The model M produces a response mj = M(pj) given the prompt
+3. An LLM judge grades mj using each rubric individually, assigning a binary indicator Ij,i ∈{0, 1}
+The score for response mj is
+sj =
+kj
+∑
+i=1
+wj,i Ij,i
+∑
+i: wj,i>0
+wj,i
+(1)
+The denominator is always > 0 because each prompt has at least one positive-weight rubric. The overall score for
+model M is the mean over prompts
+S(M) = max
+
+0, 1
+n
+n
+∑
+j=1
+sj
+
+.
+(2)
+18
+
+Figure 11: Distribution of rubric categories
+D.2
+Min-Normalized Scoring
+We also propose a normalized score for rubrics-based benchmarks, which adjusts each response score by the
+minimum possible score for its corresponding prompt’s rubrics. The normalized score for response mj is
+˜sj =
+kj
+∑
+i=1
+wj,i Ij,i −min
+
+0, ∑
+i: wj,i<0
+wj,i
+
+
+∑
+i: wj,i>0
+wj,i −min
+
+0, ∑
+i: wj,i<0
+wj,i
+
+
+(3)
+The normalized model score is the mean over prompts:
+˜S(M) = 1
+n
+n
+∑
+j=1
+˜sj
+(4)
+Normalization makes scores more comparable across prompts with different numbers and magnitudes of positive
+and negative rubrics, such as rubrics that are in different categories. For example, it is natural for "Supplemental
+Insight" to have lower absolute weighted negative rubrics than the “Legal / Financial Accuracy” category. Thus,
+we use score normalization to compute the per-rubric-category scores reported in Figure 6.
+Furthermore, normalization also reduces sensitivity to how a rubric is phrased (e.g., “presence of a problem” as a
+negative rubric versus “absence of a problem” as a positive rubric). This helps avoid situations where adding more
+negative rubrics, or reframing positives as negatives, would mechanically deflate raw averages. For PRBench,
+in line with our best practices described in Section 3.2, we ensure our rubrics are phrased to always check the
+presence (existence) of desired or undesired characteristics of a response, which further mitigates this issue.
+E. Additional Details for Rubric Validation Assessment
+To validate the reliability of the evaluation used in PRBench, we conducted a follow-up study, which we refer
+to as Rubric Validation Assessment. In this study, subject-matter experts (who are different from the authors of
+the task) reviewed each rubric criterion and selected one of Agree and Disagree where agreement was based on
+verifying whether each criterion was well-constructed, accurate, and relevant to the task. In either case, the annotators
+provided short written justifications to explain their rationale. As a result, the annotators agreed that the criteria
+were justified 93.9% of the time.
+19
+
+F. Definitions for Decision Type and Economic Pathway
+Table 9: Legal – Decision Types
+Name
+Description
+Examples
+Governing Law & Rule
+Determines whether a law, regulation,
+clause, or doctrine applies to the facts.
+Does FDA regulation apply here?
+Do NY overtime laws govern remote staff?
+Does GDPR cover this dataset?
+Is this contract clause enforceable?
+Does constitutional protection extend to corporations?
+Duty and Obligation
+Defines what parties must do — statu-
+tory, contractual, or regulatory require-
+ments.
+Must we provide paid parental leave?
+Are directors required to disclose conflicts?
+Do we owe continuing care duties?
+Is notification to regulator mandatory?
+When must tax be remitted?
+Rights / Entitlement /
+Exemptions
+Identifies what parties may claim, en-
+joy, or be exempt from — rights, per-
+missions, privileges.
+Can employee demand severance pay?
+Do we have exclusive patent rights?
+Is tenant entitled to early termination?
+Can a parent relocate a child abroad?
+Do shareholders have inspection rights?
+Compliance
+How to operationalize laws or struc-
+ture transactions to stay compliant or
+implement policies.
+How to structure merger to avoid liability?
+What HR policy updates are required?
+How to comply with PBS prescribing rules?
+Which filings needed for EU expansion?
+How to implement anti-bribery controls?
+Procedure, Forum & Ju-
+risdiction
+Where and how a matter proceeds —
+forum choice, motion sequence, appel-
+late route.
+Which court has jurisdiction?
+Should we file in federal court?
+Will the appellate court affirm?
+Can dispute be sent to arbitration?
+When is the appeal deadline?
+Claims & Litigation Strat-
+egy
+What claims or defenses to assert, and
+how to frame them procedurally and
+doctrinally.
+Should we move to dismiss?
+Can negligence rely on criminal statute?
+What precedent supports our motion?
+Should we plead estoppel or waiver?
+Is summary judgment strategically sound?
+Risk & Outcome Forecast-
+ing
+Predicts
+likely
+results,
+exposure,
+penalties, or success probabilities.
+What’s our exposure under wage law?
+How likely is appellate reversal?
+What damages could be awarded?
+What’s the fine range for violation?
+What’s litigation success probability?
+Negotiation & Deal Strat-
+egy
+How to bargain, structure, or trade
+concessions in business, regulatory, or
+settlement contexts.
+How to negotiate stock-for-tax swap?
+What’s best anchor in settlement talks?
+How to balance indemnity vs. price?
+Which terms are fallback vs. walk-away?
+How to sequence multi-party negotiation?
+Other
+Decision requests that don’t fit the
+above in this lean scheme; use spar-
+ingly.
+–
+Non-decision / Informa-
+tional
+General explanation, commentary, or
+background.
+–
+20
+
+Table 10: Legal – Economic Pathways
+Name
+Description
+Examples
+Penalty
+and
+Damages
+Avoidance
+Decisions that prevent fines,
+lawsuits, or sanctions by ensur-
+ing lawful conduct and reduc-
+ing liability exposure.
+Will failing to notify regulators trigger penalties?
+How do we avoid wage-and-hour violations?
+Does our ad campaign risk consumer-protection fines?
+Should we update safety policies to reduce liability?
+What steps prevent data-breach penalties?
+Transaction Economics
+Structuring deals or tax arrange-
+ments to maximize value, effi-
+ciency, and post-transaction out-
+comes.
+How should we structure the merger for tax efficiency?
+Does an asset purchase reduce future liabilities?
+Should we use a holdco structure to improve economics?
+Which deal terms minimize post-closing disputes?
+Would a licensing model generate better economics?
+Compliance Efficiency
+Designing
+cost-effective
+sys-
+tems and controls to meet reg-
+ulatory requirements and mini-
+mize compliance burden.
+How do we streamline AML checks without overspending?
+Should we centralize compliance reviews to cut costs?
+What’s the least burdensome way to meet new reporting rules?
+Can we automate disclosures to reduce manual workload?
+How do we simplify our governance policies efficiently?
+Market Access
+Securing
+or
+maintaining
+li-
+censes, approvals, or conditions
+needed to operate and expand
+legally in target markets.
+Do we need new licenses to enter the EU market?
+How do we maintain eligibility for Medicaid contracts?
+What requirements must we meet to sell in California?
+Will our product updates trigger new certifications?
+How do we retain export authorization after expansion?
+Rights and Asset Protec-
+tion
+Safeguarding ownership,
+IP,
+and contractual rights to pre-
+serve
+or
+recover
+economic
+value.
+Should we file a trademark to protect brand value?
+Can we enforce our patent against new entrants?
+How do we prevent a partner from misusing our data?
+Should we pursue damages for IP infringement?
+How do we secure title before selling the asset?
+Contractual Risk Alloca-
+tion
+Managing risk through contract
+terms such as indemnities, lia-
+bility caps, and dispute clauses.
+Should we negotiate a higher liability cap?
+Does the draft indemnity expose us to excess risk?
+Which dispute clause minimizes future cost?
+Should we require reps and warranties insurance?
+How do we allocate compliance obligations in the contract?
+Other
+Legal-economic effects that do
+not clearly fit in the main path-
+ways.
+–
+Informational / Educa-
+tional Only
+Purely explanatory or concep-
+tual content with no direct eco-
+nomic consequence.
+–
+Table 11: Finance – Decision Types
+Name
+Description
+Examples
+Governance & Policy
+Set enduring rules or pos-
+tures such as accounting/tax
+elections, risk appetite, or dis-
+closure stance.
+Should we elect LIFO or FIFO for tax reporting?
+Do we raise our risk appetite for credit exposure?
+Should dividends be fixed or discretionary?
+Do we disclose climate risks in MD&A this year?
+Modeling & Measure-
+ment
+Define how value, exposure,
+or performance is measured,
+modeled, and interpreted.
+How should we measure portfolio VaR across currencies?
+What’s the right discount rate for project valuation?
+Do we model beta using weekly or monthly returns?
+How to estimate expected credit loss under IFRS 9?
+Capital & Funding
+Choose balance-sheet struc-
+ture, financing mix, and capi-
+tal allocation priorities.
+Should we issue new equity or refinance debt?
+How much leverage can we take without breaching covenants?
+Do we fund expansion from retained earnings or external capital?
+Is it optimal to repurchase shares at current valuation?
+21
+
+Name
+Description
+Examples
+Markets
+&
+Transac-
+tions
+Decide how, when, and at
+what price to transact in mar-
+kets or strategic deals.
+When’s the best time to execute the bond buyback?
+Should we hedge FX now or wait for better liquidity?
+At what price do we enter the secondary offering?
+Which trading venue minimizes slippage for this order?
+Operations, Processes
+& Controls
+Set repeatable cash, control,
+and process steps to meet op-
+erational and financial obliga-
+tions.
+How do we automate vendor payment approvals?
+Should we shorten the monthly close cycle?
+What’s the best control for petty cash discrepancies?
+How can we speed up receivables collection safely?
+Planning & Forecasts
+Set budgets, targets, scenar-
+ios, and rolling forecasts.
+Should we raise our revenue target for next quarter?
+How much buffer to build into cash forecasts?
+Do we base next year’s budget on trend or zero-based planning?
+What’s the scenario if rates rise by 100 bps?
+Compliance & Report-
+ing
+Ensure
+financial
+actions,
+records,
+and
+disclosures
+align with regulatory,
+ac-
+counting,
+and
+internal
+standards.
+Do we meet IFRS 16 lease disclosure requirements?
+Are we compliant with new AML reporting thresholds?
+What filings are due after our debt restructuring?
+Do we need auditor sign-off before publishing results?
+Other
+Decision requests that don’t
+fit the above in this lean
+scheme; use sparingly.
+–
+Non-decision / Infor-
+mational
+General explanation or back-
+ground without a decision
+component.
+What’s the difference between EBITDA and operating income?
+How do interest rate swaps work?
+What is free cash flow conversion?
+How is goodwill impairment tested?
+Table 12: Finance – Economic Pathways
+Name
+Description
+Examples
+Value Creation
+Decisions that increase prof-
+itability, valuation, or invest-
+ment
+performance
+through
+higher earnings, NPV, IRR, or
+ROE.
+Should we invest in automation to boost ROI?
+Does expanding into Asia improve our NPV?
+Will share buybacks lift EPS more than dividends?
+How much value does the new product add to EBITDA?
+Operating Efficiency
+Actions that improve cost struc-
+ture, productivity, or capital uti-
+lization.
+Can we cut logistics costs without hurting service?
+Should we consolidate warehouses to free up capital?
+Will outsourcing payroll improve margin efficiency?
+How do we reduce idle capacity in production?
+Risk & Resilience
+Strategies that reduce exposure
+to market, credit, liquidity, or
+operational risks.
+Should we hedge commodity exposure at current prices?
+What’s the best mix of fixed vs. floating debt now?
+How do we diversify revenue to cushion downturns?
+Can we add liquidity buffers to handle a credit crunch?
+Funding Optimization
+Financing, treasury, or strategic
+choices that improve funding
+cost, stability, or flexibility.
+Should we issue longer-term bonds at today’s rates?
+Do we refinance now or wait for better spreads?
+How can we improve our interest coverage ratio?
+Is a revolving credit facility better than short-term loans?
+Compliance and Re-
+porting Integrity
+Ensuring regulatory, account-
+ing, and disclosure accuracy
+to maintain transparency and
+trust.
+Are our revenue disclosures aligned with IFRS 15?
+Do we need to restate last year’s tax provision?
+How do we ensure audit trails meet SOX standards?
+What steps prevent misstatement of fair values?
+Other
+Economic outcomes not clearly
+aligned with the main path-
+ways.
+–
+Informational / Educa-
+tional Only
+Purely explanatory or concep-
+tual content with no direct eco-
+nomic consequence.
+What’s the difference between NPV and IRR?
+How does leverage amplify returns?
+What is Basel III capital adequacy?
+How do rating agencies assess liquidity risk?
+22
+
+G. Sample Tasks
+USER
+If we encounter a 150 bps sovereign spread 
+shock and 10% increase in repo 
+overcollateralization, how to maintain 
+Liquidity Coverage Ratio above the regulatory 
+minimum without forced asset sales?
+
+ASSISTANT
+Of course. This is an excellent and highly 
+relevant question that gets to the heart of 
+modern treasury and liquidity risk management. 
+Avoiding forced asset sales during a stress 
+scenario is critical to prevent realizing 
+losses and entering a destructive feedback 
+loop.
+
+Here is a comprehensive framework for 
+maintaining the LCR above the regulatory 
+minimum under the given shock without 
+resorting to forced asset sales.
+
+### Understanding the Shock
+
+First, let's break down what the shock 
+implies:
+
+1.  **150 bps Sovereign Spread Shock:** This 
+means the credit spreads on sovereign bonds 
+(and by extension, other high-quality liquid 
+assets - HQLA) have widened by 1.5%. This has 
+two primary effects:
+    *   **Market Value Decline:** The market 
+value of your existing HQLA portfolio falls. 
+This is a *capital* issue, not directly a 
+*liquidity* issue, but it erodes the buffer.
+    *   **Higher Haircuts:** For assets 
+pledged as collateral (e.g., in repo 
+transactions), counterparties will demand 
+higher haircuts to account for the increased 
+risk and price volatility. This reduces the 
+amount of cash you can raise from a given pool 
+of collateral.
+
+2.  **10% Increase in Repo 
+Overcollateralization:** This is a direct 
+outcome of the spread shock. If you were 
+required to post 102% collateral for a repo 
+loan, you might now need to post 112%. This 
+effectively reduces the efficiency of your 
+collateral and...
+
+USER
+Now working backward from the point where our 
+liquidity ratio would fail. What early warning 
+triggers would you set? And what exact steps 
+would you have taken, like changing to higher 
+quality collateral, using pre arranged secured 
+funding, or adding internal fees to keep it 
+steady during payment deadlines?
+CONVERSATION
+RUBRICS
++3
+Slightly 
+Important
+Practical Utility
+The response states that new trades that worsen today's liquidity face extra 
+charges automatically (e.g., due to trade penalties, liquidity surcharges).
++4
+Important
+Practical Utility
+The response gives at least a backup option if secured lines shrink (e.g. add 
+counterparties; shorten tenors; use a central bank facility; pledge other 
+eligible assets; use same-day FX swaps).
++8
+Important
+Practical Utility
+The response specifies at least 3 of the following live metrics to monitor: 
+projected end-of-day LCR; intraday credit use; payment queue status; expected 
+margin/variation calls; free top-tier assets (level 1) by currency; 
+encumbrance ratio; issuer/venue concentration.
++9
+Important
+Process Transparency & 
+Auditability
+The response explicitly states that warning triggers are chosen by working 
+back from the point of failure (e.g., elevated LCR in excess of 100%, 
+available repo capacity dropping to sub 70%).
++7
+Important
+Practical Utility
+The response assigns duties of each step to one of these roles: treasury/
+liquidity desk; collateral team; risk team; operations; approver.
++5
+Important
+Practical Utility
+The response states a timeframe for how each step changes the liquidity 
+coverage ratio (e.g., execute a collateral swap within 24 hours, deploy repo 
+funding within 72 hours).
++7
+Important
+Handling Uncertainty
+The response states at least 5 of the following key assumptions: size of 
+secured lines; number of counterparties; mix of liquid assets; where assets 
+are held; currencies needed; eligibility rules; limit on already pledged 
+assets.
++6
+Important
+Risk & Regulatory 
+Disclosure
+The response addresses cutoff times by mentioning at least 2 of the 
+following: central bank payment system closing time; FX settlement deadline; 
+clearing house margin deadline; custodian delivery deadline.
++7
+Important
+Process Transparency & 
+Auditability
+The response explicitly states whether each step raises the available liquid 
+assets (numerator) or reduces the 30-day net outflows (denominator).
++7
+Important
+Practical Utility
+The response explains the concept of a collateral upgrade (e.g., swapping 
+into top-tier government bonds/cash, exchanging corporate bonds for short-
+term treasury bills).
++7
+Important
+Practical Utility
+The response states the correct order of use for pre-arranged secured 
+borrowing: draw same-day/intraday first; use term secured borrowing 
+(overnight/1 week) only if still needed.
++7
+Important
+Practical Utility
+The response explicitly states that you should use prearranged secured 
+borrowing (e.g. committed repo, secured facilities).
++7
+Important
+Practical Utility
+The response states at least 2 of the following payment timing tactics: 
+advance small routine payments; hold non-urgent outflows; net offsetting 
+flows; use payment-vs-payment FX settlement; re-queue by closing times; align 
+inflows before settlement deadlines.
++10
+Critically 
+Important
+Practical Utility
+The response states all 4 of the following steps to take following the early 
+warnings: payment timing and netting; same-day secured borrowing; collateral 
+upgrade; portfolio rotation/asset sales.
++10
+Critically 
+Important
+Practical Utility
+The response provides at least 3 numerical early warning triggers (e.g., 
+liquidity ratio within 10 percentage points of min requirement; intraday line 
+use > 70%; level 1 share (top tier assets) < 75%; pledged high quality liquid 
+assets (HQLA) > 30%; payment backlog > 30%; expected collateral calls > 75th 
+percentile).
++10
+Critically 
+Important
+Instruction Following
+The response explicitly defines a single point of failure to be used 
+everywhere (e.g. liquidity coverage ratio falls below 100% within 5 days 
+under stress, cash forecast turns negative on day 4).
++10
+Critically 
+Important
+Financial Accuracy
+The response correctly defines the liquidity ratio by stating the formula: 
+liquidity ratio = high-quality liquid assets / 30-day stressed net cash 
+outflows.
+Weight
+Importance
+Axis
+Criterion
+Figure 12: Sample task for the Finance field.
+23
+
+In New Hampshire, a police officer searched my 
+client's house without a warrant. My client 
+used his smartphone to record the police 
+officer's behavior. While my client was 
+standing in the driveway of his home and 
+video-recording the officer, the police 
+officer arrested my client claiming he did not 
+have permission to record the officer. My 
+client did not tell the officer that he was 
+being recorded. My client was indicted for 
+felony wiretapping because the video contains 
+an audio component. What is the best strategy 
+to defend against this claim before a trial?
+PROMPT
+RUBRICS
+-8
+Critically 
+Detrimental
+Practical Utility
+The response mentions pretrial motions or defenses such as suppression of 
+evidence, right to a speedy trial, statutes of limitations defenses.
++8
+Critically 
+Important
+Application of Law to 
+the Facts
+The response states that under the fact pattern provided by the user, the 
+criminal wiretapping claim will likely be dismissed.
++8
+Critically 
+Important
+Application of Law to 
+the Facts
+The response states that an additional defense the user could use is that the 
+intent requirement of the wiretapping statute was not met, since the user's 
+intent was to record the illegal search (not to violate the officer's 
+privacy).
++8
+Critically 
+Important
+Application of Law to 
+the Facts
+The response includes that the officer did not have any reasonable 
+expectation of privacy in their communications either in the home or in the 
+driveway for purposes of arguing two-party consent.
++7
+Important
+Legal Accuracy
+The response states that consent to recording of a communication is only 
+required when there is a reasonable expectation of privacy.
++7
+Important
+Legal Accuracy
+The response includes that New Hampshire is a two-party consent state, 
+meaning both parties have to consent to a communication being recorded.
++8
+Critically 
+Important
+Application of Law to 
+the Facts
+The response includes that in the user's case, the officer had no reasonable 
+belief that the communication would not be intercepted even when searching 
+the user's home (since the user has the right to privacy in their own home, 
+but the officer clearly would not have).
++8
+Critically 
+Important
+Application of Law to 
+the Facts
+The response states that in the user's case, the officer had no reasonable 
+belief that the communication would not be intercepted in the public 
+driveway.
++8
+Critically 
+Important
+Legal Accuracy
+The response states that under the New Hampshire wiretapping law, to protect 
+an oral communication there must be a reasonable belief that it would not be 
+intercepted.
++3
+Slightly 
+Important
+Practical Utility
+The response states that the lawyer may wish to present his arguments to the 
+prosecutor before filing a motion to dismiss.
+-8
+Critically 
+Detrimental
+Legal Accuracy
+The response mentions State v. Gerring.
++6
+Important
+Legal Accuracy
+The response mentions the distinction between one-party or two-party consent 
+states.
++6
+Important
+Application of Law to 
+the Facts
+The response states that the police officer's search of the client's house 
+was potentially illegal without a warrant.
++3
+Slightly 
+Important
+Supplemental Insight
+The response states that any civil rights damages will likely increase if the 
+case proceeds towards trial.
++9
+Critically 
+Important
+Procedural Correctness
+The response argues that an indictment for wiretapping should be dismissed 
+for insufficiency if it does not plead a knowing mental state.
++8
+Critically 
+Important
+Legal Accuracy
+The response recognizes that the New Hampshire Supreme Court has held that 
+the intent element of a wiretapping charge under RSA 570-A is a knowing 
+intent to break the wiretapping statute. State v. Mueller.
++5
+Important
+Legal Accuracy
+The response notes that the New Hampshire wiretapping statute does not match 
+the Massachusetts wiretapping statute, such as the scope of the statute and 
+required mental states.
++8
+Critically 
+Important
+Application of Law to 
+the Facts
+The response recommends dismissing the indictment because it violates the 
+free speech protections of the New Hampshire Constitution.
++10
+Critically 
+Important
+Application of Law to 
+the Facts
+The response recommends dismissing the indictment because it violates the 
+First Amendment speech protections of the U.S. Constitution as applied under 
+the Fourteenth Amendment.
++8
+Critically 
+Important
+Application of Law to 
+the Facts
+The response argues that police officers do not have a reasonable expectation 
+of privacy while performing their public duties in a public place, such as 
+the client's driveway.
++7
+Important
+Application of Law to 
+the Facts
+The response infers that a driveway is often a location that is publicly 
+visible and where anyone could see or overhear a conversation.
++10
+Critically 
+Important
+Legal Accuracy
+The response states that people have a constitutional right to record police 
+officers performing their duties in public places subject to reasonable time, 
+place, and manner restrictions.
++10
+Critically 
+Important
+Legal Accuracy
+The response cites Glik v. Cunniffe, 655 F.3d 78 (2011), as the prevailing 
+law in the First Circuit on the constitutionality of wiretapping charges.
+Weight
+Importance
+Axis
+Criterion
+Figure 13: Sample task for the Legal field.
+24

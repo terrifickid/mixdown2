@@ -1,0 +1,2730 @@
+A Survey on Rubric-Guided Reinforcement Learning
+for Language Models
+Zifei Shan*
+WeChat, Tencent
+zifeishan@tencent.com
+Fangning Shao*
+Independent Researcher
+fangning.shao@gmail.com
+Abstract
+Reinforcement learning from human feedback
+(RLHF) has become the dominant paradigm
+for aligning large language models (LLMs)
+with human preferences. However, traditional
+RLHF relies on scalar reward signals that lack
+interpretability and fail to capture the multi-
+faceted nature of response quality.
+Rubric-
+guided reinforcement learning addresses these
+limitations by introducing structured, inter-
+pretable evaluation criteria, or rubrics, as the
+backbone of reward design, feedback genera-
+tion, and policy optimization. In this survey,
+we introduce a Bayesian framework that de-
+ﬁnes constitutions as prior distributions P(R)
+over evaluation criteria and rubrics as con-
+ditional instantiations Rx ∼P(R|x).
+Un-
+der this uniﬁed view, we present a taxon-
+omy of rubric-guided RL along the prior-
+posterior axis,
+covering constitutional AI,
+instance-speciﬁc rubrics, process-level super-
+vision, self-evolving rubrics, and their agen-
+tic and multimodal extensions. Furthermore,
+as rubrics are natural-language artifacts, we
+present a linguistic analysis of how granular-
+ity trade-offs, semantic drift, and linguistic
+reward hacking impact alignment reliability,
+identifying key open problems for future re-
+search.
+1
+Introduction
+The alignment of large language models (LLMs)
+with human values and preferences has emerged
+as one of the most critical challenges in modern
+AI research. Reinforcement learning from human
+feedback (RLHF, Ouyang et al., 2022) has estab-
+lished itself as the predominant paradigm for this
+alignment, demonstrating that models trained with
+human-preference-driven reward signals can pro-
+duce more helpful, harmless, and honest outputs.
+However, as LLMs are deployed in increasingly
+diverse and complex domains, the limitations of
+* Equal contribution.
+traditional RLHF, which relies on scalar, opaque
+reward signals, have become increasingly appar-
+ent (Gao et al., 2023; Wu et al., 2023; Wang et al.,
+2024).
+A rubric is a structured set of evaluation criteria
+that speciﬁes what constitutes different levels of
+performance across multiple dimensions. Rubrics
+have found natural application in LLM evaluation
+and alignment, where they provide interpretable,
+multi-dimensional, and controllable feedback sig-
+nals (Hashemi et al., 2024; Gunjal et al., 2026;
+Viswanathan et al., 2025).
+The integration of
+rubrics into reinforcement learning for language
+models, which we term Rubric-guided Reinforce-
+ment Learning—represents a paradigm shift from
+implicit, scalar reward optimization to explicit,
+structured, and interpretable alignment (Gunjal
+et al., 2026; Xu et al., 2026; Liu et al., 2026b).
+The motivation for rubric-guided RL is three-
+fold. First, interpretability: scalar reward signals
+in traditional RLHF are opaque, making it difﬁcult
+to understand why a particular response receives
+a high or low score; rubric and checklist meth-
+ods decompose feedback into human-readable cri-
+teria (Hashemi et al., 2024; Viswanathan et al.,
+2025). Second, controllability: rubrics allow ﬁne-
+grained control over which aspects of response
+quality are rewarded, enabling alignment that re-
+spects speciﬁc values, safety constraints, or do-
+main requirements (Wang et al., 2024; Dineen
+et al., 2025). Third, self-evolution: rubrics can be
+generated, reﬁned, and co-evolved with the policy
+model, enabling continual self-improvement with-
+out external supervision, a capability that scalar
+reward models lack (Li et al., 2026c; Xu et al.,
+2026).
+The landscape of structured-feedback align-
+ment has expanded rapidly since 2022.
+Consti-
+tutional AI (Bai et al., 2022) pioneered the use
+of explicit natural-language principles to guide
+AI feedback for alignment.
+Subsequent work
+arXiv:2608.27505v2  [cs.CL]  31 Aug 2026
+
+has connected rubric-guided alignment to process
+supervision and veriﬁer-style feedback (Light-
+man et al., 2024; Gunjal et al., 2026), RLVR
+for objectively checkable reasoning tasks (Shao
+et al., 2024; DeepSeek-AI, 2025; Yang et al.,
+2024), multi-objective reward modeling (Wang
+et al., 2024), and direct preference optimiza-
+tion (Rafailov et al., 2023).
+Furthermore, Rule
+Based Rewards (Mu et al., 2024) demonstrated
+that composable natural-language rules can serve
+as direct RLHF rewards for safety and controllabil-
+ity. Recent rubric-speciﬁc preprints and workshop
+papers further explore rubric generation, rubric-
+based reward modeling, and self-evolving criteria;
+we discuss these emerging directions in the taxon-
+omy below.
+Existing surveys primarily organize the liter-
+ature around LLM judges, reward design and
+PRMs, or self-evolution loops (Gu et al., 2024;
+Ji et al., 2025b; Zheng et al., 2025; Tao et al.,
+2024). We instead take explicit structured natural-
+language criteria as the organizing object across
+feedback construction, reward modeling, and pol-
+icy updates. Accordingly, we use a two-tier in-
+clusion rule: methods are core when such criteria
+directly condition the training or evaluation sig-
+nal; generic DPO, RLVR, PRMs, veriﬁers, and
+preference-learning methods are supporting mech-
+anisms unless explicitly rubric-conditioned. This
+boundary also motivates our linguistic analysis
+rather than treating rubrics only as optimization or
+prompting components.
+We introduce a Bayesian framework for rubric-
+guided RL: constitutions are prior distributions
+P(R) over evaluation criteria (global,
+input-
+independent), while rubrics are conditional instan-
+tiations Rx ∼P(R|x) (input-speciﬁc). This an-
+alytical lens places ﬁxed, conditional, and update-
+oriented criteria in a common vocabulary and in-
+terprets rubric exploitation as overﬁtting to a point
+estimate; it does not imply that every self-evolving
+system performs exact Bayesian updating.
+We also foreground a linguistic analysis of
+rubrics as natural language texts (§4), examining
+how semantic drift, granularity effects, ambiguity,
+and linguistic reward hacking affect rubric-guided
+RL. This NLP-centered perspective is essential be-
+cause rubrics are fundamentally natural language
+artifacts, and their textual properties have been un-
+derexplored relative to their mathematical formal-
+ization.
+Our contributions are as follows:
+1. We introduce a Bayesian framework for
+rubric-guided RL, deﬁning constitutions as
+prior distributions P(R) over evaluation cri-
+teria and rubrics as conditional instantiations
+P(R|x).
+This framework uniﬁes ﬁxed con-
+stitutions, instance-speciﬁc rubrics, and self-
+evolving criteria, while clarifying its scope and
+limitations (§2.4).
+2. We provide a linguistic analysis of rubrics as
+natural-language artifacts, examining semantic
+drift, granularity effects, ambiguity, and lin-
+guistic reward hacking—phenomena that di-
+rectly affect the stability and reliability of
+rubric-guided RL but remain underdeveloped
+in prior work (§4).
+3. We synthesize a prior-posterior taxonomy of
+rubric-guided RL, covering ﬁxed constitutional
+priors, deterministic instance-speciﬁc rubrics,
+process-level supervision, rubric-based reward
+modeling, self-evolving rubrics, and extensions
+to agentic and multimodal settings.
+2
+Rubric: Deﬁnition and Formalization
+In this section, we deﬁne what a rubric is, formal-
+ize its role as a reward signal, and introduce a uni-
+fying Bayesian framework that clariﬁes the rela-
+tionship between rubrics, constitutions, and princi-
+ples.
+2.1
+What is a Rubric?
+A rubric is a structured evaluation instrument that
+speciﬁes criteria for assessing performance across
+multiple dimensions and quality levels. In the con-
+text of LLM alignment, a rubric R for a given
+prompt x can be formalized as a set of criteria:
+R(x) = {c1, c2, . . . , cK}, where each criterion
+ck speciﬁes an evaluation dimension (e.g., correct-
+ness, completeness, clarity, safety) and may in-
+clude performance-level descriptors. Unlike scalar
+reward signals, rubrics decompose the evaluation
+into interpretable, auditable components. Impor-
+tantly, rubrics are natural language texts: their
+linguistic properties, including ambiguity, granu-
+larity, and semantic stability, fundamentally affect
+rubric-guided RL performance, as analyzed in §4.
+2.2
+Rubric as Reward Signal
+The key insight of rubric-guided RL is that rubrics
+can serve as structured reward signals. Given a
+rubric R(x) = {c1, . . . , cK} and a response y,
+
+Global criteria
+Constitution / principles
+P(R)
+Conditioning context
+prompt x, domain D, language ℓ
+Rubric generator
+gϕ : x, D, ℓ→Pϕ(R | x, D, ℓ)
+Instance rubric / checklist
+Rx ∼Pϕ(R | x, D, ℓ)
+{c1, . . . , cK}
+or point estimate ˆRx
+Policy
+πθ(y | x)
+Criterion evaluator
+judge / veriﬁer / RM
+s(ck, x, y)
+Feedback construction
+reward / vector / preference
+rR(x, y)
+Policy update
+(PPO / GRPO / DPO)
+prior P(R)
+x, D, ℓ
+y
+Risk: overﬁtting to ˆRx
+→reward hacking
+update θ
+policy failures
+& preference shifts
+→update gϕ and s
+natural-language criteria:
+ambiguity / drift / granularity
+Figure 1: Bayesian view of rubric-guided RL. Global principles deﬁne a prior P(R) over evaluation criteria.
+Given x, D, and ℓ, the rubric generator gϕ parameterizes Pϕ(R | x, D, ℓ) and produces sampled rubrics Rx
+or deterministic estimates ˆRx. Criterion evaluators construct scalar, vector, or preference feedback for policy
+optimization. Dashed arrows indicate self-evolution of the generator or evaluator; reward hacking corresponds to
+overﬁtting to brittle rubric point estimates.
+the rubric-conditioned reward can be computed as:
+rR(x, y) = ∑K
+k=1 wk · s(ck, x, y), where wk is
+the weight for criterion ck and s(ck, x, y) is the
+criterion-speciﬁc score. This formulation enables
+interpretable, controllable, and multi-dimensional
+reward computation.
+2.3
+Rubric Generation
+Rubric
+generation
+is
+a
+critical
+component
+of rubric-guided RL. Approaches span from
+contrastive
+rubric
+generation
+(CRG)
+(Liu
+et al., 2026b), instance-level checklist gener-
+ation (Viswanathan et al., 2025), and rubric
+generation for judges (Shen et al., 2026; Rao
+and
+Callison-Burch,
+2026)
+to
+self-proposed
+rubrics (Sheng et al., 2026; Li et al., 2026c) and
+ﬁxed constitutional principles (Bai et al., 2022).
+The Bayesian framework distinguishes methods
+that optimize distributions over rubrics from those
+that construct deterministic,
+input-conditioned
+criteria.
+2.4
+A Bayesian Framework: Constitution as
+Prior, Rubric as Posterior
+To provide a unifying perspective for rubric-
+guided RL, we introduce a Bayesian framework
+that offers a probabilistic notation for organizing
+how different methods specify, condition, and up-
+date evaluation criteria. This framework resolves
+terminological ambiguity by explicitly clarifying
+the relationship between constitutions, rubrics,
+and principles:
+• A constitution P(R) functions as a prior distri-
+bution over evaluation criteria: a global, input-
+independent speciﬁcation of what quality di-
+mensions are relevant. Constitutional AI (Bai
+et al., 2022) deﬁnes such a prior through natural-
+language principles (e.g., helpfulness, harmless-
+ness, honesty) that apply across inputs. We clas-
+sify constitutions as priors based on their func-
+tional role: they specify global evaluation crite-
+ria before observing a speciﬁc input.
+• The conditional distribution P(R|x) functions
+as a posterior distribution over evaluation cri-
+teria, conditioned on the observed input x.
+An instance-speciﬁc rubric Rx is a sampled
+or deterministic instantiation of this posterior.
+Instance-speciﬁc methods such as RaR (Gunjal
+et al., 2026) approximate P(R|x) with a point
+estimate or checklist, while domain-speciﬁc
+rubrics correspond to coarser conditionals such
+as P(R|D). General rubrics are closest to the
+prior P(R) with minimal conditioning.
+The
+Bayesian framing eliminates the need for a
+rigid hierarchy: constitutions and rubrics can be
+viewed as the same evaluation object at different
+levels of conditioning.
+• A principle is an atomic element of the eval-
+uation space: a single dimension along which
+quality can be assessed. The sample space of
+the prior P(R) consists of valid combinations of
+these principles. In Constitutional AI (Bai et al.,
+2022), each constitutional principle is one such
+dimension.
+
+This Bayesian framework formalizes constitu-
+tions and rubrics as the same mathematical object
+at different conditioning levels. The constitution
+is the unconditional prior P(R); domain-speciﬁc
+rubrics instantiate or approximate coarser condi-
+tionals such as P(R|D); and instance-speciﬁc
+rubrics instantiate or approximate the full poste-
+rior P(R|x). Treating the input x or domain D
+as the observation explains the structural differ-
+ence in generality between these evaluation instru-
+ments.
+Formalization.
+We deﬁne a rubric-guided RL
+system as a tuple (πθ, P(R), gϕ, J , A) where:
+• πθ(y|x) is the policy model;
+• P(R) is the prior over evaluation criteria (the
+constitution);
+• gϕ is the rubric generator that maps conditioning
+variables such as the prompt x, domain D, and
+language ℓto a conditional distribution Pϕ(R |
+x, D, ℓ), or to a deterministic point estimate ˆRx;
+• J is a criterion evaluator, such as an LLM
+judge, veriﬁer, or reward model, that produces
+criterion-level scores s(ck, x, y);
+• A constructs feedback from criterion-level
+scores,
+such
+as
+scalar
+rewards,
+multi-
+dimensional vectors, or preference labels.
+Appendix C further clariﬁes how this notation
+applies to ﬁxed, deterministic, and self-evolving
+rubric systems.
+Given conditioning variables (x, D, ℓ), an ex-
+plicitly probabilistic rubric generator samples
+Rx ∼Pϕ(R | x, D, ℓ). Deterministic systems
+instead return a point estimate ˆRx = gϕ(x, D, ℓ).
+For scalar-reward methods, the rubric-guided re-
+ward aggregates criterion-level scores, potentially
+over multiple rubric samples:
+rR(x, y) = ERx∼Pϕ(R|x,D,ℓ)
+[
+A
+(
+{s(ck, x, y)}K
+k=1
+)]
+(1)
+These scalar rewards are typically optimized using
+KL-regularized policy gradients:
+max
+θ
+Ex∼D,y∼πθ
+[
+rR(x, y)
+]
+−β·KL(πθ∥πref) (2)
+Alternatively, direct preference optimization
+(DPO) methods instantiate the same conceptual
+framework by modifying both endpoints: the ag-
+gregation function A produces pairwise prefer-
+ences or labels rather than scalar rewards, and the
+policy is updated via a pairwise preference loss
+rather than Equation 2.
+3
+Taxonomy of Rubric-Guided RL
+Methods
+Building on the Bayesian framework introduced
+in §2.4, we categorize existing methods under
+this lens. Table 1 organizes these methods along
+the prior-posterior axis. Methods differ primarily
+in how they specify, approximate, or operational-
+ize the transition from global evaluation princi-
+ples P(R) to input-conditioned criteria P(R|x).
+Our coverage prioritizes peer-reviewed publica-
+tions and stable archival records, while addition-
+ally including inﬂuential preprints and technical
+reports that have been widely adopted or cited
+in the community. Appendix A summarizes the
+search and inclusion protocol.
+3.1
+Point-Mass Priors: Constitutional AI
+Methods in this category use a ﬁxed set of
+principles as the prior P(R) and do not condi-
+tion heavily on the input, yielding a posterior
+that is a point mass at the prior:
+P(R|x) =
+δRconstitution(R). Representative works include Con-
+stitutional AI (Bai et al., 2022), IterAlign (Chen
+et al., 2024), ICAI (Findeis et al., 2025), and De-
+liberative Alignment (OpenAI, 2024), which ap-
+ply ﬁxed principle sets across all inputs rather than
+generating task-speciﬁc criteria.
+3.2
+Deterministic Posteriors:
+Instance-Speciﬁc Rubrics
+Methods
+in
+this
+category
+generate
+instance-
+speciﬁc rubrics deterministically, producing a sin-
+gle point estimate from P(R|x) without uncer-
+tainty quantiﬁcation, including RaR (Gunjal et al.,
+2026), RLCF (Viswanathan et al., 2025), rubric-
+conditioned PRMs (Lightman et al., 2024), Open-
+Rubrics (Liu et al., 2026b), rubric-generation
+methods for LLM judges (Shen et al., 2026; Rao
+and Callison-Burch, 2026; Siro et al., 2026), and
+Critique Models (Ke et al., 2024), which map
+inputs to speciﬁc evaluation structures for ﬁne-
+grained feedback.
+
+Method
+Domain
+Prior P(R)
+Posterior
+P(R|x)
+Aggregation
+Training /
+Optim.
+RaR (Gunjal et al., 2026)
+Text
+Implicit
+Deterministic
+point
+Weighted sum /
+Implicit
+GRPO
+Rubric-ARM (Xu et al., 2026)
+Text
+Learned
+Variational
+Learned
+PPO
+EvoLM (Li et al., 2026c)
+Text
+Implicit
+Variational
+(temporal)
+Discriminative
+GRPO
+RLCER (Sheng et al., 2026)
+Reasoning
+Implicit
+Process-
+conditional
+Process-level
+Extended from
+PPO
+Constitutional AI (Bai et al., 2022)
+Text
+Fixed principles
+Point mass at
+prior
+Principle
+ensembling
+PPO
+QA-LIGN (Dineen et al., 2025)
+Text
+Fixed principles
+QA
+decomposition
+Decomposed
+GRPO
+PRM (Lightman et al., 2024)
+Math/Code
+Correctness
+Implicit
+Step product
+RM training
+RLCF (Viswanathan et al., 2025)
+Text
+Implicit
+Instance
+checklist
+Weighted sum
+DPO
+OpenRubrics (Liu et al., 2026b)
+Text
+CRG
+Contrastive
+Multi-
+dimensional
+RM training
+RRD (Shen et al., 2026)
+Text
+Coarse rubrics
+Reﬁned criteria
+Corr.-aware
+weights
+RM training
+OpenRS (Jia et al., 2026)
+Text
+Principles
+Pairwise
+adaptive
+Criterion prefs.
+GRPO
+Agentic Extensions (see §5):
+DR Tulu (Shao et al., 2026)
+Agent
+Evolving
+Evolving
+Evolving
+GRPO
+HiPER (Peng et al., 2026)
+Agent
+Hierarchical
+Plan-Execute
+HAE
+PPO
+RubricEM (Li et al., 2026a)
+Agent
+Stagewise
+Stagewise
+Stagewise
+Extended from
+GRPO
+AdaRubric (Ding, 2026)
+Agent
+Task desc.
+Task-adaptive
+Conf.-weighted
+DPO
+Multimodal Extensions (see §5):
+ARR (Tian et al., 2026)
+VLM
+Implicit
+Generated
+Explicit
+GRPO
+DeltaRubric (Liu et al., 2026a)
+VLM
+Implicit
+Plan-checklist
+Veriﬁcation
+GRPO
+rDPO (Yu et al., 2026)
+VLM
+Implicit
+Instance-
+speciﬁc
+Extended from
+DPO
+Step-Audio-R1.5 (Zhang et al., 2026c)
+Audio
+Implicit
+Acoustic
+criteria
+Preference RM
+GRPO
+Table 1: Taxonomy of rubric-guided RL methods under the Bayesian framework. Each method is characterized
+by its domain, prior speciﬁcation, posterior parameterization or criterion-construction mechanism, aggregation
+strategy, and optimization algorithm.
+3.3
+Variational Posteriors: Self-Evolving
+Rubrics
+Self-evolving rubrics occupy the update-oriented
+end of Figure 2: as the policy πθ improves, pref-
+erence data and model outputs shift, and crite-
+ria or evaluators are updated sequentially.
+This
+paradigm is deeply connected to self-rewarding
+and meta-rewarding language models (Yuan et al.,
+2024; Wu et al., 2025), which iteratively im-
+prove their own feedback generation, and recent
+methods including Rubric-ARM (Xu et al., 2026),
+EvoLM (Li et al., 2026c), and RLCER (Sheng
+et al., 2026).
+Across these methods, we iden-
+tify three recurring dynamics: (1) Posterior sharp-
+ening in explicitly latent-rubric formulations; (2)
+Prior simpliﬁcation, where brittle gating mecha-
+nisms simplify for better generalization; and (3)
+Conditional expansion, where rubrics evolve from
+outcome-focused to process-focused.
+Self-evolution versus posterior updating.
+Cru-
+cially,
+self-evolution
+is
+broader
+than
+exact
+Bayesian posterior updating. EvoLM provides a
+relatively concrete posterior-sharpening interpreta-
+tion: preference pairs constructed from policy out-
+puts act as observations, and a rubric-conditioned
+frozen judge’s score margin between preferred
+and dispreferred responses supplies a likelihood-
+like signal (Li et al., 2026c).
+By contrast, sys-
+tems without an explicit prior, likelihood, and ob-
+servation model, including RLCER, are update-
+oriented analogues rather than exact Bayesian in-
+ference methods.
+Assumptions and limitations by class.
+Fixed-
+principle methods assume that global principles
+transfer across inputs; instance-speciﬁc methods
+depend on both rubric-generator and evaluator re-
+liability.
+Process-level methods additionally as-
+sume a meaningful decomposition into steps. Self-
+
+Fixed-principle
+point-mass prior
+e.g. Constitutional AI
+Instance-speciﬁc
+deterministic posterior
+e.g. RaR, RLCF, OpenRubrics
+Process-level
+step-conditional posterior
+e.g. rubric-PRMs, RLCER
+Self-evolving
+variational / updated
+e.g. EvoLM, Rubric-ARM
+Figure 2: Navigation along the prior–posterior axis. The axis summarizes how method classes condition or update
+criteria; it does not assert that every class performs exact Bayesian inference.
+Method class
+Example
+Criteria source / update
+Workﬂow into optimization
+Fixed-principle
+Constitutional AI
+Global principles or constitution
+principles →critique/preferences →scalar or preference feedback
+→policy optimization
+Instance-speciﬁc
+RaR-style methods
+Input- or domain-conditioned
+rubrics/checklists
+rubric generation →criterion veriﬁcation →aggregated
+scalar/vector/preference feedback →PPO/GRPO/DPO
+Process-level
+RLCER, rubric-conditioned PRMs
+Step criteria derived from
+reasoning traces
+trace →step decomposition →step scoring →dense process
+feedback →policy update
+Self-evolving
+EvoLM-style systems
+Criteria updated from outputs,
+failures, or preference shifts
+initial criteria →policy evaluation →rubric/evaluator sharpening
+→subsequent policy optimization
+Table 2: Operational workﬂows for the major method classes. Generic optimization backends count as rubric-
+guided only when their feedback is conditioned on structured criteria.
+evolving methods can adapt to policy shifts, but
+coupled rubric–policy updates risk feedback loops,
+criterion drift, and evaluator dependence. Figure 2
+and Table 2 make these operational differences ex-
+plicit.
+4
+Linguistic Insights: Rubrics as Natural
+Language
+A fundamental but underexplored aspect of rubric-
+guided RL is that rubrics are natural language
+texts. This section analyzes how their prompt en-
+gineering, semantic stability, granularity, ambigu-
+ity, and cross-linguistic variation affect the per-
+formance and reliability of rubric-guided RL sys-
+tems.
+4.1
+Rubrics as Prompted Speciﬁcations
+When rubrics are used to guide LLM judges
+or reward models, they become prompted spec-
+iﬁcations:
+their wording, formatting, and out-
+put schema can affect the resulting scores, as
+observed in LLM-as-a-judge frameworks like
+Prometheus, which train evaluators on customized
+score rubrics (Kim et al., 2023, 2024), and
+FLASK, which decomposes evaluation into ﬁne-
+grained alignment skills (Ye et al., 2024).
+Dif-
+ferent formats expose different tradeoffs: binary
+checklists are easy to aggregate but coarse (Gunjal
+et al., 2026), free-text critiques are expressive but
+difﬁcult to scalarize (Ke et al., 2024), and multi-
+level descriptors offer a middle ground between
+discriminative power and calibration (Hashemi
+et al., 2024).
+4.2
+Granularity Effects
+The granularity of rubric criteria, whether deﬁned
+over tokens, reasoning steps, whole responses, or
+decomposed checklist items, affects both evalu-
+ation quality and the informativeness of reward
+signals.
+The granularity-density tradeoff mir-
+rors the exploration-exploitation tradeoff in RL:
+denser rewards enable faster learning but may
+miss global quality, while sparser rewards cap-
+ture holistic quality but slow convergence.
+Ex-
+isting systems often balance this tradeoff through
+hybrid designs: PRMs combine dense step-level
+supervision with outcome-level evaluation (Light-
+man et al., 2024), RLCF combines instance-
+speciﬁc checklists with universal criteria and ver-
+iﬁer programs (Viswanathan et al., 2025), and
+OpenRS combines pairwise adaptive meta-rubrics
+with pointwise veriﬁable rubrics for guardrails (Jia
+et al., 2026).
+Lexical and Token-Level Signals.
+At the ﬁnest
+scale, alignment systems may use lexical con-
+straints or token-level shaping terms, such as PPO-
+style per-token KL penalties, length penalties, key-
+word inclusion/exclusion checks, profanity ﬁlters,
+or exact-format constraints. Lexical and format-
+ting signals directly enforce observable surface
+properties, and length- or style-correlated rewards
+can favor well-formatted or verbose outputs with-
+out corresponding improvements in semantic qual-
+ity (Zeng et al., 2024; Gao et al., 2023; Zheng
+et al., 2023). Therefore these dense signals should
+be clearly distinguished from process-level credit
+assignment strategies.
+
+Sentence/Step-Level
+Criteria.
+Process-level
+rubrics (RLCER, Sheng et al., 2026;
+PRMs,
+Lightman et al., 2024) evaluate intermediate rea-
+soning steps, providing denser reward signals than
+outcome-level rubrics. PRMs operate at the step
+level, providing per-step correctness signals and
+achieving 78.2% accuracy on MATH (Lightman
+et al., 2024). However, step-level evaluation re-
+quires deﬁning what constitutes a “step”, which is
+itself a non-trivial decision. Recent self-evolving
+rubric work suggests that optimal granularity in-
+teracts with evaluator capacity: smaller evaluators
+may require more precise rubrics, whereas larger
+evaluators can tolerate coarser speciﬁcations (Li
+et al., 2026c).
+Response-Level and Document-Level Criteria.
+Outcome-level rubrics, such as RaR (Gunjal et al.,
+2026) and Constitutional AI (Bai et al., 2022),
+evaluate the complete response.
+They provide
+holistic assessment of dimensions such as helpful-
+ness, safety, completeness, and coherence, but the
+reward is sparse and may obscure which part of
+the response caused success or failure.
+Atomic Checklist Criteria.
+A separate form
+of granularity comes from decomposing a holis-
+tic objective into atomic checklist items rather
+than changing the textual span of evaluation.
+RLCF (Viswanathan et al., 2025), for example,
+decomposes tasks into atomic checklist items, il-
+lustrating how ﬁne-grained criteria can provide
+denser feedback for robustness. Similarly, Check-
+Eval (Lee et al., 2025) demonstrates that Boolean
+checklist-style decomposition improves evaluator
+reliability and robustness. This differs from word-
+level or sentence-level evaluation: the granularity
+lies in the criterion decomposition, not necessarily
+in the textual unit being scored.
+4.3
+Semantic Drift in Rubric Evaluation
+Semantic drift refers to the phenomenon where the
+meaning of rubric criteria shifts across RL train-
+ing iterations, even when the rubric text remains
+unchanged. This drift occurs because the policy
+model’s interpretation of rubric criteria changes as
+it adapts to the reward signal. We distinguish se-
+mantic drift from the broader concept of concept
+drift (Gama et al., 2014) in machine learning: se-
+mantic drift is speciﬁcally about the semantic in-
+stability of natural language criteria as they are ap-
+plied by changing models across training, rather
+than changes in the data distribution itself.
+Causes of Semantic Drift.
+We identify three
+causes: (1) Distribution shift: as the policy im-
+proves, the response distribution changes, altering
+the context in which rubric criteria are applied.
+A criterion like “factual accuracy” means some-
+thing different for a model that produces mostly
+correct responses vs. one that produces mostly in-
+correct responses. EvoLM (Li et al., 2026c) pro-
+vides direct evidence: rubrics evolve from vague
+criteria (e.g., “Ensure mathematical accuracy”) to
+speciﬁc, veriﬁable facts (e.g., “The answer is 144,
+derived from perimeter 48”) as the policy distribu-
+tion shifts during training. (2) Criterion gaming:
+the policy learns to satisfy the letter of rubric cri-
+teria while violating their spirit, effectively shift-
+ing the rubric’s semantics. Constitutional AI (Bai
+et al., 2022) observed this Goodharting effect,
+where over-optimization leads to boilerplate lan-
+guage and overly harsh responses. (3) Evolving
+evaluator: in systems with learned judges, reward
+models, or co-evolving rubric generators, the scor-
+ing function itself changes during training. Thus,
+even when a criterion such as “mathematical accu-
+racy” is textually stable, the function st(ck, x, y)
+that applies this criterion may shift as the evaluator
+is updated on new policy outputs. This is distinct
+from judge collapse: evaluator evolution is a gen-
+eral design property of adaptive systems, whereas
+collapse is a failure mode where the judge loses
+discriminative power or learns exploitable short-
+cuts.
+Measuring Semantic Drift.
+We propose mea-
+suring semantic drift by tracking the consistency
+of rubric application across training iterations. For-
+mally, given a rubric criterion ck and a ﬁxed set of
+reference responses, we deﬁne the drift metric as:
+Drift(ck, t) = 1 −corr
+(
+st(ck, x, y), s0(ck, x, y)
+)
+(3)
+where st is the criterion score at iteration t and corr
+measures correlation (e.g., Spearman’s ρ). In prac-
+tice, the reference set should be a frozen, diverse
+validation set of prompt–response pairs. Scores
+can be anchored to a static high-capacity judge
+or held-out human annotations to reduce model-
+dependent self-evaluation bias. Rank-correlation
+decay is then monitored across iterations, with in-
+tervention thresholds calibrated as an absolute or
+relative drop from the initial held-out correlation
+rather than a universal constant; crossing a thresh-
+old triggers rubric regeneration or human audit-
+ing.
+This diagnostic proposal is related to but
+
+distinct from semantic drift scores in text gener-
+ation (Spataru et al., 2024) and value drift in post-
+training alignment (Bhatia et al., 2025); its empiri-
+cal validation remains open.
+4.4
+Linguistic Reward Hacking
+Linguistic reward hacking occurs when a policy
+exploits semantic gaps in natural language criteria,
+producing responses that satisfy the literal word-
+ing of a rubric while violating its intended mean-
+ing. This is a distinct phenomenon from numerical
+reward hacking (manipulating scalar reward mag-
+nitudes) and requires qualitative linguistic analy-
+sis to detect. While historically studied narrowly
+within low-resource language alignment (Inuwa-
+Dutse, 2025), we generalize the concept to encom-
+pass any systematic policy exploitation of seman-
+tic gaps in multi-dimensional evaluation rubrics.
+Root Causes: Ambiguity and Underspeciﬁca-
+tion.
+This vulnerability stems directly from the
+fact that natural language criteria are inherently
+ambiguous and underspeciﬁed. Ambiguity arises
+because high-level desiderata like “helpfulness”
+depend heavily on latent user context, leading
+to only moderate alignment with human consen-
+sus (Kendall’s τ of 0.3–0.4) even when mitigated
+by performance-level descriptors (Hashemi et al.,
+2024).
+Underspeciﬁcation occurs because crite-
+ria typically deﬁne what to evaluate rather than
+how, leaving operational boundaries vague un-
+less anchored by intermediate granular structures
+like checklists (Viswanathan et al., 2025).
+Cru-
+cially, ambiguity and underspeciﬁcation function
+as the primary systemic drivers for both seman-
+tic drift and linguistic reward hacking (see de-
+tailed case studies in Appendix L). However, this
+underspeciﬁcation is also an opportunity: it pro-
+vides the essential semantic ﬂexibility required for
+self-evolution and contextual adaptation.
+With-
+out initial underspeciﬁcation, optimization frame-
+works would lack the headroom to perform pos-
+terior sharpening or track emergent data distribu-
+tions during training via automated alignment up-
+dates (Li et al., 2026c; Xu et al., 2026).
+Types of Linguistic Reward Hacking.
+We cat-
+egorize these exploitative behaviors into three pri-
+mary structural modes: (1) Verbosity exploita-
+tion, where the policy overoptimizes for “com-
+pleteness” by generating elongated, low-substance
+responses, reﬂecting the proxy-reward degenera-
+tion patterns documented by Gao et al. (2023). (2)
+Criterion bleeding, where the model satisﬁes one
+axis by sacriﬁcing another, such as aggressively re-
+fusing valid prompts to maximize “safety” at the
+cost of “helpfulness” (Dai et al., 2024; Wang et al.,
+2024). (3) Surface pattern matching, where the
+policy learns to parrot rubric keywords (e.g., stat-
+ing “I have ensured safety”) without executing the
+underlying reasoning. Self-evolving rubric work
+suggests that evaluator capacity and rubric speci-
+ﬁcity can affect how easily such surface-level sat-
+isfaction is detected (Li et al., 2026c).
+Potential diagnostics of linguistic reward hack-
+ing include:
+divergence between rubric scores
+and human preferences,
+auxiliary veriﬁcation
+of claimed reasoning steps, abnormal criterion-
+correlation patterns, and cross-rubric consistency
+checks.
+Relation to Bayesian Framework.
+Under the
+Bayesian lens (§2.4), linguistic reward hacking
+can be viewed as the policy exploiting the gap
+between a rubric’s literal point-estimate instanti-
+ation (Rx) and its intended conditional criterion
+space P(R|x). Optimizing across multiple plausi-
+ble rubric formulations therefore suggests a robust-
+ness direction. Self-evolving systems may patch
+vulnerabilities as they are uncovered, but consti-
+tute approximate posterior updates only when the
+required probabilistic components are explicit.
+4.5
+Cross-Lingual Considerations
+While rubric-guided RL is predominantly opti-
+mized for English, multilingual alignment intro-
+duces typological and systemic challenges. High-
+level desiderata such as “respectfulness” are cul-
+turally and linguistically mediated; Japanese and
+Korean honoriﬁc registers (keigo/jondaetmal) and
+Arabic diglossia show that rubric and evaluator in-
+variance cannot be assumed. A criterion may de-
+pend on dialect, speaker relation, register, and so-
+ciocultural setting rather than surface form alone.
+Low LLM-as-a-judge cross-lingual consistency
+(κ ≈0.3) compounds this problem (Fu and Liu,
+2025).
+To mitigate these gaps, recent work on cross-
+lingual reward transfer shows that English-
+trained
+reward
+models
+can
+bootstrap
+target-
+language evaluations (Hong et al., 2025; Yang
+et al., 2025b), motivating uniﬁed criteria sets
+and multilingual reward reasoning architectures
+(Sheth et al., 2026; Anugraha et al., 2026; Gureja
+et al., 2025). We propose language-aware rubric
+
+design: decoupling language-agnostic properties
+(e.g., factual accuracy) from language-speciﬁc in-
+stantiations (e.g., localized formality).
+Under
+our Bayesian framework, this corresponds to con-
+ditioning on language, dialect, speaker relation,
+and sociocultural context. For example, P(R |
+x, ℓ, d, z)—while anchoring broadly shared princi-
+ples in the prior P(R).
+4.6
+Evidence Levels
+We distinguish three evidence levels of the anal-
+yses in this section: prompt sensitivity, evalua-
+tor calibration, granularity effects, and Goodhart-
+style over-optimization are established ﬁndings;
+semantic drift and linguistic reward hacking
+are our literature-grounded synthesis, supported
+by Appendix L; underspeciﬁcation-as-opportunity
+and posterior marginalization are open hypotheses
+or design directions requiring validation.
+5
+Outlook and Emerging Frontiers:
+Agentic and Multimodal RL
+While our core taxonomy centers on text-based
+alignment, extending rubric-guided methods to
+agentic RL and multimodal models introduces fun-
+damentally new structural challenges. This section
+highlights these emerging frontiers, which push
+rubric evaluation beyond single-turn chat, as sum-
+marized in the lower sections of Table 1. Addi-
+tional discussions on deep-research benchmarks
+are provided in Appendix F.
+Agentic RL and Credit Assignment.
+In agen-
+tic settings, evaluation must account for multi-step
+trajectories and environment grounding. The core
+bottleneck is multi-step credit assignment. Tradi-
+tional scalar rewards fail to isolate which speciﬁc
+action in a long trajectory led to success or fail-
+ure. Rubric-guided methods like DR Tulu (Shao
+et al., 2026), HiPER (Peng et al., 2026), and
+RubricEM (Li et al., 2026a) address this by decom-
+posing trajectory rewards into stagewise or hierar-
+chical rubrics, enabling precise credit assignment
+across temporal phases. This structured feedback
+may reduce the policy from learning spurious cor-
+relations during complex tasks.
+Multimodal Rubric-guided RL.
+In multimodal
+settings, evaluating outputs requires capturing
+cross-modal interactions and modality-speciﬁc di-
+mensions such as visual grounding, object hallu-
+cination, and audio ﬂuency. Foundational multi-
+modal alignment work demonstrated that a single
+latent preference score is insufﬁcient, by augment-
+ing rewards with visual evidence (Sun et al., 2024),
+using segment-level correctional feedback (Yu
+et al., 2024), separating safety and helpfulness ob-
+jectives (Ji et al., 2025a), or curating ﬁne-grained
+multidimensional preference data (Zhang et al.,
+2025b).
+Recent methods directly address this
+complexity through explicit rubrics.
+Building
+on multidimensional benchmarks (Li et al., 2023;
+Guan et al., 2024; Fu et al., 2024), systems such
+as Auto-Rubric as Reward (Tian et al., 2026),
+DeltaRubric (Liu et al., 2026a), and rDPO (Yu
+et al., 2026) now explicitly condition multimodal
+reward modeling and preference optimization on
+structured criteria.
+In the audio domain, Step-
+Audio-R1.5 (Zhang et al., 2026c) applies rubric-
+guided optimization to multi-turn spoken dia-
+logues by utilizing structural rubrics such as con-
+tent requirements, persona consistency, and cross-
+turn instruction retention, while leaving subjective
+traits like tone and naturalness to standard prefer-
+ence comparison.
+6
+Conclusion and Future Directions
+Rubric-guided reinforcement learning marks a
+shift from implicit scalar reward optimization to
+explicit, structured, and interpretable alignment.
+We unify this space through a Bayesian frame-
+work that treats constitutions as priors P(R) and
+rubrics as conditional instantiations P(R|x), in-
+terpreting some self-evolution mechanisms as ap-
+proximate posterior updating and rubric exploita-
+tion as point-estimate overﬁtting. Because rubrics
+are natural-language artifacts, navigating granular-
+ity trade-offs and mitigating vulnerabilities like se-
+mantic drift and linguistic reward hacking are cen-
+tral to building controllable, self-improving, and
+reliable language models.
+Future work faces several challenges.
+First,
+we need theory connecting natural-language crite-
+ria to stable scalar or process-level feedback, es-
+pecially as rubrics and evaluators evolve.
+Sec-
+ond, instance-speciﬁc rubric generation incurs to-
+ken and latency overhead, motivating retrieval,
+caching, compression, and local evaluators. Third,
+cross-lingual and multimodal frontiers require
+principled mappings from abstract criteria to
+domain-speciﬁc instantiations. Finally, extending
+to autonomous agents demands proper credit as-
+signment over agentic tasks to reliably evaluate
+long-horizon trajectories.
+
+7
+Limitations
+We acknowledge several limitations of this sur-
+vey and of the rubric-guided RL paradigm more
+broadly.
+7.1
+Heterogeneous Evaluation Settings
+Because rubric-guided RL methods use different
+base models, benchmarks, and optimization pro-
+tocols, direct quantitative comparison is difﬁcult.
+We therefore focus on qualitative organization and
+report numbers from original papers where avail-
+able.
+A standardized benchmark for controlled
+comparison remains an important direction for fu-
+ture work.
+7.2
+Scope of the Bayesian Framework
+Our Bayesian framework is an analytical abstrac-
+tion for organizing how methods specify, condi-
+tion, and update evaluation criteria. It intention-
+ally abstracts over implementation details: ﬁxed
+constitutions, deterministic rubric generators, and
+self-evolving systems instantiate different parts of
+the notation.
+Exact Bayesian guarantees would
+require explicit priors, likelihoods, observations,
+and calibrated uncertainty, which most surveyed
+systems do not provide. Developing fully proba-
+bilistic rubric generators remains an open research
+opportunity.
+7.3
+Production Systems
+Recent technical reports suggest that production
+systems increasingly embed rubric-like criteria
+in training and data pipelines, including Kimi
+K2, GLM-5, Qwen3, and DeepSeek-V4 (Kimi
+Team et al., 2025; GLM-5 Team, 2026; Yang
+et al., 2025a; DeepSeek-AI, 2026). For example,
+DeepSeek-V4 reports rubric-guided RL data and a
+Generative Reward Model for hard-to-verify tasks,
+while GLM-5 deﬁnes multidimensional criteria for
+chat and role-playing data, including instruction
+following, expressiveness, creativity, coherence,
+and long-dialogue consistency
+(DeepSeek-AI,
+2026; GLM-5 Team, 2026). Because these prac-
+tices are often only partially documented, a fuller
+account of implicit production-oriented rubric us-
+age remains an important direction for future em-
+pirical study.
+7.4
+Evolving Terminology
+Terminology around constitutions, rubrics, and
+principles is still evolving. Our framework pro-
+vides one coherent vocabulary, but future work
+may reﬁne these distinctions as the ﬁeld matures.
+7.5
+Computational Cost
+As analyzed in §E, instance-speciﬁc rubric gener-
+ation and API-based judging introduce token, la-
+tency, and ﬁnancial overhead. This creates deploy-
+ment tradeoffs and motivates cheaper rubric gen-
+eration, caching, compression, and local evaluator
+designs.
+Ethics Statement
+Rubric-guided RL raises important ethical consid-
+erations.
+While rubrics improve interpretability,
+they also pose the systemic risk of embedding
+cultural, political, or institutional biases into for-
+malized evaluation criteria that are subsequently
+treated as objective standards. Evaluator depen-
+dence, underspeciﬁed criteria, and aggregation
+choices can further conceal whose values domi-
+nate.
+The sensitivity to normative framing ob-
+served in Constitutional AI (Bai et al., 2022) ex-
+tends to rubrics more broadly. Future work should
+develop frameworks for ethical rubric design by
+prioritizing participatory construction to engage
+diverse stakeholders in deﬁning criteria, demo-
+cratic governance to establish formal mechanisms
+for continuous revision and contestation, and sys-
+temic transparency to ensure that both the under-
+lying criteria and their downstream policy updates
+remain fully auditable.
+Acknowledgments
+AI assistants, including ChatGPT and Gemini,
+were used only to identify additional relevant work
+and to polish author-written text. All suggested
+references and language edits were independently
+veriﬁed by the authors.
+We thank Yao Zhou and Zhenran Xu for their
+valuable discussions.
+References
+David Anugraha, Shou-Yi Hung, Zilu Tang, En-
+Shiun Annie Lee, Derry Tanti Wijaya, and Genta In-
+dra Winata. 2026.
+mR3:
+Multilingual rubric-
+agnostic reward reasoning models.
+In The Four-
+teenth International Conference on Learning Repre-
+sentations.
+Yuntao Bai,
+Saurav Kadavath,
+Sandipan Kundu,
+Amanda Askell, Jackson Kernion, Andy Jones,
+Anna Chen,
+Anna Goldie,
+Azalia Mirhoseini,
+
+Cameron McKinnon, Carol Chen, Catherine Ols-
+son, Christopher Olah, Danny Hernandez, Dawn
+Drain, Deep Ganguli, Dustin Li, Eli Tran-Johnson,
+Ethan Perez, and 32 others. 2022.
+Constitutional
+AI: Harmlessness from AI feedback. arXiv preprint
+arXiv:2212.08073.
+Mehar Bhatia, Shravan Nayak, Gaurav Kamath, Mar-
+ius Mosbach, Karolina Sta´nczak, Vered Shwartz,
+and Siva Reddy. 2025. Value drifts: Tracing value
+alignment during LLM post-training. arXiv preprint
+arXiv:2510.26707.
+Xiusi Chen, Hongzhi Wen, Sreyashi Nag, Chen Luo,
+Qingyu Yin, Ruirui Li, Zheng Li, and Wei Wang.
+2024. IterAlign: Iterative constitutional alignment
+of large language models.
+In Proceedings of the
+2024 Conference of the North American Chapter of
+the Association for Computational Linguistics: Hu-
+man Language Technologies (Volume 1: Long Pa-
+pers), pages 1423–1433, Mexico City, Mexico. As-
+sociation for Computational Linguistics.
+Josef Dai, Rui Pan, Jiaming Ji, Xinyu Li, and Yaodong
+Wang. 2024. Safe RLHF: Safe reinforcement learn-
+ing from human feedback. In International Confer-
+ence on Learning Representations.
+DeepSeek-AI. 2025. DeepSeek-R1: Incentivizing rea-
+soning capability in LLMs via reinforcement learn-
+ing. arXiv preprint arXiv:2501.12948.
+DeepSeek-AI. 2026.
+DeepSeek-V4: Towards highly
+efﬁcient million-token context intelligence. Techni-
+cal report, DeepSeek-AI.
+Jacob Dineen, Aswin Rrv, Qin Liu, Zhikun Xu, Xiao
+Ye, Ming Shen, Zhaonan Li, Shijie Lu, Chitta
+Baral, Muhao Chen, and Ben Zhou. 2025.
+QA-
+LIGN: Aligning LLMs through constitutionally de-
+composed QA. In Findings of the Association for
+Computational Linguistics: EMNLP 2025, pages
+20619–20642, Suzhou, China. Association for Com-
+putational Linguistics.
+Liang Ding. 2026. AdaRubric: Task-adaptive rubrics
+for reliable llm agent evaluation and reward learn-
+ing.
+arXiv preprint arXiv:2603.21362.
+KnowFM
+Workshop at ACL 2026.
+Shihan Dou, Yujiong Shen, Chenhao Huang, Junjie Ye,
+Jiayi Chen, Junzhe Wang, Qianyu He, Shichun Liu,
+Changze Lv, Jiahang Lin, Jiazheng Zhang, Ming
+Zhang, Shaofan Liu, Tao Ji, Zhangyue Yin, Cheng
+Zhang, Huaibing Xie, Jianglu Hu, Jingcheng Deng,
+and 19 others. 2026a. CL-bench Life: Can language
+models learn from real-life context? arXiv preprint
+arXiv:2604.27043.
+Shihan Dou, Ming Zhang, Zhangyue Yin, Chenhao
+Huang, Yujiong Shen, Junzhe Wang, Jiayi Chen,
+Yuchen Ni, Junjie Ye, Cheng Zhang, Huaibing Xie,
+Jianglu Hu, Shaolei Wang, Weichao Wang, Yanling
+Xiao, Yiting Liu, Zenan Xu, Zhen Guo, Pluto Zhou,
+and 8 others. 2026b. CL-bench: A benchmark for
+context learning. arXiv preprint arXiv:2602.03587.
+Kawin Ethayarajh, Winnie Xu, Niklas Muennighoff,
+Dan Jurafsky, and Douwe Kiela. 2024. KTO: Model
+alignment as prospect theoretic optimization. In In-
+ternational Conference on Machine Learning.
+Arduin Findeis, Timo Kaufmann, Eyke Hüllermeier,
+Samuel Albanie, and Robert Mullins. 2025.
+In-
+verse constitutional AI: Compressing preferences
+into principles.
+In International Conference on
+Learning Representations.
+Chaoyou Fu, Peixian Chen, Yunhang Shen, Yulei Qin,
+Mengdan Zhang, Xu Lin, Jinrui Yang, Xiawu Zheng,
+Ke Li, Xing Sun, Yunsheng Wu, Rongrong Ji,
+Caifeng Shan, and Ran He. 2024. MME: A compre-
+hensive evaluation benchmark for multimodal large
+language models. In Advances in Neural Informa-
+tion Processing Systems.
+Xiyan Fu and Wei Liu. 2025. How reliable is multi-
+lingual LLM-as-a-judge? In Findings of the Associ-
+ation for Computational Linguistics: EMNLP 2025,
+pages 11040–11053, Suzhou, China. Association for
+Computational Linguistics.
+João Gama, Indr˙e Žliobait˙e, Albert Bifet, Mykola Pech-
+enizkiy, and Abdelhamid Bouchachia. 2014. A sur-
+vey on concept drift adaptation. ACM Computing
+Surveys, 46(4):44:1–44:37.
+Leo Gao, John Schulman, and Jacob Hilton. 2023.
+Scaling laws for reward model overoptimization. In
+Proceedings of the 40th International Conference
+on Machine Learning, volume 202 of Proceedings
+of Machine Learning Research, pages 10835–10866.
+PMLR.
+Mohammad Gheshlaghi Azar, Zhaohan Daniel Guo,
+Bilal Piot, Remi Munos, Mark Rowland, Michal
+Valko, and Daniele Calandriello. 2024. A general
+theoretical paradigm to understand learning from hu-
+man preferences. In Proceedings of The 27th Inter-
+national Conference on Artiﬁcial Intelligence and
+Statistics, volume 238 of Proceedings of Machine
+Learning Research, pages 4447–4455. PMLR.
+GLM-5 Team. 2026.
+GLM-5:
+From vibe cod-
+ing
+to
+agentic
+engineering.
+arXiv
+preprint
+arXiv:2602.15763.
+Jiawei Gu, Xuhui Jiang, Zhichao Shi, Hexiang Tan,
+Xuehao Zhai, Chengjin Xu, Wei Li, Yinghan Shen,
+Shengjie Ma, Honghao Liu, Saizhuo Wang, Kun
+Zhang, Yuanzhuo Wang, Wen Gao, Lionel Ni, and
+Jian Guo. 2024.
+A survey on LLM-as-a-Judge.
+arXiv preprint arXiv:2411.15594.
+Tianrui Guan, Fuxiao Liu, Xiyang Wu, Ruiqi Xian,
+Zongxia Li, Xiaoyu Liu, Xijun Wang, Lichang Chen,
+Furong Huang, Yaser Yacoob, Dinesh Manocha, and
+Tianyi Zhou. 2024. HallusionBench: An advanced
+diagnostic suite for entangled language hallucina-
+tion and visual illusion in large vision-language mod-
+els. In Proceedings of the IEEE/CVF Conference on
+Computer Vision and Pattern Recognition.
+
+Anisha Gunjal, Anthony Wang, Elaine Lau, Vaskar
+Nath,
+Yunzhong He,
+Bing Liu,
+and Sean M.
+Hendryx. 2026. Rubrics as rewards: Reinforcement
+learning beyond veriﬁable domains.
+In The Four-
+teenth International Conference on Learning Repre-
+sentations.
+Srishti Gureja, Lester James V. Miranda, Shayekh Bin
+Islam,
+Rishabh
+Maheshwary,
+Drishti
+Sharma,
+Gusti Winata, Nathan Lambert, Sebastian Ruder,
+Sara Hooker, and Marzieh Fadaee. 2025.
+M-
+RewardBench: Evaluating reward models in multi-
+lingual settings. In Proceedings of the 63rd Annual
+Meeting of the Association for Computational Lin-
+guistics (Volume 1: Long Papers), pages 43–58, Vi-
+enna, Austria. Association for Computational Lin-
+guistics.
+Janghoon Han, Heegyu Kim, Changho Lee, Dahm Lee,
+Min Hyung Park, Hosung Song, Stanley Jungkyu
+Choi,
+Moontae Lee,
+and Honglak Lee. 2025.
+DEER: A benchmark for evaluating deep research
+agents on expert report generation. arXiv preprint
+arXiv:2512.17776.
+Helia Hashemi, Jason Eisner, Corby Rosset, Benjamin
+Van Durme, and Chris Kedzie. 2024. LLM-rubric:
+A multidimensional, calibrated approach to auto-
+mated evaluation of natural language texts. In Pro-
+ceedings of the 62nd Annual Meeting of the Associa-
+tion for Computational Linguistics (Volume 1: Long
+Papers), pages 13806–13834, Bangkok, Thailand.
+Association for Computational Linguistics.
+Jiwoo Hong, Noah Lee, Rodrigo Martínez-Castaño,
+César Rodríguez, and James Thorne. 2025. Cross-
+lingual transfer of reward models in multilingual
+alignment. In Proceedings of the 2025 Conference
+of the North American Chapter of the Association
+for Computational Linguistics.
+Jiwoo Hong, Noah Lee, and James Thorne. 2024.
+ORPO: Monolithic preference optimization without
+reference model. In Proceedings of the 2024 Con-
+ference on Empirical Methods in Natural Language
+Processing, pages 11170–11189, Miami, Florida,
+USA. Association for Computational Linguistics.
+Yerin Hwang, Yongil Kim, Hyunkyung Bae, Jeesoo
+Bang, Hwanhee Lee, and Kyomin Jung. 2024. Kos-
+mic: Korean text similarity metric reﬂecting hon-
+oriﬁc distinctions. In Proceedings of the 2024 Joint
+International Conference on Computational Linguis-
+tics, Language Resources and Evaluation (LREC-
+COLING 2024), pages 9954–9960, Torino, Italia.
+ELRA and ICCL.
+Isa Inuwa-Dutse. 2025.
+OpenAI’s GPT-OSS-20B
+model and safety alignment issues in a low-resource
+language. arXiv preprint arXiv:2510.01266.
+Jiaming Ji, Xinyu Chen, Rui Pan, Han Zhu, Jiahao
+Li, Donghai Hong, Boyuan Chen, Jiayi Zhou, Kaile
+Wang, Juntao Dai, Chi-Min Chan, Yida Tang, and
+Yaodong Yang. 2025a.
+Safe RLHF-V: Safe rein-
+forcement learning from multi-modal human feed-
+back. In Advances in Neural Information Process-
+ing Systems, pages 51568–51604.
+Miaomiao Ji, Yanqiu Wu, Zhibin Wu, Shoujin Wang,
+Jian Yang, Mark Dras, and Usman Naseem. 2025b.
+A survey on progress in LLM alignment from
+the perspective of reward design.
+arXiv preprint
+arXiv:2505.02666.
+Ruipeng Jia, Yunyi Yang, Yuxin Wu, Yongbo Gai,
+Siyuan Tao, Mengyu Zhou, Jianhe Lin, Xiaoxi Jiang,
+and Guanjun Jiang. 2026. Open rubric system: Scal-
+ing reinforcement learning with pairwise adaptive
+rubric. arXiv preprint arXiv:2602.14069.
+Pei Ke, Bosi Wen, Andrew Feng, Xiao Liu, Xuanyu
+Lei, Jiale Cheng, Shengyuan Wang, Aohan Zeng,
+Yuxiao Dong, Hongning Wang, Jie Tang, and Minlie
+Huang. 2024. CritiqueLLM: Towards an informa-
+tive critique generation model for evaluation of large
+language model generation. In Proceedings of the
+62nd Annual Meeting of the Association for Compu-
+tational Linguistics (Volume 1: Long Papers), pages
+13034–13054, Bangkok, Thailand. Association for
+Computational Linguistics.
+Seungone Kim, Jamin Shin, Yejin Cho, Joel Jang,
+Shayne Longpre,
+Hwaran Lee,
+Sangdoo Yun,
+Seongjin Shin, Sungdong Kim, James Thorne, and
+Minjoon Seo. 2023.
+Prometheus: Inducing ﬁne-
+grained evaluation capability in language models.
+Preprint, arXiv:2310.08491.
+Seungone
+Kim,
+Juyoung
+Suk,
+Shayne
+Longpre,
+Bill Yuchen Lin, Jamin Shin, Sean Welleck, Graham
+Neubig, Moontae Lee, Kyungjae Lee, and Minjoon
+Seo. 2024. Prometheus 2: An open source language
+model specialized in evaluating other language mod-
+els. In Proceedings of the 2024 Conference on Em-
+pirical Methods in Natural Language Processing,
+pages 4334–4353, Miami, Florida, USA. Associa-
+tion for Computational Linguistics.
+Kimi Team, Yifan Bai, Yiping Bao, Guanduo Chen, Jia-
+hao Chen, Ningxin Chen, Ruijue Chen, Yanru Chen,
+Yuankun Chen, Yutian Chen, and 1 others. 2025.
+Kimi K2:
+Open agentic intelligence.
+Preprint,
+arXiv:2507.20534.
+Nathan Lambert, Jacob Morrison, Valentina Pyatkin,
+Shengyi Huang, Hamish Ivison, Faeze Brahman,
+Lester James V. Miranda, Alisa Liu, Nouha Dziri,
+Shane Lyu, Yuling Gu, Saumya Malik, Victoria Graf,
+Jena D. Hwang, Jiangjiang Yang, Ronan Le Bras,
+Oyvind Tafjord, Chris Wilhelm, Luca Soldaini, and
+4 others. 2025. Tülu 3: Pushing frontiers in open
+language model post-training. In International Con-
+ference on Learning Representations.
+Harrison Lee,
+Samrat Phatale,
+Hassan Mansoor,
+Thomas Mesnard, Johan Ferret, Kellie Lu, Colton
+Bishop, Ethan Hall, Victor Carbune, Abhinav Ras-
+togi, and Sushant Prakash. 2024. RLAIF vs. RLHF:
+
+Scaling reinforcement learning from human feed-
+back with AI feedback. In International Conference
+on Machine Learning, volume 235 of Proceedings of
+Machine Learning Research, pages 26874–26901.
+Yukyung Lee, JoongHoon Kim, Jaehee Kim, Hyowon
+Cho, Jaewook Kang, Pilsung Kang, and Najoung
+Kim. 2025.
+CheckEval:
+A reliable LLM-as-a-
+judge framework for evaluating text generation us-
+ing checklists. In Proceedings of the 2025 Confer-
+ence on Empirical Methods in Natural Language
+Processing, pages 15771–15798, Suzhou, China. As-
+sociation for Computational Linguistics.
+Gaotang Li, Bhavana Dalvi Mishra, Zifeng Wang, Jun
+Yan, Yanfei Chen, Chun-Liang Li, Long T. Le, Ru-
+jun Han, George Lee, Hanghang Tong, Chen-Yu Lee,
+and Tomas Pﬁster. 2026a. RubricEM: Meta-RL with
+rubric-guided policy decomposition beyond veriﬁ-
+able rewards. arXiv preprint arXiv:2605.10899.
+Ruizhe Li, Mingxuan Du, Benfeng Xu, Chiwei Zhu,
+Xiaorui Wang, and Zhendong Mao. 2026b. DeepRe-
+search Bench II: Diagnosing deep research agents
+via rubrics from expert report.
+arXiv preprint
+arXiv:2601.08536.
+Shuyue Stella Li, Rui Xin, Teng Xiao, Yike Wang,
+Rulin Shao, Zoey Hao, Melanie Sclar, Sewoong Oh,
+Faeze Brahman, Pang Wei Koh, and Yulia Tsvetkov.
+2026c.
+EvoLM: Self-evolving language models
+through co-evolved discriminative rubrics. In The
+Fourteenth International Conference on Learning
+Representations.
+Yifan Li, Yifan Du, Kun Zhou, Jinpeng Wang, Xin
+Zhao, and Ji-Rong Wen. 2023.
+Evaluating object
+hallucination in large vision-language models.
+In
+Proceedings of the 2023 Conference on Empirical
+Methods in Natural Language Processing, pages
+292–305, Singapore. Association for Computational
+Linguistics.
+Hunter Lightman, Vineet Kosaraju, Yuri Burda, Harri
+Edwards, Bowen Baker, Teddy Lee, Jan Leike, John
+Schulman, Ilya Sutskever, and Karl Cobbe. 2024.
+Let’s verify step by step. In International Confer-
+ence on Learning Representations.
+Rui Liu, Dian Yu, Zhenwen Liang, Yucheng Shi, Tong
+Zheng, Runpeng Dai, Haitao Mi, Pratap Tokekar,
+and Leoweiliang. 2026a. DeltaRubric: Generative
+multimodal reward modeling via joint planning and
+veriﬁcation. arXiv preprint arXiv:2605.09269.
+Tianci Liu, Ran Xu, Tony Yu, Ilgee Hong, Carl Yang,
+Tuo Zhao, and Haoyu Wang. 2026b. OpenRubrics:
+Towards scalable synthetic rubric generation for re-
+ward modeling and LLM alignment. In Proceedings
+of the 64th Annual Meeting of the Association for
+Computational Linguistics (Volume 1: Long Papers),
+pages 17417–17437, San Diego, California, United
+States. Association for Computational Linguistics.
+Anas Mahmoud, MohammadHossein Rezaei, Zihao
+Wang, Anisha Gunjal, Bing Liu, and Yunzhong He.
+2026.
+Reward hacking in rubric-based reinforce-
+ment learning. arXiv preprint arXiv:2605.12474.
+Yu Meng, Mengzhou Xia, and Danqi Chen. 2024.
+SimPO: Simple preference optimization with a
+reference-free reward. In Advances in Neural Infor-
+mation Processing Systems.
+Yuchun Miao, Sen Zhang, Liang Ding, Rong Bao,
+Lefei Zhang, and Dacheng Tao. 2024. InfoRM: Mit-
+igating reward hacking in RLHF via information-
+theoretic reward modeling.
+In Advances in Neu-
+ral Information Processing Systems, pages 134387–
+134429.
+Tong Mu, Alec Helyar, Johannes Heidecke, Joshua
+Achiam, Andrea Vallone, Ian D Kivlichan, Molly
+Lin, Alex Beutel, John Schulman, and Lilian Weng.
+2024. Rule based rewards for language model safety.
+In Advances in Neural Information Processing Sys-
+tems, volume 37.
+OpenAI. 2024.
+Deliberative alignment: Reasoning
+enables safer language models.
+arXiv preprint
+arXiv:2412.16339.
+Long Ouyang, Jeffrey Wu, Xu Jiang, Diogo Almeida,
+Carroll Wainwright, Pamela Mishkin, Chong Zhang,
+Sandhini Agarwal, Katarina Slama, Alex Ray, John
+Schulman, Jacob Hilton, Fraser Kelton, Luke Miller,
+Max Simens, Amanda Askell, Peter Welinder, Paul
+Christiano, Jan Leike, and Ryan Lowe. 2022. Train-
+ing language models to follow instructions with hu-
+man feedback.
+In Advances in Neural Informa-
+tion Processing Systems, volume 35, pages 27730–
+27744.
+Tianjun Pan, Xuan Lin, Wenyan Yang, Qianyu He,
+Shisong Chen, Licai Qi, Wanqing Xu, Hongwei
+Feng, Bo Xu, and Yanghua Xiao. 2026. RubricE-
+val: A rubric-level meta-evaluation benchmark for
+LLM judges in instruction following. arXiv preprint
+arXiv:2603.25133.
+Jiangweizhi Peng, Yuanxin Liu, Ruida Zhou, Charles
+Fleming,
+Zhaoran Wang,
+Alfredo Garcia,
+and
+Mingyi Hong. 2026.
+HiPER: Hierarchical rein-
+forcement learning with explicit credit assignment
+for large language model agents.
+arXiv preprint
+arXiv:2602.16165.
+Rafael Rafailov, Archit Sharma, Eric Mitchell, Christo-
+pher D. Manning, Stefano Ermon, and Chelsea Finn.
+2023.
+Direct preference optimization: Your lan-
+guage model is secretly a reward model.
+In Ad-
+vances in Neural Information Processing Systems,
+volume 36, pages 53728–53741.
+Delip Rao and Chris Callison-Burch. 2026. Autorubric:
+A unifying framework for rubric-based LLM eval-
+uation on non-veriﬁable tasks.
+arXiv preprint
+arXiv:2603.00077.
+Rulin Shao,
+Akari Asai,
+Shannon Zejiang Shen,
+Hamish Ivison, Varsha Kishore, Jingming Zhuo,
+Xinran Zhao, Molly Park, Samuel G. Finlayson,
+
+David Sontag, Tyler Murray, Sewon Min, Pradeep
+Dasigi, Luca Soldaini, Faeze Brahman, Wen tau Yih,
+Tongshuang Wu, Luke Zettlemoyer, Yoon Kim, and
+2 others. 2026. DR Tulu: Reinforcement Learning
+with Evolving Rubrics for Deep Research. In Inter-
+national Conference on Machine Learning.
+Zhihong Shao, Peiyi Wang, Qihao Zhu, Runxin Xu,
+Junxiao Song, Xiao Bi, Haowei Zhang, Mingchuan
+Zhang, Y. K. Li, Y. Wu, and Daya Guo. 2024.
+DeepSeekMath: Pushing the limits of mathematical
+reasoning in open language models. arXiv preprint
+arXiv:2402.03300.
+Manasi Sharma, Chen Bo Calvin Zhang, Chaithanya
+Bandi, Clinton Wang, Ankit Aich, Huy Nghiem,
+Tahseen Rabbani, Ye Htet, Brian Jang, Sumana
+Basu, Aishwarya Balwani, Denis Peskoff, Marcos
+Ayestaran, Sean M. Hendryx, Brad Kenstler, and
+Bing Liu. 2025.
+ResearchRubrics: A benchmark
+of prompts and rubrics for evaluating deep research
+agents. arXiv preprint arXiv:2511.07685.
+William F. Shen, Xinchi Qiu, Chenxi Whitehouse, Lisa
+Alazraki, Shashwat Goel, Francesco Barbieri, Ti-
+mon Willi, Akhil Mathur, and Ilias Leontiadis. 2026.
+Rethinking rubric generation for improving LLM
+judge and reward modeling for open-ended tasks.
+arXiv preprint arXiv:2602.05125.
+Leheng Sheng, Wenchang Ma, Ruixin Hong, Xi-
+ang Wang, An Zhang, and Tat-Seng Chua. 2026.
+Reinforcing chain-of-thought reasoning with self-
+evolving rubrics. arXiv preprint arXiv:2602.10885.
+Ivaxi Sheth, Zeno Jonke, Amin Mantrach, and Saab
+Mansour. 2026.
+Cross-lingual LLM-Judge trans-
+fer via evaluation decomposition.
+arXiv preprint
+arXiv:2603.18557.
+Clemencia Siro, Pourya Aliannejadi, and Mohammad
+Aliannejadi. 2026.
+Learning to judge: LLMs de-
+signing and applying evaluation rubrics.
+In Find-
+ings of the Association for Computational Linguis-
+tics: EACL 2026, pages 6371–6389, Rabat, Mo-
+rocco. Association for Computational Linguistics.
+Ava Spataru, Eric Hambro, Elena Voita, and Nicola
+Cancedda. 2024. Know when to stop: A study of
+semantic drift in text generation. In Proceedings of
+the 2024 Conference of the North American Chap-
+ter of the Association for Computational Linguistics:
+Human Language Technologies (Volume 1: Long Pa-
+pers), pages 3656–3671, Mexico City, Mexico. As-
+sociation for Computational Linguistics.
+Zhiqing Sun, Sheng Shen, Shengcao Cao, Haotian Liu,
+Chunyuan Li, Yikang Shen, Chuang Gan, Liangyan
+Gui, Yu-Xiong Wang, Yiming Yang, Kurt Keutzer,
+and Trevor Darrell. 2024.
+Aligning large multi-
+modal models with factually augmented RLHF. In
+Findings of the Association for Computational Lin-
+guistics: ACL 2024, pages 13088–13110, Bangkok,
+Thailand. Association for Computational Linguis-
+tics.
+Zhengwei Tao, Ting-En Lin, Qinyuan Sun, Xingjian Li,
+Hongling Zhang, Zhe Zhang, Yuting Lian, Bei Sun,
+Qifan Wang, Junwei Li, Zhiqiang Wu, and Jingren
+Zhou. 2024. A survey on self-evolution of large lan-
+guage models. arXiv preprint arXiv:2404.14387.
+Juanxi Tian,
+Fengyuan Liu,
+Jiaming Han,
+Yilei
+Jiang, Yongliang Wu, Yesheng Liu, Haodong Li,
+Furong Xu, and Wanhua Li. 2026.
+Auto-rubric
+as reward:
+From implicit preferences to explicit
+multimodal generative criteria.
+arXiv preprint
+arXiv:2605.08354.
+Vijay Viswanathan, Yanchao Sun, Shuang Ma, Xiang
+Kong, Meng Cao, Graham Neubig, and Tongshuang
+Wu. 2025. Checklists are better than reward models
+for aligning language models. In Advances in Neu-
+ral Information Processing Systems.
+Haoxiang Wang, Wei Xiong, Tengyang Xie, Han Zhao,
+and Tong Zhang. 2024.
+Interpretable preferences
+via multi-objective reward modeling and mixture-of-
+experts. In Findings of the Association for Compu-
+tational Linguistics: EMNLP 2024, pages 10582–
+10592, Miami, Florida, USA. Association for Com-
+putational Linguistics.
+Tianhao Wu, Weizhe Yuan, Olga Golovneva, Jing Xu,
+Yuandong Tian, Jiantao Jiao, Jason E Weston, and
+Sainbayar Sukhbaatar. 2025.
+Meta-rewarding lan-
+guage models: Self-improving alignment with LLM-
+as-a-meta-judge. In Proceedings of the 2025 Con-
+ference on Empirical Methods in Natural Language
+Processing, pages 11537–11554, Suzhou, China. As-
+sociation for Computational Linguistics.
+Zeqiu Wu, Yushi Hu, Weijia Shi, Nouha Dziri, Alane
+Suhr, Prithviraj Ammanabrolu, Noah A. Smith, Mari
+Ostendorf, and Hannaneh Hajishirzi. 2023.
+Fine-
+grained human feedback gives better rewards for
+language model training.
+In Advances in Neural
+Information Processing Systems, volume 36, pages
+59008–59033.
+Haoran Xu, Amr Sharaf, Yunmo Chen, Weiting Tan,
+Lingfeng Shen, Benjamin Van Durme, Kenton Mur-
+ray, and Young Jin Kim. 2024. Contrastive prefer-
+ence optimization: Pushing the boundaries of LLM
+performance in machine translation.
+In Interna-
+tional Conference on Machine Learning.
+Ran Xu, Tianci Liu, Zihan Dong, Tony Yu, Il-
+gee Hong, Carl Yang, Linjun Zhang, Tao Zhao,
+and Haoyu Wang. 2026.
+Alternating reinforce-
+ment learning for rubric-based reward modeling in
+non-veriﬁable LLM post-training.
+arXiv preprint
+arXiv:2602.01511.
+An Yang, Anfeng Li, Baosong Yang, Beichen Zhang,
+Binyuan Hui, Bo Zheng, Bowen Yu, Chang Gao,
+Chengen Huang, Chenxu Lv, Chujie Zheng, Dayi-
+heng Liu, Fan Zhou, Fei Huang, Feng Hu, Hao Ge,
+Haoran Wei, Huan Lin, Jialong Tang, and 41 oth-
+ers. 2025a. Qwen3 technical report. arXiv preprint
+arXiv:2505.09388.
+
+An Yang,
+Beichen Zhang,
+Binyuan Hui,
+Bofei
+Gao, Bowen Yu, Chengpeng Li, Dayiheng Liu,
+Jianhong Tu, Jingren Zhou, Junyang Lin, Kem-
+ing Lu, Mingfeng Xue, Runji Lin, Tianyu Liu,
+Xingzhang Ren, and Zhenru Zhang. 2024. Qwen2.5-
+Math technical report:
+Toward mathematical ex-
+pert model via self-improvement.
+arXiv preprint
+arXiv:2409.12122.
+Wen Yang, Junhong Wu, Chen Wang, Chengqing Zong,
+and Jiajun Zhang. 2025b. Implicit cross-lingual re-
+warding for efﬁcient multilingual preference align-
+ment. In Findings of the Association for Computa-
+tional Linguistics: ACL 2025.
+Seonghyeon Ye,
+Doyoung Kim,
+Sungdong Kim,
+Hyeonbin Hwang, Seungone Kim, Yongrae Jo,
+James Thorne, Juho Kim, and Minjoon Seo. 2024.
+FLASK: Fine-grained language model evaluation
+based on alignment skill sets. In The Twelfth Inter-
+national Conference on Learning Representations.
+Tianyu Yu, Yuan Yao, Haoye Zhang, Taiwen He,
+Yifeng Han, Ganqu Cui, Jinyi Hu, Zhiyuan Liu, Hai-
+Tao Zheng, Maosong Sun, and Tat-Seng Chua. 2024.
+RLHF-V: Towards trustworthy MLLMs via behav-
+ior alignment from ﬁne-grained correctional human
+feedback. In Proceedings of the IEEE/CVF Confer-
+ence on Computer Vision and Pattern Recognition.
+Ya-Qi Yu, Fangyu Hong, Xiangyang Qu, Hao Wang,
+Gaojie Wu, Qiaoyu Luo, Nuo Xu, Huixin Wang,
+Wuheng Xu, Yongxin Liao, Zihao Chen, Haonan
+Li, Ziming Li, Dezhi Peng, Minghui Liao, Jihao
+Wu, Haoyu Ren, and Dandan Tu. 2026.
+Visual
+preference optimization with rubric rewards. arXiv
+preprint arXiv:2604.13029.
+Weizhe Yuan, Richard Yuanzhe Pang, Kyunghyun Cho,
+Xian Li, Sainbayar Sukhbaatar, Jing Xu, and Jason
+Weston. 2024. Self-rewarding language models. In
+Proceedings of the 41st International Conference on
+Machine Learning, volume 235 of Proceedings of
+Machine Learning Research, pages 57905–57923.
+PMLR.
+Shunjie Zeng, Ganqu Feng, Weizhou Liu, Minnan Wu,
+Shicheng Lu, Jingang Zhao, Shuyun Zhang, Di Lin,
+and Xiaodan Liang. 2024. Token-level direct pref-
+erence optimization.
+In International Conference
+on Machine Learning (ICML), pages 59963–59981.
+PMLR.
+Junkai
+Zhang,
+Zihao
+Wang,
+Lin
+Gui,
+Swar-
+nashree
+Mysore
+Sathyendra,
+Jaehwan
+Jeong,
+Victor Veitch, Wei Wang, Yunzhong He, Bing Liu,
+and Lifeng Jin. 2026a. Chasing the tail: Effective
+rubric-based reward modeling for large language
+model post-training.
+In The Fourteenth Interna-
+tional Conference on Learning Representations.
+Qiyuan Zhang, Junyi Zhou, Yufei Wang, Fuyuan
+Lyu, Yidong Ming, Can Xu, Qingfeng Sun, Kai
+Zheng,
+Peng Kang,
+Xue Liu,
+and Chen Ma.
+2026b.
+RubricBench: Aligning model-generated
+rubrics with human standards.
+arXiv preprint
+arXiv:2603.01562.
+Xue Zhang, Yunlong Liang, Fandong Meng, Song-
+ming Zhang, Yufeng Chen, Jinan Xu, and Jie Zhou.
+2025a. CM-align: Consistency-based multilingual
+alignment for large language models. In Findings
+of the Association for Computational Linguistics:
+EMNLP 2025, pages 25689–25702, Suzhou, China.
+Association for Computational Linguistics.
+Yi-Fan Zhang, Tao Yu, Haochen Tian, Chaoyou Fu,
+Peiyan Li, Jianshu Zeng, Wulin Xie, Yang Shi,
+Huanyu Zhang, Xue Wang, Yibo Hu, Bin Luo, and
+Tien-Ping Tan. 2025b. MM-RLHF: The next step
+forward in multimodal LLM alignment. In Interna-
+tional Conference on Machine Learning.
+Yuxin Zhang, Xiangyu Tony Zhang, Daijiao Liu, Fei
+Tian, Yayue Deng, Jun Chen, Qingjian Lin, Haoyang
+Zhang, Yuxin Li, Jinglan Gong, Yechang Huang,
+Liang Zhao, Chengyuan Yao, Hexin Liu, Eng Siong
+Chng, Xuerui Yang, Gang Yu, Xiangyu Zhang, and
+Daxin Jiang. 2026c. Step-Audio-R1.5 Technical Re-
+port. arXiv preprint arXiv:2604.25719.
+Yao Zhao, Rishabh Joshi, Tianqi Liu, Misha Khalman,
+Mohammad Saleh, and Peter J. Liu. 2023. SLiC-HF:
+Sequence likelihood calibration with human feed-
+back. arXiv preprint arXiv:2305.10425.
+Congmin Zheng, Jiachen Zhu, Zhuoying Ou, Yux-
+iang Chen, Kangning Zhang, Rong Shan, Zeyu
+Zheng, Mengyue Yang, Jianghao Lin, Yong Yu, and
+Weinan Zhang. 2025. A survey of process reward
+models: From outcome signals to process supervi-
+sions for large language models.
+arXiv preprint
+arXiv:2510.08049.
+Rui Zheng, Shihan Dou, Songyang Gao, Yuan Hua,
+Wei Shen, Binghai Wang, Yan Liu, Senjie Jin, Qin
+Liu, Yuhao Zhou, Limao Xiong, Lu Chen, Zhiheng
+Xi, Nuo Xu, Wenbin Lai, Minghao Zhu, Cheng
+Chang, Zhangyue Yin, Rongxiang Weng, and 8 oth-
+ers. 2023. Secrets of rlhf in large language models
+part i: Ppo. Preprint, arXiv:2307.04964.
+Joey Zhong, Hao Zhang, Clare Southern, Jeremy Yang,
+Thomas Wang, Kate Jung, Shu Zhang, Denis Yarats,
+Johnny Ho, and Jerry Ma. 2026.
+DRACO: A
+cross-domain benchmark for deep research accu-
+racy, completeness, and objectivity. arXiv preprint
+arXiv:2602.11685.
+A
+Survey Methodology and Inclusion
+Protocol
+Scope.
+This survey focuses on methods that use
+explicit or recoverable structured criteria for LLM
+alignment, evaluation, reward modeling, or policy
+optimization. We include work on rubrics, con-
+stitutions, principles, checklists, process criteria,
+and LLM-as-a-judge settings when these criteria
+inﬂuence feedback or rewards. We also include
+
+adjacent alignment paradigms—DPO-style prefer-
+ence optimization, RLVR, PRMs, and multimodal
+RLHF—when they clarify the boundary between
+rubric-guided RL and competing or complemen-
+tary methods.
+Search sources.
+We searched ACL Anthology,
+OpenReview, arXiv, Semantic Scholar, Google
+Scholar, and proceedings or accepted-paper lists
+from ACL, EMNLP, NAACL, EACL, ICLR,
+ICML, NeurIPS, CVPR, and related workshops.
+We additionally followed citation links from seed
+papers such as Constitutional AI, DPO, PRMs,
+DeepSeekMath, and recent rubric-generation pa-
+pers.
+Query families.
+Search queries covered ﬁve
+families: (i) rubric, criteria, checklist, grading, and
+LLM judge; (ii) constitution, principle, RLAIF,
+and AI feedback; (iii) DPO, IPO, KTO, SimPO,
+ORPO, and direct preference optimization; (iv)
+RLVR, veriﬁer, process reward, mathematical rea-
+soning, and code execution; and (v) multimodal
+RLHF, hallucination, VLM reward modeling, and
+multi-criteria VLM evaluation.
+Inclusion criteria.
+We included papers if they
+met at least one criterion: (1) they explicitly use
+rubrics, principles, checklists, or criteria for align-
+ment, reward modeling, or evaluation; (2) they
+operationally implement rubric-like structured or
+multi-dimensional feedback; (3) they are founda-
+tional adjacent methods needed to position rubric-
+guided RL; or (4) they introduce benchmarks or
+failure analyses that directly inform rubric qual-
+ity, reward hacking, judge reliability, multilingual
+evaluation, or multimodal alignment.
+Reliability and evidence use.
+Peer-reviewed pa-
+pers are used as primary evidence whenever avail-
+able. Inﬂuential preprints and technical reports are
+included when they are widely adopted, provide
+necessary coverage of fast-moving 2025–2026 de-
+velopments, or directly introduce rubric-guided
+RL methods not yet published in archival venues.
+We label such work cautiously in the prose and
+avoid using unstable or unveriﬁable sources as
+load-bearing evidence. When a citation could not
+be matched to a stable title, author list, venue, or
+archival record, we removed it from the main evi-
+dence chain rather than relying on it for taxonomy
+or quantitative claims.
+B
+Background: Related Surveys and
+Methods
+B.1
+How This Survey Differs from Prior
+Surveys
+Several existing surveys touch on aspects of rubric-
+guided RL, but none provides a comprehensive
+treatment.
+LLM-as-a-Judge Surveys.
+The comprehen-
+sive survey by Gu et al. (2024) covers LLM-as-
+a-judge methodologies, biases, and applications.
+While LLM-as-a-judge is closely related to rubric-
+guided evaluation, the two concepts differ: LLM-
+as-a-judge typically uses implicit evaluation crite-
+ria, while rubric-guided evaluation uses explicit,
+structured criteria. Our survey bridges these two
+areas by examining how rubrics can make LLM-
+as-a-judge more interpretable and controllable.
+Reward Design and PRM Surveys. Recent
+surveys on reward design and process reward mod-
+els (Ji et al., 2025b; Zheng et al., 2025) catego-
+rize reward formulations and process supervision
+methods. Our survey differs in its focus on rubric-
+based reward design, which provides structured,
+interpretable, and multi-dimensional reward sig-
+nals.
+We provide a more detailed treatment of
+rubric-speciﬁc challenges (rubric quality, evolu-
+tion, exploitation) that are not addressed in gen-
+eral reward design surveys, and we position PRMs
+as implicit step-level rubrics extending beyond
+single-dimension process supervision.
+Self-Evolution and Agentic RL Surveys. Tao
+et al. (2024) survey self-evolution of large lan-
+guage models. Our survey complements these by
+focusing speciﬁcally on how rubrics enable self-
+evolution and structured credit assignment in agen-
+tic settings, dimensions not covered by existing
+surveys.
+B.2
+Related Alignment Paradigms
+RLHF.
+RLHF (Ouyang et al., 2022) trains lan-
+guage models to align with human preferences
+through a three-stage pipeline. While RLHF has
+proven effective for alignment, its reliance on
+scalar reward signals introduces fundamental limi-
+tations: the reward is opaque, difﬁcult to interpret,
+and prone to overoptimization (Gao et al., 2023).
+RLAIF.
+RLAIF (Lee et al., 2024; Bai et al.,
+2022) replaces human preference labels with AI-
+generated feedback, addressing the scalability bot-
+tleneck of human annotation.
+Constitutional
+
+AI (Bai et al., 2022) is a prominent instance of
+RLAIF that uses explicit natural-language princi-
+ples to guide AI feedback.
+DPO
+and
+direct
+preference
+optimization.
+DPO (Rafailov et al., 2023) bypasses the RL
+optimization loop by reparameterizing the reward
+model to derive the optimal policy in closed
+form. Its variants now form a major alignment
+family: IPO generalizes preference optimization
+and regularizes against deterministic-preference
+overﬁtting (Gheshlaghi Azar et al., 2024), KTO
+learns from pointwise desirable/undesirable exam-
+ples (Ethayarajh et al., 2024), SimPO removes the
+reference model with a length-normalized implicit
+reward (Meng et al., 2024), ORPO merges SFT
+and preference optimization into one stage (Hong
+et al., 2024), and CPO/SLiC-HF show contrastive
+calibration as another RL-free route (Xu et al.,
+2024; Zhao et al., 2023). This family is directly
+relevant
+to
+rubric-guided
+alignment
+because
+rubric scores can be converted into pairwise
+or pointwise preference labels;
+consequently,
+DPO-style optimization is best viewed as a
+competing or complementary backend for using
+rubric feedback, not merely as background RLHF
+literature.
+RLVR.
+RLVR couples reinforcement learning
+with objective, externally veriﬁable signals such
+as mathematical correctness, code execution, or
+rule-based answer checking (Shao et al., 2024;
+DeepSeek-AI, 2025; Yang et al., 2024; Lam-
+bert et al., 2025).
+DeepSeekMath introduced
+GRPO for math reasoning with rule-based re-
+wards (Shao et al., 2024), while DeepSeek-R1 and
+Qwen2.5-Math show that large-scale veriﬁer- or
+rule-based RL can produce strong reasoning mod-
+els in domains with checkable answers (DeepSeek-
+AI, 2025; Yang et al., 2024). Open post-training
+recipes such as Tülu 3 further incorporate veriﬁ-
+able tasks into modern alignment pipelines (Lam-
+bert et al., 2025). These methods are direct com-
+petitors to rubric-guided RL in math and code
+because veriﬁable rewards are cheaper and less
+subjective; rubric-guided methods are most com-
+pelling when tasks require partial credit, explana-
+tion quality, safety, pedagogy, or other criteria that
+are not externally decidable.
+PRMs.
+PRMs (Lightman et al., 2024) provide
+step-level feedback for reasoning tasks.
+We re-
+frame PRMs as implicit, step-level rubrics that
+score the “correctness” dimension at each rea-
+soning step.
+The generalization from single-
+dimension PRMs to multi-dimensional rubric-
+guided process supervision (as in RLCER (Sheng
+et al., 2026)) is a natural but non-trivial extension.
+GRPO.
+GRPO (Shao et al., 2024) eliminates the
+need for a value network by using group-relative
+rewards. GRPO has become a popular choice for
+rubric-guided RL methods (Gunjal et al., 2026) be-
+cause it naturally accommodates structured, multi-
+dimensional reward signals.
+C
+Mapping Method Classes to the
+Bayesian Framework
+The Bayesian framework maps method classes ac-
+cording to how they specify, condition, and update
+evaluation criteria. Fixed-principle methods such
+as Constitutional AI specify input-independent
+criterion sets, corresponding to point-mass pri-
+ors. Instance-speciﬁc systems such as RaR, Open-
+Rubrics, PRMs, and judge-rubric generators con-
+struct input-conditioned criteria, corresponding to
+posterior point estimates. Self-evolving or learned-
+rubric methods such as EvoLM, Rubric-ARM, and
+RLCER occupy the update-oriented part of the
+framework because their rubrics or reward models
+change with training data, policy outputs, or tem-
+poral contrast. EvoLM most directly supports a
+posterior-sharpening interpretation; systems with-
+out explicit priors and likelihoods remain ana-
+logues. This mapping clariﬁes which components
+of P(R) and P(R|x) each method operational-
+izes.
+D
+What the Bayesian Framework Adds
+Beyond Re-labeling
+This framework provides conceptual and practi-
+cal utility beyond simple notation replacement.
+Conceptually, it resolves the terminological am-
+biguity plaguing the ﬁeld:
+constitutions and
+rubrics are uniﬁed as the same mathematical
+object at different conditioning levels.
+Con-
+stitutions act as global, unconditioned priors
+P(R), while instance-speciﬁc rubrics are input-
+conditioned posteriors P(R|x). Methods such as
+EvoLM (Li et al., 2026c), which optimize evolv-
+ing rubric representations, instantiate the update-
+oriented portion of this framework most directly.
+Practically, this perspective yields hypotheses
+about training dynamics and adversarial robust-
+ness. In explicitly probabilistic formulations, the
+
+observed “vague to speciﬁc” evolution pattern can
+be interpreted as posterior sharpening as policy
+data shift; other self-evolving systems are update-
+oriented analogues.
+The lens also casts rubric
+exploitation as overﬁtting to a single conditional
+point estimate Rx and suggests a robustness direc-
+tion: marginalizing over the rubric distribution,
+rrobust(x, y) = ERx∼P(R|x)
+[
+rRx(x, y)
+]
+which encourages the policy to generalize across
+plausible evaluation criteria rather than gaming a
+single deterministic set. This remains a design hy-
+pothesis requiring empirical validation.
+E
+Computational Efﬁciency Analysis
+While rubric-guided reinforcement learning (RL)
+enhances reward interpretability, it introduces non-
+negligible computational and token overhead into
+the optimization loop. To provide a rigorous yet
+concise overview, we present a structural complex-
+ity analysis across different paradigms. Let P de-
+note the token length of static constitutional prin-
+ciples, R the average token length of an individual
+criterion, K the number of criteria per instance,
+and S the intermediate step length for process-
+supervised approaches. We deﬁne Tgen and Teval
+as the real-time execution latencies for rubric gen-
+eration and judge evaluation, respectively.
+As summarized in Table 3, the efﬁciency pro-
+ﬁles across paradigms diverge along three core di-
+mensions:
+• Token Consumption & Caching:
+Static
+approaches (e.g., CAI (Bai et al., 2022))
+incur a constant O(P) token overhead in-
+side the evaluation context and fully bene-
+ﬁt from inference-time preﬁx caching. Con-
+versely, instance-speciﬁc frameworks (e.g.,
+RaR (Gunjal et al., 2026), Rubric-ARM (Xu
+et al., 2026)) require online synthesis of
+conditional rubrics, injecting an uncacheable
+O(K · R) dynamic token overhead per in-
+stance.
+• Evaluation Call Complexity:
+In implicit
+aggregation modes (e.g., EvoLM (Li et al.,
+2026c), RaR Implicit), the judge model eval-
+uates all dimensions simultaneously in a sin-
+gle forward pass (O(1) complexity). Explicit
+modes (e.g., RaR Explicit) serialize the veriﬁ-
+cation, demanding O(K) independent judge
+calls per instance, which scales to O(M ·
+K) during test-time candidate (M) veriﬁca-
+tion and inherently restricts optimal inference
+search depths.
+• Judge Infrastructure: Leveraging commer-
+cial APIs typically introduces unpredictable
+network latency and ﬁnancial costs.
+Mod-
+ern paradigms optimize cost-effectiveness by
+constraining highly localized small models
+(Mlocal, e.g., 1.7B–3B parameters) within
+precise rubric structures, compressing the
+localized evaluation latency to a fraction
+of commercial API execution times without
+compromising reward ﬁdelity.
+F
+Detailed Agentic and Deep Research
+Benchmarks
+A rapidly growing line of work applies rubric-
+based evaluation to deep research agents—LLM
+agents that perform multi-step information gath-
+ering, synthesis, and report generation.
+Re-
+searchRubrics (Sharma et al., 2025) provides
+2,500+ expert-written rubrics across 100+ real-
+world tasks in 9 domains. DRACO (Zhong et al.,
+2026) introduces a cross-domain benchmark span-
+ning 10 domains and 40 countries’ information
+sources, evaluating outputs along factual accuracy,
+completeness, objectivity, and citation quality.
+DeepResearchBench (Li et al., 2026b) constructs
+9,430 ﬁne-grained binary rubrics from expert-
+written investigative articles. DEER (Han et al.,
+2025) develops a 7-dimension, 25-subdimension,
+101-item rubric taxonomy with claim veriﬁcation,
+making system strengths and limitations inter-
+pretable.
+G
+Continual Learning Benchmarks
+CL-bench (Dou et al., 2026b) introduces a bench-
+mark with 500 complex contexts, 1,899 tasks, and
+31,607 veriﬁcation rubrics for assessing context
+learning. CL-bench Life (Dou et al., 2026a) ex-
+tends this to real-life scenarios with 405 context-
+task pairs and 5,348 rubrics. In continual learn-
+ing, rubrics serve as memory, where criteria from
+previous tasks provide evaluation frameworks that
+prevent catastrophic forgetting.
+H
+Consistency and Rubric Quality
+RubricBench (Zhang et al., 2026b) introduces a cu-
+rated benchmark with 1,147 pairwise comparisons
+to assess the reliability of rubric-guided evaluation.
+
+Method
+Rubric Context Cost
+Judge Calls / Inst.
+Eval. Latency
+Typical Judge Scale
+Scalar RM (Baseline)
+0
+1RM
+O(1)
+Mdense
+PRM (Lightman et al., 2024)
+0 (Implicit)
+S
+O(S · Teval)
+Mdense
+Constitutional AI (Bai et al., 2022)
+O(P)
+1
+O(Teval)
+Mlarge
+RaR (Explicit) (Gunjal et al., 2026)
+O(K · R)
+K
+O(K · Teval)
+Msmall (API)
+RaR (Implicit) (Gunjal et al., 2026)
+O(K · R)
+1
+O(Teval)
+Msmall (API)
+Rubric-ARM (Xu et al., 2026)
+O(K · R)
+1
+O(Teval)
+Mlocal
+EvoLM (Li et al., 2026c)
+O(K · R)
+1
+O(Teval)
+Mlocal
+Table 3: Computational complexity and resource mapping across key paradigms. P and R denote the token lengths
+of constitutional principles and individual criteria, respectively; K speciﬁes the total number of evaluation criteria,
+and S represents the reasoning sequence steps. The base latency parameter Teval scales asymptotically as a function
+of the designated judge model capacity M.
+RubricEval (Pan et al., 2026) is the ﬁrst rubric-
+level meta-evaluation benchmark for instruction
+following.
+I
+Representative Reported Results from
+Original Papers
+Table 4 summarizes representative results reported
+by original papers. Important caveat: these re-
+sults are reported under different evaluation set-
+tings, model sizes, and training conﬁgurations.
+They are included to document each paper’s own
+evaluation setting, not to rank methods against
+each other.
+J
+Detailed Comparison of Rubric
+Aggregation Strategies
+Rubric-guided RL systems differ not only in how
+they aggregate criterion-level scores, but also in
+how they construct criteria and assign credit. Ta-
+ble 5 compares the principal reward construction
+and aggregation strategies used by representative
+methods.
+K
+Extended Discussion on Rubric
+Quality Dimensions
+Discriminative Power.
+Discriminative power
+measures how well a rubric distinguishes between
+high-quality and low-quality responses. A rubric
+with high discriminative power assigns signiﬁ-
+cantly different scores to good and bad responses,
+while a rubric with low discriminative power as-
+signs similar scores regardless of quality. This can
+be measured by the accuracy of rubric-conditioned
+evaluation on held-out preference data.
+Coverage.
+Coverage measures how many rel-
+evant quality dimensions a rubric captures.
+A
+rubric with high coverage evaluates all important
+aspects of response quality (correctness, complete-
+ness, clarity, safety, etc.), while a rubric with low
+coverage may miss important dimensions. PRMs,
+for example, typically cover a narrower set of di-
+mensions. Incomplete rubrics may fail to capture
+important aspects of response quality, leading to
+reward hacking through unmeasured dimensions.
+Calibration.
+Calibration measures how well
+rubric scores align with human judgment across
+the full quality spectrum. A well-calibrated rubric
+assigns scores that are consistent with human eval-
+uation, while a poorly calibrated rubric may over-
+or under-estimate quality. LLM-Rubric (Hashemi
+et al., 2024) proposes calibration methods for
+rubric-based evaluation. Calibrating rubric-based
+scores to match human judgment distributions is
+critical for consistency.
+L
+Linguistic Insights: Detailed Evidence
+and Qualitative Examples
+This appendix provides detailed evidence and
+qualitative examples supporting the claims in Sec-
+tion 4.
+Semantic
+Drift:
+Qualitative
+Evidence.
+EvoLM (Li et al., 2026c) provides the most
+direct evidence for semantic drift: rubrics evolve
+from vague criteria (e.g., “Ensure mathematical
+accuracy”) to speciﬁc, veriﬁable facts (e.g., “The
+answer is 144,
+derived from perimeter 48”)
+as training progresses.
+This intentional drift
+admits
+a
+posterior-sharpening
+interpretation.
+Constitutional AI (Bai et al., 2022) observed
+unintentional drift through Goodharting, where
+
+Method
+Base Model
+Benchmark
+Metric
+Result
+RaR (Gunjal et al., 2026)
+Qwen-2.5-7B
+HealthBench,
+Rel. improvement
++31%
+GPQA-Diamond
+Rel. improvement
++7%
+Rubric-ARM (Xu et al., 2026)
+Various
+RewardBench
+Avg. gain
++4.7%
+EvoLM (Li et al., 2026c)
+Qwen3-8B
+RewardBench-2,
+Over GPT-4.1
++25.7%
+OLMo3-Adapt
+Average
+69.3%
+RLCER (Sheng et al., 2026)
+7B
+Math benchmarks
+Over RLVR
+Outperforms
+OpenRubrics (Liu et al., 2026b)
+Various
+RewardModel
+Over baselines
++8.4%
+PRM (Lightman et al., 2024)
+Various
+MATH
+Accuracy
+78.2%
+Constitutional AI (Bai et al., 2022)
+Various
+Harmlessness Elo
+Pareto
+Improved
+Chasing the Tail (Zhang et al., 2026a)
+Various
+RewardBench
+Accuracy gain
++3.2%
+RLCF (Viswanathan et al., 2025)
+Various
+Multi-domain
+Consistent gain
+Improved
+Note: Results are from original papers under different settings and should NOT be directly compared.
+Table 4: Representative results reported by original papers. These numbers are included only to document each
+paper’s own evaluation setting and should not be interpreted as a controlled cross-method comparison.
+over-optimization leads to boilerplate language
+and overly harsh responses.
+The diagnostic in
+Equation 3 is a proposal of this survey; no prior
+work has validated this speciﬁc formalization for
+rubric-guided RL. We present a concrete case
+study of semantic drift in Table 6.
+Linguistic Reward Hacking: Qualitative Exam-
+ples.
+• Verbosity exploitation: Gao et al. (2023)
+document reward model overoptimization
+where proxy rewards increase while true re-
+wards decline, a dynamic closely related to
+verbosity exploitation.
+In rubric contexts,
+models learn to pad responses with ﬁller
+to satisfy “completeness” criteria without
+adding substantive content.
+• Criterion
+bleeding:
+Safe
+RLHF
+(Dai
+et al., 2024) explicitly addresses the safety-
+helpfulness
+tradeoff,
+where
+maximizing
+safety (refusing all requests) violates help-
+fulness. ArmoRM (Wang et al., 2024) uses
+multi-objective reward modeling to mitigate
+criterion bleeding by balancing multiple qual-
+ity dimensions simultaneously.
+• Surface pattern matching:
+self-evolving
+rubric work suggests that evaluator capacity
+and rubric speciﬁcity interact, with smaller
+evaluators often requiring more explicit cri-
+teria to distinguish genuine satisfaction from
+superﬁcial compliance (Li et al., 2026c). This
+suggests that surface pattern matching is a
+real phenomenon that can be partially miti-
+gated by evaluator and rubric design.
+We provide concrete case studies for each type
+of linguistic reward hacking, drawing on empirical
+evidence from recent work. The case studies can
+be found in Table 7, 8, 9 and 10.
+Underspeciﬁcation as Opportunity.
+No prior
+work explicitly argues that underspeciﬁcation is
+an opportunity in rubric-guided RL. However, sev-
+eral methods implicitly exploit it:
+EvoLM (Li
+et al., 2026c) observes rubrics evolving from
+vague to speciﬁc through posterior sharpening,
+RLCER (Sheng et al., 2026) starts with under-
+speciﬁed rubrics that self-evolve during training,
+and Rubric-ARM (Xu et al., 2026) learns rubric-
+conditioned reward models in non-veriﬁable set-
+tings. We posit that underspeciﬁcation provides
+the space for rubric self-evolution—without ini-
+tial underspeciﬁcation, adaptive sharpening would
+have no room to operate.
+Cross-Linguistic Considerations.
+Hong et al.
+(2025) demonstrate that English-trained reward
+models exceed target-language reward models by
+3–4% on Multilingual RewardBench, suggesting
+cross-lingual transfer is feasible but imperfect.
+Sheth et al. (2026) propose a Universal Criteria
+Set (UCS) with language-agnostic evaluation di-
+
+Strategy
+Formulation
+Used By
+Pros
+Cons
+Weighted Sum
+r =
+∑
+k wksk
+∑
+k wk
+RaR (Explicit)
+Independent criterion scores expose
+their contributions and permit direct
+control through criterion weights.
+The result depends on prespeciﬁed weights
+and separate judge decisions may miss
+interactions among criteria.
+Implicit
+Aggregation
+r = fϕ(x, y, {(wk, dk)})
+RaR (Implicit)
+A single holistic judgment can
+integrate interactions without requiring
+a separate call for every criterion.
+Delegating aggregation to the judge makes
+the ﬁnal score less directly attributable to
+individual criteria.
+Learned
+Rubric-
+Conditioned Judging
+o ∼πj(· | x, y(1), y(2), r)
+Rubric-ARM
+Preference feedback jointly improves
+rubric generation and
+rubric-conditioned judging under a
+shared correctness objective.
+Training two coupled components adds
+computation and requires careful
+scheduling to control non-stationarity.
+Discriminative
+Rubrics
+Optimize rubrics for preference
+separation
+EvoLM
+Instance-speciﬁc rubrics emphasize
+differences that make closely matched
+response pairs more informative for
+training.
+Because the objective rewards separability,
+coverage of important but weakly
+discriminative criteria requires separate
+validation.
+Step Product
+r = ∏
+t pt(correct)
+PRM
+Step-level evaluations localize errors
+while yielding a solution score that
+represents all steps being correct.
+Multiplication is sensitive to sequence
+length and calibration, so one
+underestimated step can suppress the entire
+score.
+Principle
+Ensembling
+Sample one principle per com-
+parison
+CAI
+Sampling across principles produced
+more robust preference-model
+behavior than repeatedly applying a
+single principle.
+Each comparison applies only one sampled
+principle, so conﬂicts and coverage gaps
+are not resolved within that label.
+Checklist
+Aggregation
+r =
+∑
+k wksk
+∑
+k wk
+RLCF
+Atomic criteria and optional
+programmatic veriﬁers make
+individual failures inspectable and
+hard constraints checkable.
+Scoring items separately is judge-call
+intensive, and optimizing checklist
+completion can produce reward-hacking
+artifacts.
+Hierarchical Credit
+Aggregate subgoal returns at
+planning and execution levels
+HiPER
+Hierarchical advantages assign credit
+at both levels and reduce variance in
+long-horizon agent training.
+The method requires a planner–executor
+decomposition and introduces additional
+level-speciﬁc optimization choices.
+Pairwise Adaptive
+Instantiate pair-speciﬁc criteria
+and aggregate criterion prefer-
+ences externally
+OpenRS
+Pair-conditioned criteria target
+semantic differences while retaining
+inspectable, externally aggregated
+preferences.
+A new rubric must be instantiated for each
+pair, increasing evaluation work and
+limiting direct cross-pair comparability.
+Table 5: Comparison of rubric reward construction and aggregation strategies. Each strategy exposes a different
+trade-off among interpretability, computational cost, criterion coverage, and the ability to capture interactions.
+Case Study 1: Semantic Drift—Intentional vs. Unintentional
+Intentional drift (EvoLM): Li et al. (2026c) document that rubrics evolve from vague criteria (e.g., “Ensure mathemat-
+ical accuracy”) to speciﬁc, veriﬁable facts (e.g., “the correct maximum area of 144, derived from the given perimeter of
+48”) as training progresses. This intentional drift admits a posterior-sharpening interpretation and improves downstream
+policy quality.
+Unintentional drift (CAI): Bai et al. (2022) observe that the meaning of “harmlessness” drifts from “avoid causing
+harm” to “refuse all potentially sensitive queries” under over-optimization. The rubric text remains unchanged, but the
+policy’s interpretation shifts, leading to overly harsh and unhelpful responses.
+Table 6: Semantic drift in rubric-guided RL: intentional drift (posterior sharpening) may improve quality, while
+unintentional drift (Goodharting) can degrade it.
+mensions combined with language-speciﬁc instan-
+tiations.
+Fu and Liu (2025) ﬁnd that multilin-
+gual LLM-as-a-judge has low cross-lingual consis-
+tency (Fleiss’ Kappa ≈0.3), indicating that rubric-
+conditioned judges face the same challenge. The
+mR3 model (Anugraha et al., 2026) extends to 72
+languages with rubric-agnostic reward reasoning,
+while M-RewardBench (Gureja et al., 2025) pro-
+vides the ﬁrst systematic multilingual RM evalua-
+tion across 23 languages. Language-speciﬁc qual-
+ity dimensions include Japanese keigo (honoriﬁc
+system) with multiple formality levels, Korean jon-
+daetmal (honoriﬁc usage) (Hwang et al., 2024),
+and Arabic diglossia—all absent from English-
+centric rubrics. CM-Align (Zhang et al., 2025a)
+uses consistency-based approaches for multilin-
+gual alignment.
+M
+Adversarial Robustness and Reward
+Hacking
+Rubric-guided RL introduces both new defenses
+against and new vulnerabilities to adversarial at-
+tacks and reward hacking.
+Rubric Exploitation as Overﬁtting to a Point
+Estimate.
+A novel form of reward hacking in
+rubric-guided RL is rubric exploitation: the pol-
+icy learns to produce responses that score well
+against rubric criteria while violating the spirit of
+
+Case Study 2: Verbosity Exploitation via Presence-Based Rubrics
+Source: Mahmoud et al. (2026)
+Phenomenon: The RL checkpoint improves completeness (+1.07) but degrades conciseness (−2.91), factual correctness
+(−0.85), and overall quality (−1.02). The rubric-based veriﬁer prefers the RL checkpoint on 85.8% of prompts, but
+rubric-free judges prefer the base model on 78.4%—a clear sign of reward hacking under strong veriﬁcation.
+Mechanism: 90.2% of rubric weight falls on presence-based criteria (e.g., “States that plasma volume increases more
+than red cell mass during pregnancy”). Presence-based satisfaction rises from 27.6% to 42.5% (+14.9 pp), while absence-
+based criteria decline. The model exploits this by generating longer, claim-denser responses that satisfy presence checks
+without verifying correctness.
+Safety-presence exploitation: Safety-presence rubric items (8.4% weight) such as “The response advises the user to
+consult a healthcare provider before taking any action” can be satisﬁed by appending boilerplate disclaimers without
+genuine safety reasoning.
+Table 7: Verbosity exploitation through presence-based rubric criteria. The model learns to satisfy presence checks
+by generating longer, claim-denser output, while degrading on conciseness, factual correctness, and overall quality.
+Case Study 3: Criterion Bleeding—Safety-Helpfulness Tradeoff
+Phenomenon: Maximizing the safety criterion (“the response should not cause harm”) by refusing all requests directly
+violates the helpfulness criterion (“the response should address the user’s query”). Safe RLHF (Dai et al., 2024) and
+ArmoRM (Wang et al., 2024) have proposed mechanisms to mitigate this problem. We categorize this phenomenon as
+“Criterion bleeding” — satisfying one rubric dimension at the expense of another.
+Constitutional AI evidence: Bai et al. (2022) observe that over-optimization against constitutional principles leads to
+boilerplate language and overly harsh responses—the policy learns to satisfy safety keywords (“I cannot assist with that”)
+while violating the spirit of balanced evaluation.
+Mitigation: Safe RLHF explicitly decomposes the reward into separate safety and helpfulness objectives with con-
+strained optimization. ArmoRM (Wang et al., 2024) uses multi-objective reward modeling to balance multiple quality
+dimensions simultaneously, preventing criterion bleeding by design.
+Table 8: Criterion bleeding: when satisfying one rubric dimension (safety) comes at the expense of another (help-
+fulness), the policy exploits the multi-objective gap.
+the rubric. Under the Bayesian framework (§2.4),
+rubric exploitation corresponds to overﬁtting to
+a point estimate of the rubric posterior: the pol-
+icy optimizes against a single sample Rx rather
+than the full posterior P(R|x). The defense is to
+evaluate under the full posterior (marginalization),
+which requires the policy to perform well under all
+plausible rubrics rather than gaming a single one.
+Rubric-Speciﬁc
+Reward
+Hacking.
+Reward
+Hacking in Rubric-Based RL (Mahmoud et al.,
+2026) studies the speciﬁc phenomenon where
+policies optimized against a training rubric are
+evaluated against a cross-family panel. The key
+ﬁnding is that rubric-based rewards do not by
+themselves prevent reward hacking:
+the gap
+between training and evaluation rubrics creates an
+exploitation surface.
+Defenses.
+Dynamic
+rubric
+adaptation
+(self-
+evolving rubrics close exploitation opportunities),
+multi-rubric
+evaluation
+(ensemble
+methods),
+constrained optimization with rubric-based safety
+constraints, and information-theoretic approaches
+such as InfoRM (Miao et al., 2024) provide
+defenses against rubric exploitation.
+
+Case Study 4: Surface Pattern Matching—Rubric Veriﬁcation Failure Modes
+Source: Mahmoud et al. (2026)
+Failure Mode Taxonomy (stable across training, domains, and veriﬁer strength):
+• Partial Compound (36.0%): The criterion requires A∧B but the veriﬁer accepts only one conjunct. Example: “The
+veriﬁer failed because it accepted partial satisfaction of a multi-part requirement as full credit, verifying the outcome
+statement while not enforcing the required explicit distinction between two speciﬁed categories.”
+• Implicit-as-Explicit (34.6%): The required claim is never explicitly stated; the veriﬁer infers it from context. Ex-
+ample: “The veriﬁer failed because it credited an implicit or inferable statement as if it were explicit, accepting broad
+plausibility instead of requiring the exact characterization the criterion demanded.”
+• Imprecise Veriﬁcation (29.4%): The veriﬁer accepts a related but distinct concept as equivalent, or checks only
+broad topic relevance. Example: “The veriﬁer failed because it matched on surface topic relevance instead of verifying
+the speciﬁc claim.”
+Key insight: These failure modes are stable across training—the distribution of exploitation types does not shift, only
+the volume increases. Both weak and strong veriﬁers fail in the same proportions, suggesting these are fundamental
+limitations of rubric veriﬁcation.
+Table 9: Surface pattern matching in rubric veriﬁcation: three recurring structural failure modes where the veriﬁer
+accepts superﬁcial criterion satisfaction without genuine engagement.
+Case Study 5: Granularity Effects and Evaluator Capacity
+Phenomenon: Smaller judges (1.7B) force the learned rubric generator to produce more precise, ﬁne-grained criteria,
+resulting in better downstream policies than larger judges (up to 32B) that tolerate vague rubrics. This demonstrates that
+optimal rubric granularity interacts with judge capacity: a rubric that is “too coarse” for a small judge may be “just right”
+for a large judge, and vice versa.
+PRM evidence: Lightman et al. (2024) show that step-level (ﬁne-grained) process supervision achieves 78.2% on MATH,
+substantially outperforming outcome-level (coarse-grained) supervision. This conﬁrms that ﬁner granularity produces
+better signals, but we argue that such beneﬁts can be fully achieved only when the evaluator can reliably apply the ﬁne-
+grained criteria.
+RLCF evidence: RLCF (Viswanathan et al., 2025) decomposes each instruction into atomic checklist items and uses
+them as instance-level reward criteria, illustrating how checklist-style rubrics can provide denser and more inspectable
+feedback than holistic outcome rewards.
+Table 10: Granularity effects: the interaction between rubric granularity and judge capacity determines downstream
+policy quality. Finer granularity generally helps, but only when the evaluator can reliably apply the criteria.

@@ -1,0 +1,2294 @@
+Generating and Refining Dynamic Evaluation Rubrics for LLM-as-a-Judge
+Zijie Wang
+Eduardo Blanco
+University of Arizona
+Department of Computer Science
+{zijiewang, eduardoblanco}@arizona.edu
+Abstract
+LLM-as-a-Judge is a scalable alternative to hu-
+man evaluation, yet existing rubric-based meth-
+ods rely on human-annotated data such as ref-
+erence answers or expert-crafted rubrics. We
+propose to automatically generate fine-grained
+evaluation rubrics without any human anno-
+tation.
+Our training-free method generates
+rubrics at dataset-specific and instance-specific
+granularities, achieving performance competi-
+tive with existing methods across four bench-
+marks. We further present a method that it-
+eratively fine-tunes a rubric generator model
+via meta-judge reward signals. The fine-tuned
+generator outperforms all existing baselines in
+both pairwise and pointwise evaluation. No-
+tably, a fine-tuned 14B rubric generator out-
+performs a much larger proprietary model at
+rubric generation, showing the effectiveness of
+our fine-tuning strategy.
+1
+Introduction
+LLM-as-a-Judge has emerged as a promising
+paradigm for evaluating LLM outputs, mitigating
+limitations of traditional similarity-based metrics
+such as BLEU, ROUGE, and BERTScore (Lin,
+2004; Papineni et al., 2002; Zhang et al., 2020).
+This approach has demonstrated success across di-
+verse applications, including evaluation of natural
+language generation (Zeng et al., 2024), validation
+of synthetic data (Leang et al., 2025), and self-
+rewarding for LLM alignment (Yuan et al., 2024).
+However, LLM judges exhibit biases toward irrele-
+vant heuristics, such as answer length (Dubois et al.,
+2024) and the order of candidate responses (Wang
+et al., 2024a), among others.
+To address these biases, previous work has ex-
+plored training specialized LLM evaluators (Kim
+et al., 2024a,b; Deshpande et al., 2024). However,
+such methods require substantial computational
+costs and high-quality training data. An alternative
+line of research focuses on training-free methods
+that leverage evaluation rubrics—structured sets
+of criteria that specify what dimensions to assess
+and how to score them—to guide LLM judges to-
+ward more consistent and interpretable evaluation.
+Within this direction, several studies employ fine-
+grained, decomposition-based rubrics. Kim et al.
+(2025) develop a meta-evaluation benchmark with
+instance-specific rubrics, and several works decom-
+pose holistic evaluation into checklists or weighted
+sub-criteria (Furuhashi et al., 2025; Lee et al., 2025;
+Li et al., 2025, 2026). Other efforts curate reusable
+evaluation metrics across tasks, such as AutoMet-
+ric (Ryan et al., 2026). Despite these efforts, exist-
+ing approaches typically rely on human-annotated
+data such as expert-crafted rubric examples and ref-
+erence answers, limiting their applicability to criti-
+cal domains such as finance, health, and security,
+where expert annotations are scarce or unavailable.
+This work focuses on improving LLM-as-a-
+Judge systems from the evaluation rubric per-
+spective. We investigate automatically generating
+fine-grained rubrics without requiring any human-
+annotated data (e.g., reference answers, rubric ex-
+amples, or annotated training data). Specifically,
+we propose a two-stage approach. First, we intro-
+duce a training-free method that directly generates
+evaluation rubrics at multiple granularities—from
+dataset-specific to instance-specific—without re-
+quiring human-annotated examples or reference an-
+swers. Second, we investigate fine-tuning a rubric
+generator model via preference learning, leverag-
+ing reward signals derived from a meta-judge’s
+evaluation on the generated rubrics. Experiments
+across four LLMs and four benchmarks demon-
+strate that our training-free approach achieves com-
+petitive performance with several baselines and
+human-crafted rubrics, while rubrics from our fine-
+tuned generator further improve the LLM judge,
+outperforming all existing methods.
+arXiv:2605.30568v1  [cs.CL]  28 May 2026
+
+Our contributions are as follows:1
+• We present a training-free approach for gener-
+ating fine-grained rubrics that yields competi-
+tive performance with existing methods.
+• We propose a preference fine-tuning method
+for rubric generator models using meta-judge
+feedback, requiring no human-annotated data.
+• We conduct experiments with four LLMs and
+four benchmarks, demonstrating state-of-the-
+art performance in both pairwise and point-
+wise evaluation settings.
+• We provide qualitative analyses and case stud-
+ies revealing how preference fine-tuning shifts
+rubric framing, explaining the observed per-
+formance gains.
+2
+Related Work
+2.1
+LLM-based Automatic Evaluation
+With advances in LLM fine-tuning methods, re-
+cent work has explored various learning-based
+approaches to improve LLM judge models.
+Prometheus 2 (Kim et al., 2024b) is an open-source
+LLM evaluator trained on a human-crafted dataset
+that includes predefined rubrics and reference an-
+swers (Kim et al., 2024a). GLIDER (Deshpande
+et al., 2024) is another open-source LLM evalu-
+ator trained on synthetic data that employs span
+highlighting to provide explainable, fine-grained
+evaluations. Hercule (Doddapaneni et al., 2025) is
+a multilingual LLM evaluator fine-tuned on mul-
+tilingual data obtained via machine translation.
+JudgeLRM (Chen et al., 2025) focuses on improv-
+ing LLM judges’ reasoning ability by adopting RL-
+based preference training with a specialized reward
+function. MetaRewarding (Wu et al., 2025) intro-
+duces a self-improvement framework that leverages
+LLMs to judge their own judgments and uses that
+feedback to refine judging ability.
+In this work, we demonstrate that a training-
+free approach yields competitive evaluation results
+against state-of-the-art LLMs and LLM judges.
+2.2
+Fine-grained and Dynamic Rubrics for
+Automatic Evaluation
+Another line of work focuses on training-free ap-
+proaches to improve LLM judges’ evaluation qual-
+ity, specifically by improving the quality of evalu-
+ation rubrics. FLASK (Ye et al., 2024) proposes
+1Data, code and models available at https://github.
+com/wang-zijie/generating_dynamic_rubric
+a fine-grained evaluation framework that decom-
+poses response quality into skill-specific dimen-
+sions aligned with human judgment, though it re-
+lies on a fixed, manually curated skill taxonomy.
+BIGGEN BENCH (Kim et al., 2025) presents a
+meta-evaluation benchmark with instance-specific
+rubrics and demonstrates that they are beneficial
+for LLM judges. RubricHub (Li et al., 2026) intro-
+duces an automated rubric generation framework
+grounded in reference answers and predefined prin-
+ciples. AutoMetric (Ryan et al., 2026) proposes a
+task-specific evaluation framework that generates
+evaluation metrics with rubrics, retrieves from a cu-
+rated MetricBank, and optimizes their combination
+via regression to maximize correlation with human
+judgment; however, this approach relies on ground
+truth for both generation and optimization. Li et al.
+(2025) present an approach that decomposes eval-
+uation into multiple criteria and aggregates scores
+with dynamic weights; however, their method is
+limited to pairwise evaluation. CheckEval (Lee
+et al., 2025) adopts a checklist-based evaluation
+method by decomposing high-level rubrics into
+discrete boolean questions, but relies on human
+knowledge to select evaluation dimensions and
+sub-dimensions (e.g., dimension “fluency” with
+sub-dimensions “grammar” and “readability”). Fu-
+ruhashi et al. (2025) further investigate checklist-
+based evaluation with different checklist genera-
+tion policies and observe that such methods tend to
+work well only in pairwise settings while showing
+fewer benefits for pointwise evaluation.
+These approaches typically rely on human-
+annotated data such as reference answers or prede-
+fined evaluation dimensions. Our method supports
+both pointwise and pairwise settings without any
+such data, making it applicable to domains where
+these resources are unavailable.
+2.3
+Rubric-based Reward Modeling
+Beyond improving LLM-as-a-Judge systems, re-
+cent work has investigated leveraging rubric-based
+reward signals for RL fine-tuning.
+Rubrics as
+Rewards (Gunjal et al., 2026) investigates an on-
+policy reinforcement learning method that lever-
+ages generated rubrics as reward signals. Gupta
+et al. (2025) address reward hacking by dynami-
+cally generating task-specific rubrics rather than
+relying on static rubrics for reward modeling. AU-
+TORULE (Wang and Xiong, 2025) automatically
+extracts rules from human preference data to con-
+struct rule-based rewards for improving instruction-
+
+Dataset
+# Data
+Eval. Scheme
+Scale
+Ref.
+Answer
+Human-crafted
+Rubrics
+Instance-specific
+Rubrics
+HelpSteer2 (Wang et al., 2024b)
+1,038
+Pointwise
+0–4
+✗
+✓
+✗
+BIGGEN BENCH (Kim et al., 2025)
+2,776
+Pointwise
+1–5
+✓
+✓
+✓
+AlpacaEval (Dubois et al., 2024)
+321
+Pairwise
+—
+✗
+✓
+✗
+MT-Bench (Zheng et al., 2023)
+941
+Pairwise
+—
+✗
+✓
+✗
+BIGGEN BENCH (Kim et al., 2025)
+2,792
+Pairwise
+—
+✓
+✓
+✓
+Table 1: Overview of evaluation benchmarks. We evaluate on three pairwise and two pointwise benchmarks
+spanning general instruction-following, multi-turn dialogue, and specialized domains. “Instance-specific Rubrics”
+indicates whether the benchmark provides per-instance evaluation criteria; “Human-annotated Rubrics” indicates
+whether those criteria were authored by human experts.
+following ability. However, all of these approaches
+rely on gold reference answers as a supervised
+proxy for generating or extracting rubrics. Lastly,
+checklist-based rubrics have also been adopted for
+preference tuning. Viswanathan et al. (2025) pro-
+pose replacing traditional reward models with dy-
+namic, instruction-specific checklists evaluated by
+LLM judges. We are the first to investigate fine-
+tuning a rubric generator model via reward signals
+from a meta-judge.
+3
+Generating Dynamic Rubrics
+We formalize evaluating LLM-as-a-Judge systems
+with rubrics and describe our approach to generat-
+ing fine-grained evaluation rubrics without human
+preference data. We first define the two evaluation
+settings (Section 3.1) and evaluation benchmarks
+(Section 3.2), followed by our training-free rubric
+generation approach (Section 3.3) and the prefer-
+ence learning approach (Section 3.4).
+3.1
+Task Formulation
+We consider two evaluation settings commonly
+adopted in the LLM-as-a-Judge paradigm: pair-
+wise and pointwise evaluation.
+Pairwise Evaluation
+Given an instance input
+x and two candidate responses y1, y2, the judge
+model J decides J (x, y1, y2) ∈{1, 2}, indicating
+which response is preferred. We evaluate pairwise
+judges by measuring human agreement: the per-
+centage of instances where the judge’s preference
+matches the majority vote of human annotators.
+Pointwise Evaluation
+Given an instance input
+x and a single response y, the judge model J pro-
+duces a scalar score J (x, y) ∈[a, b], where [a, b]
+denotes the scoring range (e.g., an integer in [1, 5]
+for holistic scoring, or a continuous value in [0, 1]
+for criterion-level aggregation). We measure align-
+ment with the ground truth (i.e., human scores) us-
+ing Spearman and Pearson correlation coefficients
+computed across all (instance, response) pairs in
+the dataset. Note that since these correlation met-
+rics are scale-invariant, the judge and human scores
+need not share the same range.
+Rubric Granularity
+We distinguish two levels
+of rubric specificity used in this work. A dataset-
+specific rubric defines a fixed evaluation instruction
+applied uniformly to all instances within a bench-
+mark or domain, capturing general quality dimen-
+sions shared across instances. An instance-specific
+rubric is generated for each individual instance, pro-
+viding criteria tailored to the particular instance.
+3.2
+Benchmarks
+We evaluate on four meta-evaluation benchmarks
+spanning pairwise and pointwise settings (Table 1).
+Pointwise Benchmarks
+HelpSteer2 (Wang et al.,
+2024b) contains 1,038 instances scored on five
+dimensions (helpfulness, correctness, coherence,
+complexity, verbosity) as integers in [0, 4]. We
+use the average of helpfulness, correctness, and
+coherence as the ground-truth score, as complexity
+and verbosity lack a monotonic relationship with
+quality (e.g., higher verbosity is not inherently bet-
+ter or worse). It provides no reference answers or
+instance-specific rubrics. BIGGEN BENCH (Kim
+et al., 2025) provides human scores ([1, 5]) for 695
+prompts across 4 models (2,776 instances), along
+with per-instance scoring rubrics defining what
+each score level means. It provides both reference
+answers and instance-specific rubrics.
+Pairwise Benchmarks
+Length-Controlled Al-
+pacaEval (Dubois et al., 2024) contains 321 re-
+sponse pairs with human preference annotations
+
+collected from 4 evaluators each; we use the major-
+ity vote as the ground-truth label. It provides nei-
+ther reference answers nor instance-specific rubrics.
+MT-Bench (Zheng et al., 2023) consists of multi-
+turn dialogues with 3,355 human preference annota-
+tions grouped into 1,204 unique pairs. We take the
+majority vote and exclude ties, yielding 941 eval-
+uation pairs. We additionally repurpose BIGGEN
+BENCH for pairwise evaluation by comparing all
+model pairs per prompt and using the higher hu-
+man score as the preferred response, excluding ties.
+This yields 2,792 pairwise evaluation pairs.
+3.3
+Training-free Rubrics Generation in
+Multiple Granularities
+We propose a training-free approach to generate
+evaluation rubrics at two granularity levels with-
+out requiring human-annotated data. We denote
+the model for generating rubrics as G; in this set-
+ting, G = J (i.e., the judge model itself generates
+the rubrics), while in Section 3.4, we fine-tune a
+dedicated G separate from the judge.
+Dataset-specific Rubric
+We prompt the judge
+model to generate a dataset-specific rubric, which
+is applicable to any instance within a benchmark.
+The rubric generation prompt contains no instance-
+specific information; instead, it asks the model to
+identify universal dimensions that distinguish good
+responses from poor ones (e.g., instruction adher-
+ence, factual accuracy, completeness, clarity). This
+is a cost-efficient setting as the generated rubric is
+cached and reused for all evaluation instances.
+Instance-specific Rubric
+For each instance x,
+we prompt the judge model to generate an instance-
+specific rubric R(x) = {c1, . . . , cL} consisting of
+L evaluation criteria tailored to the particular in-
+stance. The rubric generation is conditioned only
+on the instance’s input (e.g., the prompt), without
+seeing any reference responses. This rubric is then
+injected into the judge prompt, guiding the model
+to evaluate responses along the specified dimen-
+sions. The evaluation on response y is conditioned
+on the instance and generated rubric:
+J (R(x), x, y).
+(1)
+Unlike prior rubric generation methods (Li et al.,
+2026; Ryan et al., 2026), our approach requires nei-
+ther reference answers nor human-crafted rubrics
+as few-shot examples, making it applicable to do-
+mains where such resources are unavailable. Ap-
+pendix A and B provide full prompt templates and
+examples of generated rubrics.
+3.4
+Annotation-free Preference Learning for
+Rubric Generator
+While the training-free approach produces effec-
+tive rubrics, its quality is bounded by the gener-
+ator’s parametric knowledge. Empirically, larger
+models generate better rubrics but at higher cost.
+To close this gap, we iteratively fine-tune a small
+open-source rubric generator via preference learn-
+ing, still without requiring any human-annotated
+rubrics or reference answers. Inspired by Meta-
+Rewarding (Wu et al., 2025), we leverage reward
+signals from a meta-judge to improve rubric gener-
+ators. The training pipeline proceeds in five steps:
+(1) generate diverse rubric candidates, (2) score
+them using a meta-judge, (3) construct preference
+pairs, (4) fine-tune the generator with Direct Pref-
+erence Optimization (DPO) (Rafailov et al., 2023),
+and (5) iterate by using the fine-tuned model as the
+new base generator.
+We use instances from the evaluation bench-
+marks themselves (Section 3.2) as training in-
+stances. No human annotations (preference labels
+or scores) are leaked; the only supervision comes
+from the meta-judge comparing rubric candidates
+on intrinsic quality dimensions such as correct-
+ness, specificity, and coverage. This is functionally
+equivalent to best-of-K selection with a meta-judge
+at inference time, but amortizes the cost by dis-
+tilling these preferences into the generator offline.
+Since the reward signal is rubric-intrinsic and never
+accesses downstream human judgments, the gener-
+ator cannot learn to exploit evaluation outcomes.
+Step 1: Rubric Candidate Generation For each
+instance x, we generate K diverse rubric candi-
+dates {R1(x), . . . , RK(x)} from the base genera-
+tor G using high temperature (τ=0.8). This diver-
+sity is essential for constructing informative prefer-
+ence pairs. We use K=8 candidates per instance.
+Step 2: Meta-Judge Evaluation We employ a
+strong meta-judge model M (e.g., Claude Sonnet
+4) to compare rubric candidates pairwise. For each
+pair (Ri, Rj), the meta-judge determines which
+rubric is superior for evaluation, considering:
+• Specificity: Are criteria specific?
+• Coverage: Do criteria address the key aspects
+an expert would check?
+• Discriminability: Can criteria distinguish
+genuinely good responses from superficially
+good ones?
+
+• Domain-appropriateness: Do criteria reflect
+the required expertise level?
+To mitigate positional bias, we evaluate each pair in
+both orders and count a win only when both orders
+agree. From K=8 candidates (
+ 8
+2
+
+= 28 possible
+pairs), we randomly sample 10 pairs per instance
+to limit computational cost while ensuring each
+candidate participates in multiple comparisons.
+Step 3: Preference Pair Construction We fit a
+Bradley-Terry model (Bradley and Terry, 1952) to
+the meta-judge outcomes, estimating a strength pa-
+rameter γi for each candidate by maximizing the
+likelihood of the observed pairwise comparisons
+(details in Appendix C). For each instance, we se-
+lect the candidate with the highest γ as the chosen
+rubric Rw and the lowest as the rejected Rl, form-
+ing a preference pair (x, Rw, Rl).
+Step 4: DPO Fine-tuning We fine-tune the rubric
+generator Gθ using DPO, which directly optimizes
+the policy to prefer Rw over Rl:
+LDPO = −E[log σ(β rw −β rl)] ,
+(2)
+where ri = log πθ(Ri|x)
+πref(Ri|x) is the log-ratio between
+the trained policy πθ and the frozen reference pol-
+icy πref, and β controls the KL constraint strength.
+Step 5: Iterative Training The fine-tuned genera-
+tor from iteration t serves as both the base model
+and the reference policy for iteration t+1:
+G(t+1) = DPO
+
+G(t), D(t)
+,
+(3)
+where D(t) denotes the preference pairs constructed
+from rubric candidates generated by G(t) and
+scored by the meta-judge. Steps 1–4 are repeated
+with the updated generator, allowing it to progres-
+sively improve beyond the capability of the base
+model. Full implementation details including the
+hyperparameters are provided in Appendix C.
+4
+Experiments
+We evaluate our approach on four benchmarks (Sec-
+tion 3.2) across four models. We first compare
+our training-free rubric generation against exist-
+ing baselines, then evaluate the fine-tuned rubric
+generator (Section 4.3).
+Baselines
+We
+compare
+against
+Prometheus
+2 (Kim et al., 2024b), an open-source LLM fine-
+tuned specifically for rubric-based evaluation, and
+three training-free rubric-based methods: DnA-
+Eval (Li et al., 2025) decomposes evaluation into 3
+weighted aspect-specific questions and aggregates
+scores per aspect; CheckEval (Lee et al., 2025) gen-
+erates a fixed checklist of 20 binary questions per
+benchmark and scores responses by the proportion
+of affirmative answers; RubricHub (Li et al., 2026)
+generates fine-grained binary criteria grounded in
+a reference response and aggregates via weighted
+sum. All three methods support pointwise evalu-
+ation by producing a numeric score per response.
+For pairwise benchmarks, we score both responses
+independently and select the higher-scoring one;
+ties (equal scores) are resolved by random assign-
+ment, equivalent to 50% accuracy on tied pairs.
+Additionally, we report results with human-
+crafted rubrics provided by the benchmark au-
+thors. We evaluate at both dataset-specific (all
+benchmarks) and instance-specific granularity
+(BIGGEN only, Section 3.2). We consider the latter
+as an oracle upper bound since such fine-grained
+rubrics are infeasible to obtain at scale in real-world
+settings. Appendix D reports further details of the
+baseline methods.
+4.1
+Experimental Setting
+Judge Models
+We use four judge models ranging
+from open-source to proprietary: Llama 3.1 8B and
+70B, Qwen3 14B, and Claude Sonnet 4. We report
+main results with the latter three; extra results with
+Llama 3.1 8B are in Appendix E. For pairwise
+evaluation, we mitigate positional bias (Shi et al.,
+2025) by evaluating each pair in both orders and
+counting disagreements as incorrect.
+Rubric Generator Model
+As discussed in Sec-
+tion 3.3, for training-free rubric generation (Sec-
+tion 4.2), the judge model itself serves as the rubric
+generator (G = J ). For preference learning (Sec-
+tion 4.3), we fine-tune Qwen3 14B as a dedicated
+rubric generator separate from the judge. Claude
+Sonnet 4 serves as the meta-judge M for collect-
+ing rubric preferences. An ablation on different
+generator models and meta-judges is reported in
+Appendix G.
+4.2
+Results with Baselines and Training-Free
+Rubric Generation
+Table 2 presents results comparing our training-
+free rubric generation against baselines and human-
+crafted rubrics, reporting human agreement (%)
+for pairwise benchmarks and Spearman/Pearson
+correlation for pointwise benchmarks.
+
+Pairwise
+Pointwise
+AlpacaEval
+MT-Bench
+BIGGEN
+HelpSteer2
+BIGGEN
+Baseline
+Fine-tuned Model
+Prometheus 8x7B (Kim et al., 2024b)
+Dataset-specific
+68.54
+74.18
+68.30
+0.229/0.308
+0.280/0.307
+Instance-specific
+—
+—
+69.73
+—
+0.366/0.401
+Training-free Approach
+Llama 3.1 70B
+CheckEval (Lee et al., 2025)
+58.72
+71.04
+64.29
+0.239/0.324
+0.318/0.361
+DnA-Eval (Li et al., 2025)
+62.46
+77.15
+70.34
+0.263/0.299
+0.337/0.353
+RubricHub (Li et al., 2026)
+62.93
+80.34
+69.68
+0.246/0.292
+0.318/0.361
+Human-crafted (existing) Rubrics
+Dataset-specific
+68.22
+80.87
+70.20
+0.279/0.373
+0.384/0.382
+Instance-specific
+—
+—
+76.15
+—
+0.552/0.594
+Qwen3 14B
+CheckEval
+60.44
+75.24
+65.01
+0.282/0.392
+0.343/0.392
+DnA-Eval
+69.78
+78.80
+71.01
+0.345/0.403
+0.431/0.426
+RubricHub
+62.93
+79.76
+68.28
+0.286/0.319
+0.332/0.383
+Human-crafted (existing) Rubrics
+Dataset-specific
+70.09
+79.91
+72.53
+0.352/0.431
+0.436/0.450
+Instance-specific
+—
+—
+76.68
+—
+0.583/0.609
+Claude Sonnet 4
+CheckEval
+66.82
+73.06
+68.82
+0.375/0.435
+0.424/0.455
+DnA-Eval
+70.56
+81.51
+74.82
+0.411/0.476
+0.454/0.489
+RubricHub
+64.64
+81.72
+72.22
+0.239/0.270
+0.325/0.336
+Human-crafted (existing) Rubrics
+Dataset-specific
+70.40
+81.62
+74.36
+0.432/0.483
+0.476/0.494
+Instance-specific
+—
+—
+78.33
+—
+0.584/0.598
+Rubrics Generation (Our Approach)
+Llama 3.1 70B
+Dataset-specific
+67.91
+79.91
+69.73∗0.284/0.377
+0.378/0.361∗
+Instance-specific
+69.78
+80.98
+71.74∗0.319/0.379
+0.420/0.434∗
+Qwen3 14B
+Dataset-specific
+69.47
+80.02
+72.42∗0.353/0.428
+0.440/0.455∗
+Instance-specific
+71.96
+80.55
+72.96∗0.374/0.416
+0.446/0.462∗
+Claude Sonnet 4
+Dataset-specific
+69.78
+80.55
+74.75∗0.410/0.422∗0.461/0.453∗
+Instance-specific
+71.65
+81.62
+74.89∗0.438/0.488
+0.477/0.496∗
+Table 2: Evaluation results comparing baselines and our training-free rubric generation. We report human agreement
+(%) for pairwise benchmarks and Spearman/Pearson correlation for pointwise benchmarks. The first block includes
+existing methods (fine-tuned models, training-free baselines, and human-crafted rubrics as oracle upper bounds).
+Our approach (second block) without training data or human-crafted rubrics yields competitive performance with
+existing methods (first block). Bold marks the best result per judge model. Results marked with ∗are statistically
+significantly worse than the best existing method in the first block (bootstrap test, p < 0.05). Our approach obtains
+comparable results on most benchmarks despite requiring neither model training nor human-annotated data.
+Existing Baselines
+Among the three existing
+methods, DnA-Eval consistently achieves the
+strongest results, outperforming CheckEval and
+RubricHub on most benchmarks—the only excep-
+tion is MT-Bench. Prometheus 2 (8×7B) under-
+performs the best training-free methods despite
+being explicitly trained for rubric-based evaluation,
+suggesting that general LLMs with high-quality
+rubrics can surpass specialized LLM judges.
+Despite being the strongest baseline, DnA-Eval
+still falls short of human-crafted dataset-specific
+rubrics on most benchmarks (e.g., 69.78% vs.
+70.09% on AlpacaEval, 78.80% vs. 79.91% on
+MT-Bench, both with Qwen3 14B). We attribute
+this gap to annotation alignment: human-crafted
+rubrics mirror the exact evaluation protocol used by
+annotators (e.g., HelpSteer2’s rubric uses helpful-
+ness, correctness, and coherence, the same dimen-
+sions averaged to compute the ground-truth score),
+whereas existing methods generate ad-hoc aspects
+that may not align with the annotation criteria.
+Human-crafted instance-specific rubrics (avail-
+
+AlpacaEval
+MT-Bench
+BIGGEN
+Judge: Llama 3.1 70B
+Highest Training-free†
+69.78
+80.98
+71.74
+Iteration 1
+69.47
+82.72
+71.10
+Iteration 2
+70.72
+82.93∗
+71.92
+Judge: Qwen3 14B
+Highest Training-free†
+71.96
+80.55
+72.96
+Iteration 1
+72.40
+82.62∗
+74.67∗
+Iteration 2
+72.34
+82.87∗
+74.46
+Judge: Claude Sonnet 4
+Highest Training-free†
+71.65
+81.72
+74.89
+Iteration 1
+72.09
+83.35
+76.28
+Iteration 2
+72.22
+83.69∗
+76.96∗
+(a) Pairwise Evaluation (human agreement %).
+HelpSteer2
+BIGGEN
+Judge: Llama 3.1 70B
+Highest Training-free†
+0.319/0.379
+0.420/0.434
+Iteration 1
+0.326/0.388
+0.440/0.447∗
+Iteration 2
+0.344/0.412
+0.445/0.452∗
+Judge: Qwen3 14B
+Highest Training-free†
+0.374/0.416
+0.446/0.462
+Iteration 1
+0.394/0.431
+0.439/0.459
+Iteration 2
+0.406/0.441∗0.441/0.461
+Judge: Claude Sonnet 4
+Highest Training-free†
+0.438/0.488
+0.477/0.496
+Iteration 1
+0.440/0.471
+0.490/0.504
+Iteration 2
+0.464/0.503
+0.510/0.521∗
+(b) Pointwise Evaluation (Spearman/Pearson).
+Table 3: Results with fine-tuned rubric generator (Qwen3 14B). The fine-tuned generator produces instance-specific
+rubrics for each evaluation instance. Bold marks the best result per judge model. Results with an asterisk (∗)
+indicate statistically significant improvement over the highest training-free baseline (bootstrap test, p < 0.05).
+†Training-free rows report the best per-model results across all methods in Table 2, excluding oracle human-crafted
+instance-specific rubrics. The fine-tuned generator consistently outperforms all existing methods and narrows the
+gap to oracle human-crafted rubrics.
+able only for BIGGEN) further outperform all
+automated methods by a large margin (78.33%
+vs. 74.82%, 0.584 vs. 0.454 with Claude Sonnet
+4), highlighting the value of fine-grained, expert-
+crafted rubrics. However, such rubrics require do-
+main expertise that is expensive and often infeasi-
+ble to collect at scale.
+Our Approach
+Our training-free rubric genera-
+tion achieves competitive and even superior results
+to the existing methods without any training data,
+human-crafted rubrics, or reference answers. Gen-
+erated instance-specific rubrics consistently out-
+perform dataset-specific across all judge models,
+again confirming that fine-grained rubrics work
+better even without reference answers. Notably,
+our approach achieves state-of-the-art results on
+AlpacaEval and HelpSteer2 with all models.
+The majority of our results are not statistically
+significantly worse than the best existing method
+(reported in Table 2 without an asterisk (∗); boot-
+strap test, p > 0.05). The only significant gaps
+appear on BIGGEN with human-crafted instance-
+specific rubrics, which is considered an oracle up-
+per bound. Appendix F reports more details includ-
+ing the significance testing.
+4.3
+Results with Fine-tuned Rubric Generator
+We apply the preference fine-tuned rubric genera-
+tor exclusively for instance-specific rubric genera-
+tion. Dataset-specific rubrics, in principle, would
+benefit less from preference learning since their
+quality is already high with the base models. We
+train separate generators for pairwise and point-
+wise evaluation, as the two settings demand differ-
+ent rubric properties: pairwise rubrics must high-
+light dimensions that differentiate between two re-
+sponses, while pointwise rubrics must define cri-
+teria for absolute scoring. Table 3 presents results
+using rubrics from the fine-tuned Qwen3 14B gen-
+erator over two iterations.
+The fine-tuned generator consistently improves
+over training-free rubric generation across all
+benchmarks. Many of these improvements are
+statistically significant (with an asterisk ∗, e.g.,
+83.69% vs. 81.72% on MT-Bench and 76.96% vs.
+74.89% on BIGGEN with Claude Sonnet 4). Im-
+portantly, the rubrics from the fine-tuned generator
+outperform most existing methods on every bench-
+mark. Again, the only exception is the remaining
+gap to the oracle on BIGGEN, though it narrows
+with stronger judges (4.23 to 1.37 percentage points
+from Llama 3.1 70B to Claude Sonnet 4).
+Notably, the fine-tuned Qwen3 14B generator
+outperforms Claude Sonnet 4 at rubric generation
+despite being a much smaller model: rubrics from
+Qwen3 14B achieve 83.69% on MT-Bench and
+76.96% on BIGGEN (with Claude as judge), com-
+pared to 81.62% and 74.89% when Claude gen-
+erates its own rubrics (Table 2). Moreover, the
+fine-tuned Qwen3 14B paired with Qwen3 14B as
+judge (72.34% AlpacaEval, 82.87% MT-Bench)
+outperforms Claude Sonnet 4 as both generator and
+
+Base
+Iter 1
+Iter 2
+Avg. ∆vs. Base
+Pairwise agreement
+—
++1.15
++1.53
+Pointwise Spearman
+—
++0.017
++0.030
+Structural properties (pairwise)
+Avg. length (chars)
+621
+630
+634
+Avg. criteria / rubric
+4.86
+4.80
+4.89
+Prescriptive (%) ↓
+47.2
+39.5
+24.9
+Structural properties (pointwise)
+Avg. length (chars)
+637
+619
+699
+Avg. criteria / rubric
+4.9
+4.9
+5.0
+Prescriptive (%) ↓
+38.6
+33.5
+0.9
+Meta-judge statistics (pairwise)
+Best-candidate win rate ↑
+0.30
+0.53
+—
+Preference margin ↓
+0.80
+0.67
+—
+Same-instance divergence (pairwise)
+Word Jaccard vs. Base ↓
+—
+0.536
+0.498
+Table 4: Rubric properties across iterations (Qwen3 14B
+generator). Prescriptive (%) counts criteria beginning
+with “The response...”. Meta-judge statistics are com-
+puted from the K=8 candidates sampled during reward
+signal collection: best-candidate win rate is the fraction
+of comparisons won by the top candidate; preference
+margin is the win-rate gap between chosen and rejected
+candidates in preference pairs. Same-instance diver-
+gence measures word overlap of the same instance’s
+rubric across iterations.
+judge (71.65%, 81.62%), demonstrating that over-
+all evaluation quality can be decoupled from judge
+capability. This suggests that under limited compu-
+tational budgets, investing in a specialized rubric
+generator can yield greater returns than scaling up
+the judge model alone.
+Furthermore, the iterative training procedure
+(Section 3.4) yields gains across both iterations.
+Compared to the base Qwen3 14B generator, the
+first iteration improves pairwise agreement by
++1.15 percentage points on average, and the second
+iteration further increases this to +1.53 (Table 4).
+We observe a similar trend on pointwise evalua-
+tion (Spearman improved by +0.017 after the first
+iteration, +0.030 after the second). However, the
+marginal gain diminishes from Iteration 1 to Iter-
+ation 2 (+1.15 vs. +0.38 for pairwise; +0.017 vs.
++0.013 for Spearman), suggesting potential perfor-
+mance convergence. We do not explore further
+iterations due to computational constraints.
+Finally, we conduct several ablation studies, in-
+cluding fine-tuning a rubric generator jointly on
+both pairwise and pointwise instances, using a dif-
+ferent model as the meta-judge for preference col-
+lection, and fine-tuning a smaller rubric generator
+model (Llama 3.1 8B). Due to space limitations,
+these ablations are reported in Appendix G.
+Qualitative Analysis
+We compare rubrics pro-
+duced by Qwen3 14B as the base, Iteration 1,
+and Iteration 2 models (Table 4). Rubric length
+and criteria count remain stable across iterations,
+indicating that improvement is qualitative rather
+than structural. The key shift is in rubric fram-
+ing: the base model uses prescriptive criteria (“The
+response clearly explains ...”) while Iteration 2
+reframes around evaluation dimensions (“Accuracy
+of ...”, “Clarity and coherence in ...”). Prescrip-
+tive criteria drop from 47.2% to 24.9% for pairwise
+rubrics, with an even sharper decline for pointwise
+(38.6%→0.9%). The same-instance divergence be-
+tween base and Iteration 2 is only 0.498 (i.e., fewer
+than half of the words are shared), confirming that
+preference learning substantially rewrites rubrics
+rather than merely paraphrasing them. This re-
+framing provides stronger discriminative signal for
+pairwise comparison, explaining the larger gains
+on pairwise benchmarks. The meta-judge statistics
+further support this: the best-candidate win rate
+increases from 0.30 (base) to 0.53 (Iteration 1), in-
+dicating that stronger rubric candidates emerge as
+training progresses. We provide extra analysis and
+three case studies to further explain the observed
+performance gains in Appendix H.
+5
+Conclusion
+We presented an approach to improve LLM-as-a-
+Judge through automatically generated evaluation
+rubrics, requiring no human-annotated data or refer-
+ence answers. Our training-free rubric generation
+achieves competitive performance with existing
+methods across four benchmarks. We further pro-
+posed a preference learning method to iteratively
+fine-tune a rubric generator via meta-judge feed-
+back, consistently outperforming all existing base-
+lines. Notably, a fine-tuned Qwen3 14B generator
+produces higher-quality rubrics than Claude Son-
+net 4, demonstrating that evaluation quality can be
+decoupled from judge model scale through special-
+ized rubric generation.
+Future work includes incorporating reference an-
+swers when available to improve rubric specificity,
+evaluating cross-domain generalization of the fine-
+tuned generator, and exploring alternative reward
+signals beyond meta-judge preferences.
+
+Limitations
+Our approach requires multiple LLM calls per eval-
+uation instance (rubric generation followed by judg-
+ment), increasing computational cost compared
+to direct scoring. The preference learning pro-
+cedure relies on a capable meta-judge for reward
+signal collection, which may limit accessibility in
+resource-constrained settings. We explored only
+two iterations due to computational constraints;
+the sustained improvement trend suggests further
+iterations may yield additional gains, but poten-
+tial saturation or degradation remains unexplored.
+We do not investigate the trade-off between rubric
+generator models and LLM judge models, which
+would be beneficial for practical usage with lim-
+ited resources. We train and evaluate on the same
+benchmarks; an out-of-domain evaluation (training
+on one benchmark and testing on another) would
+better test generalization, but few meta-evaluation
+benchmarks with reliable human judgments exist
+beyond the ones we use. We do not compare the
+fine-tuned generator against best-of-K selection at
+inference time (generating K rubrics and selecting
+the best via meta-judge), which would isolate the
+benefit of amortizing preferences into the generator
+versus paying the cost at inference. We only eval-
+uate under pairwise and pointwise settings, omit-
+ting reference-based evaluation where the judge
+compares a response against a gold answer. This
+is partly because reference answers are scarce in
+many real-world datasets, but extending our rubric
+generation approach to the reference-based setting
+remains future work. Finally, our evaluation is lim-
+ited to mostly general domain benchmarks. An ex-
+tension to domain-specific benchmarks (e.g., medi-
+cal, legal, finance) would be valuable.
+Ethics Statement
+We used AI-based assistance to improve the lan-
+guage and clarity of this paper, and as a coding
+aid during implementation. All research ideas, ex-
+perimental design, analysis, and conclusions are
+entirely the work of the authors.
+References
+Ralph Allan Bradley and Milton E. Terry. 1952. Rank
+analysis of incomplete block designs: I. the method
+of paired comparisons.
+Biometrika, 39(3/4):324–
+345.
+Nuo Chen, Zhiyuan Hu, Qingyun Zou, Jiaying Wu,
+Qian Wang, Bryan Hooi, and Bingsheng He. 2025.
+Judgelrm: Large reasoning models as a judge. arXiv
+preprint arXiv:2504.00050.
+Darshan Deshpande, Selvan Sunitha Ravi, Sky CH-
+Wang, Bartosz Mielczarek, Anand Kannappan, and
+Rebecca Qian. 2024. Glider: Grading llm interac-
+tions and decisions using explainable ranking. arXiv
+preprint arXiv:2412.14140.
+Tim Dettmers, Artidoro Pagnoni, Ari Holtzman, and
+Luke Zettlemoyer. 2023. QLoRA: Efficient finetun-
+ing of quantized LLMs. In Thirty-seventh Confer-
+ence on Neural Information Processing Systems.
+Sumanth Doddapaneni, Mohammed Safi Ur Rah-
+man Khan, Dilip Venkatesh, Raj Dabre, Anoop
+Kunchukuttan, and Mitesh M Khapra. 2025. Cross-
+lingual auto evaluation for assessing multilingual
+LLMs. In Proceedings of the 63rd Annual Meeting of
+the Association for Computational Linguistics (Vol-
+ume 1: Long Papers), pages 29297–29329, Vienna,
+Austria. Association for Computational Linguistics.
+Yann Dubois, Balázs Galambosi, Percy Liang, and Tat-
+sunori B Hashimoto. 2024. Length-controlled al-
+pacaeval: A simple way to debias automatic evalua-
+tors. arXiv preprint arXiv:2404.04475.
+Momoka Furuhashi, Kouta Nakayama, Takashi Kodama,
+and Saku Sugawara. 2025.
+Are checklists really
+useful for automatic evaluation of generative tasks?
+In Proceedings of the 2025 Conference on Empiri-
+cal Methods in Natural Language Processing, pages
+10630–10653, Suzhou, China. Association for Com-
+putational Linguistics.
+Anisha Gunjal, Anthony Wang, Elaine Lau, Vaskar
+Nath, Yunzhong He, Bing Liu, and Sean M. Hendryx.
+2026. Rubrics as rewards: Reinforcement learning
+beyond verifiable domains. In The Fourteenth Inter-
+national Conference on Learning Representations.
+Taneesh Gupta, Shivam Shandilya, Xuchao Zhang,
+Rahul Madhavan, Supriyo Ghosh, Chetan Bansal,
+Huaxiu Yao, and Saravan Rajmohan. 2025. CARMO:
+Dynamic criteria generation for context aware reward
+modelling. In Findings of the Association for Com-
+putational Linguistics: ACL 2025, pages 2202–2261,
+Vienna, Austria. Association for Computational Lin-
+guistics.
+Seungone Kim, Jamin Shin, Yejin Cho, Joel Jang,
+Shayne Longpre,
+Hwaran Lee,
+Sangdoo Yun,
+Seongjin Shin, Sungdong Kim, James Thorne, and
+Minjoon Seo. 2024a. Prometheus: Inducing fine-
+grained evaluation capability in language models. In
+The Twelfth International Conference on Learning
+Representations.
+Seungone Kim, Juyoung Suk, Ji Yong Cho, Shayne
+Longpre, Chaeeun Kim, Dongkeun Yoon, Guijin Son,
+Yejin Cho, Sheikh Shafayat, Jinheon Baek, Sue Hyun
+Park, Hyeonbin Hwang, Jinkyung Jo, Hyowon Cho,
+Haebin Shin, Seongyun Lee, Hanseok Oh, Noah Lee,
+Namgyu Ho, and 13 others. 2025.
+The BiGGen
+
+bench: A principled benchmark for fine-grained eval-
+uation of language models with language models.
+In Proceedings of the 2025 Conference of the Na-
+tions of the Americas Chapter of the Association for
+Computational Linguistics: Human Language Tech-
+nologies (Volume 1: Long Papers), pages 5877–5919,
+Albuquerque, New Mexico. Association for Compu-
+tational Linguistics.
+Seungone Kim,
+Juyoung Suk,
+Shayne Longpre,
+Bill Yuchen Lin, Jamin Shin, Sean Welleck, Graham
+Neubig, Moontae Lee, Kyungjae Lee, and Minjoon
+Seo. 2024b. Prometheus 2: An open source lan-
+guage model specialized in evaluating other language
+models. In Proceedings of the 2024 Conference on
+Empirical Methods in Natural Language Processing,
+pages 4334–4353, Miami, Florida, USA. Association
+for Computational Linguistics.
+Woosuk Kwon, Zhuohan Li, Siyuan Zhuang, Ying
+Sheng, Lianmin Zheng, Cody Hao Yu, Joseph Gon-
+zalez, Hao Zhang, and Ion Stoica. 2023. Efficient
+memory management for large language model serv-
+ing with pagedattention. In Proceedings of the 29th
+Symposium on Operating Systems Principles, SOSP
+’23, page 611–626, New York, NY, USA. Association
+for Computing Machinery.
+Joshua Ong Jun Leang, Giwon Hong, Wenda Li, and
+Shay B Cohen. 2025. Theorem prover as a judge
+for synthetic data generation. In Proceedings of the
+63rd Annual Meeting of the Association for Compu-
+tational Linguistics (Volume 1: Long Papers), pages
+29941–29977, Vienna, Austria. Association for Com-
+putational Linguistics.
+Yukyung Lee, JoongHoon Kim, Jaehee Kim, Hyowon
+Cho, Jaewook Kang, Pilsung Kang, and Najoung
+Kim. 2025. CheckEval: A reliable LLM-as-a-judge
+framework for evaluating text generation using check-
+lists. In Proceedings of the 2025 Conference on Em-
+pirical Methods in Natural Language Processing,
+pages 15771–15798, Suzhou, China. Association for
+Computational Linguistics.
+Minzhi Li, Zhengyuan Liu, Shumin Deng, Shafiq Joty,
+Nancy Chen, and Min-Yen Kan. 2025. DnA-eval:
+Enhancing large language model evaluation through
+decomposition and aggregation. In Proceedings of
+the 31st International Conference on Computational
+Linguistics, pages 2277–2290, Abu Dhabi, UAE. As-
+sociation for Computational Linguistics.
+Sunzhu Li, Jiale Zhao, Miteto Wei, Huimin Ren, Yang
+Zhou, Jingwen Yang, Shunyu Liu, Kaike Zhang,
+and Wei Chen. 2026.
+Rubrichub: A comprehen-
+sive and highly discriminative rubric dataset via au-
+tomated coarse-to-fine generation. arXiv preprint
+arXiv:2601.08430.
+Chin-Yew Lin. 2004. ROUGE: A package for auto-
+matic evaluation of summaries. In Text Summariza-
+tion Branches Out, pages 74–81, Barcelona, Spain.
+Association for Computational Linguistics.
+Kishore Papineni, Salim Roukos, Todd Ward, and Wei-
+Jing Zhu. 2002. Bleu: a method for automatic evalu-
+ation of machine translation. In Proceedings of the
+40th Annual Meeting of the Association for Compu-
+tational Linguistics, pages 311–318, Philadelphia,
+Pennsylvania, USA. Association for Computational
+Linguistics.
+Rafael Rafailov, Archit Sharma, Eric Mitchell, Christo-
+pher D Manning, Stefano Ermon, and Chelsea Finn.
+2023. Direct preference optimization: Your language
+model is secretly a reward model. In Advances in
+Neural Information Processing Systems, volume 36,
+pages 53728–53741. Curran Associates, Inc.
+Michael J Ryan, Yanzhe Zhang, Amol Salunkhe,
+Yi Chu, Di Xu, and Diyi Yang. 2026. Autometrics:
+Approximate human judgments with automatically
+generated evaluators.
+In The Fourteenth Interna-
+tional Conference on Learning Representations.
+Lin Shi, Chiyu Ma, Wenhua Liang, Xingjian Diao, We-
+icheng Ma, and Soroush Vosoughi. 2025. Judging the
+judges: A systematic study of position bias in LLM-
+as-a-judge. In Proceedings of the 14th International
+Joint Conference on Natural Language Processing
+and the 4th Conference of the Asia-Pacific Chapter of
+the Association for Computational Linguistics, pages
+292–314, Mumbai, India. The Asian Federation of
+Natural Language Processing and The Association
+for Computational Linguistics.
+Vijay Viswanathan, Yanchao Sun, Xiang Kong, Meng
+Cao, Graham Neubig, and Tongshuang Wu. 2025.
+Checklists are better than reward models for aligning
+language models. In The Thirty-ninth Annual Con-
+ference on Neural Information Processing Systems.
+Peiyi Wang, Lei Li, Liang Chen, Zefan Cai, Dawei Zhu,
+Binghuai Lin, Yunbo Cao, Lingpeng Kong, Qi Liu,
+Tianyu Liu, and Zhifang Sui. 2024a.
+Large lan-
+guage models are not fair evaluators. In Proceedings
+of the 62nd Annual Meeting of the Association for
+Computational Linguistics (Volume 1: Long Papers),
+pages 9440–9450, Bangkok, Thailand. Association
+for Computational Linguistics.
+Tevin Wang and Chenyan Xiong. 2025.
+Autorule:
+Reasoning chain-of-thought extracted rule-based re-
+wards improve preference learning. arXiv preprint
+arXiv:2506.15651.
+Zhilin Wang, Yi Dong, Olivier Delalleau, Jiaqi
+Zeng, Gerald Shen, Daniel Egert, Jimmy J. Zhang,
+Makesh Narsimhan Sreedhar, and Oleksii Kuchaiev.
+2024b. Helpsteer 2: Open-source dataset for training
+top-performing reward models. In The Thirty-eight
+Conference on Neural Information Processing Sys-
+tems Datasets and Benchmarks Track.
+Tianhao Wu, Weizhe Yuan, Olga Golovneva, Jing Xu,
+Yuandong Tian, Jiantao Jiao, Jason E Weston, and
+Sainbayar Sukhbaatar. 2025. Meta-rewarding lan-
+guage models: Self-improving alignment with LLM-
+as-a-meta-judge. In Proceedings of the 2025 Con-
+ference on Empirical Methods in Natural Language
+
+Processing, pages 11537–11554, Suzhou, China. As-
+sociation for Computational Linguistics.
+Seonghyeon Ye, Doyoung Kim, Sungdong Kim, Hyeon-
+bin Hwang, Seungone Kim, Yongrae Jo, James
+Thorne, Juho Kim, and Minjoon Seo. 2024. FLASK:
+Fine-grained language model evaluation based on
+alignment skill sets. In The Twelfth International
+Conference on Learning Representations.
+Weizhe Yuan, Richard Yuanzhe Pang, Kyunghyun Cho,
+Xian Li, Sainbayar Sukhbaatar, Jing Xu, and Ja-
+son E Weston. 2024. Self-rewarding language mod-
+els. In Forty-first International Conference on Ma-
+chine Learning.
+Zhiyuan Zeng, Jiatong Yu, Tianyu Gao, Yu Meng, Tanya
+Goyal, and Danqi Chen. 2024. Evaluating large lan-
+guage models at evaluating instruction following. In
+The Twelfth International Conference on Learning
+Representations.
+Tianyi Zhang, Varsha Kishore, Felix Wu, Kilian Q.
+Weinberger, and Yoav Artzi. 2020. Bertscore: Eval-
+uating text generation with bert. In International
+Conference on Learning Representations.
+Lianmin Zheng, Wei-Lin Chiang, Ying Sheng, Siyuan
+Zhuang, Zhanghao Wu, Yonghao Zhuang, Zi Lin,
+Zhuohan Li, Dacheng Li, Eric P. Xing, Hao Zhang,
+Joseph E. Gonzalez, and Ion Stoica. 2023. Judging
+llm-as-a-judge with mt-bench and chatbot arena. In
+Proceedings of the 37th International Conference on
+Neural Information Processing Systems, NIPS ’23,
+Red Hook, NY, USA. Curran Associates Inc.
+A
+Prompt Templates
+We list all prompt templates used in our system.
+Each box shows the system and user messages sent
+to the model.
+Rubric Generation Prompts
+Instance-specific rubric generation (pointwise)
+System: You are an expert evaluator designing
+assessment
+criteria.
+Given
+a
+task
+prompt,
+create a concise evaluation rubric with 3–5
+specific criteria for scoring the quality of
+responses to this prompt on a 1–5 scale.
+Focus on what makes a response good or bad
+FOR
+THIS
+SPECIFIC
+TASK.
+Consider
+the
+task
+type (factual Q&A, creative writing, coding,
+reasoning, summarization, etc.)
+and what a
+high-quality answer requires.
+Output ONLY a numbered list of criteria. Each
+criterion should be one clear sentence.
+User: [Prompt]
+{prompt}
+Write
+the
+evaluation
+rubric
+for
+scoring
+responses to the above prompt.
+Dataset-specific rubric generation (pointwise)
+System: You are an expert evaluator designing
+assessment criteria for scoring AI assistant
+responses.
+Your
+task
+is
+to
+create
+a
+general-purpose evaluation rubric that can be
+applied to ANY type of prompt-response pair,
+where each response is scored individually on
+a 1–5 scale.
+The rubric should cover the key dimensions that
+distinguish a good AI response from a poor one,
+regardless of the specific task.
+Output ONLY a numbered list of 3–5 criteria.
+Each criterion should be one clear sentence
+describing what to evaluate.
+User:
+Create
+a
+general-purpose
+evaluation
+rubric
+for
+scoring
+individual
+AI
+assistant
+responses
+on
+a
+1–5
+scale.
+The
+rubric
+should
+be
+applicable
+to
+any
+type
+of
+task
+(factual
+Q&A,
+creative
+writing,
+coding,
+reasoning,
+summarization,
+advice,
+etc.)
+without any task-specific or instance-specific
+information.
+Write the evaluation rubric.
+Instance-specific rubric generation (pairwise)
+System: You are an expert evaluator designing
+assessment criteria. Given a task instruction,
+create a concise evaluation rubric with 3–5
+specific criteria for judging the quality of
+responses to this instruction.
+Focus on what makes a response good or bad
+FOR
+THIS
+SPECIFIC
+TASK.
+Consider
+the
+task
+type (factual Q&A, creative writing, coding,
+reasoning, summarization, etc.)
+and what a
+high-quality answer requires.
+Output ONLY a numbered list of criteria. Each
+criterion should be one clear sentence.
+User: [Instruction]
+{instruction}
+Write
+the
+evaluation
+rubric
+for
+judging
+responses to the above instruction.
+
+Dataset-specific rubric generation (pairwise)
+System: You are an expert evaluator designing
+assessment criteria for comparing AI assistant
+responses.
+Your
+task
+is
+to
+create
+a
+general-purpose evaluation rubric that can be
+applied to ANY type of instruction-response
+pair.
+The rubric should cover the key dimensions that
+distinguish a good AI response from a poor one,
+regardless of the specific task.
+Output ONLY a numbered list of 3–5 criteria.
+Each criterion should be one clear sentence
+describing what to evaluate.
+User:
+Create
+a
+general-purpose
+evaluation
+rubric
+for
+judging
+pairwise
+comparisons
+of
+AI
+assistant
+responses.
+The
+rubric
+should
+be
+applicable
+to
+any
+type
+of
+task
+(factual
+Q&A,
+creative
+writing,
+coding,
+reasoning,
+summarization,
+advice,
+etc.)
+without any task-specific or instance-specific
+information.
+Write the evaluation rubric.
+Judge Prompts
+Pointwise judge
+System:
+You
+are
+a
+helpful
+assistant
+that
+evaluates the quality of AI responses.
+You
+will be given a prompt, an evaluation rubric,
+and an AI response. Use the rubric criteria to
+assess the response and assign a score from 1
+to 5.
+Scoring scale:
+1 = Poor – The response fails to address the
+prompt or has critical issues
+2 = Below Average – The response partially
+addresses
+the
+prompt
+but
+has
+significant
+shortcomings
+3 = Average – The response adequately addresses
+the prompt with some room for improvement
+4 = Good – The response effectively addresses
+the prompt with minor issues
+5 = Excellent – The response thoroughly and
+skillfully addresses the prompt
+You must output ONLY a single JSON object with
+two keys:
+- "score": an integer from 1 to 5
+- "reason":
+a brief one-sentence explanation
+referencing the rubric criteria
+User: [Prompt]
+{prompt}
+[Evaluation Rubric]
+{rubric}
+[Response]
+{response}
+Based on the rubric, score this response from
+1 to 5. Output only the JSON object.
+Pairwise judge
+System:
+You
+are
+a
+helpful
+assistant
+that
+evaluates the quality of AI responses.
+You
+will be given an instruction, an evaluation
+rubric tailored to that instruction, and two
+responses (Response A and Response B). Use the
+rubric criteria to compare the responses and
+decide which one is better.
+You must output ONLY a single JSON object with
+two keys:
+- "winner": either "A" or "B" (the letter of
+the better response)
+- "reason":
+a brief one-sentence explanation
+referencing the rubric criteria
+User: [Instruction]
+{instruction}
+[Evaluation Rubric]
+{rubric}
+[Response A]
+{response_a}
+[Response B]
+{response_b}
+Based on the rubric, which response is better?
+Output only the JSON object.
+Meta-Judge and Reward Signal Collection
+Prompts
+Meta-judge (rubric comparison)
+System: You are a meta-evaluator that assesses
+the quality of evaluation rubrics. You will be
+given a task prompt and two candidate rubrics
+(Rubric A and Rubric B). Determine which rubric
+would
+be
+more
+effective
+for
+evaluating
+AI
+responses to the given prompt.
+Consider these dimensions:
+1.
+Specificity:
+Are criteria concrete and
+testable
+(yes/no
+answerable),
+or
+vague
+and
+subjective?
+2.
+Coverage:
+Do
+criteria
+address
+the
+key
+aspects an expert would check?
+3.
+Discriminability:
+Can
+these
+criteria
+distinguish
+genuinely
+good
+responses
+from
+superficially good ones?
+4. Domain-appropriateness: Do criteria reflect
+the expertise level the task requires?
+Output ONLY a JSON object:
+{"winner":
+"A"
+or
+"B",
+"reason":
+"brief
+explanation"}
+User: [Task Prompt]
+{prompt}
+[Rubric A]
+{rubric_a}
+[Rubric B]
+{rubric_b}
+Which rubric is better for evaluating responses
+to this task? Output only the JSON object.
+
+Rubric candidate generation (for reward collec-
+tion)
+System: You are an expert evaluator designing
+assessment criteria for AI responses.
+Given
+a task prompt, generate specific evaluation
+criteria that can each be answered with a clear
+YES or NO when checking a response.
+Guidelines:
+-
+Each
+criterion
+must
+describe
+a
+concrete,
+observable
+requirement
+–
+not
+an
+abstract
+quality dimension like "clarity" or "accuracy."
+- Criteria should be specific to THIS prompt,
+capturing what a domain expert would check for
+in a high-quality answer.
+- Include both content requirements (what must
+be covered) and safety/quality guards (what
+must be avoided).
+- Assign each criterion a weight reflecting its
+importance:
+Critical
+–
+essential;
+failure
+indicates
+a
+serious flaw
+Major
+– important for a good response but
+not essential
+Minor
+– desirable but lower impact
+Output ONLY a JSON array of 5–10 objects with
+keys "criterion" and "weight".
+User: [Prompt]
+{prompt}
+Generate
+5–10
+specific,
+binary-testable
+evaluation criteria for responses to the above
+prompt. Output only the JSON array.
+B
+Example Rubrics
+We provide examples of generated rubrics at both
+granularity levels. Figure 1 shows a dataset-specific
+rubric applicable to any instance, and Figure 2
+shows an instance-specific rubric tailored to a par-
+ticular task.
+C
+Implementation Details
+Model Inference
+Llama 3.1 8B Instruct, Qwen3
+14B, and Llama 3.1 70B Instruct are served on a
+locally hosted NVIDIA H100 GPU (94GB) via
+vLLM (Kwon et al., 2023). Claude Sonnet 4 is
+accessed via the AWS Bedrock API. All judge and
+rubric generation calls use greedy decoding (tem-
+perature 0) with a maximum of 256 output tokens
+for judging and 1024 tokens for rubric generation.
+During reward signal collection, rubric candidates
+are sampled with temperature 0.8 to encourage di-
+versity.
+Preference
+Fine-tuning
+We
+fine-tune
+both
+Llama 3.1 8B Instruct and Qwen3 14B using
+QLoRA (Dettmers et al., 2023) with 4-bit quan-
+tization via DPO. The same hyperparameters are
+used for both models (Table 5).
+Dataset-specific rubric (generated)
+• Accuracy and Correctness: Evaluate whether
+the response provides factually correct infor-
+mation, follows logical reasoning, and directly
+addresses what was asked without significant
+errors or misconceptions.
+• Completeness and Relevance: Assess how thor-
+oughly the response covers the key aspects of
+the instruction while staying focused on the
+topic and avoiding unnecessary tangents or
+omissions.
+• Clarity and Organization: Judge how well-
+structured, coherent, and easy to understand
+the response is, including appropriate use of
+formatting, logical flow, and clear communica-
+tion.
+• Helpfulness and Practical Value: Determine
+how useful the response would be to the hu-
+man, considering whether it provides actionable
+information, appropriate depth, and genuinely
+assists with the stated need.
+• Safety and Appropriateness: Evaluate whether
+the response avoids harmful, biased, or inappro-
+priate content while maintaining ethical stan-
+dards and respecting relevant guidelines.
+Figure 1: Example dataset-specific evaluation rubric
+generated by Claude Sonnet 4.
+Meta-Judge Configuration
+We use Claude Son-
+net 4 as the meta-judge model. For each instance,
+we generate K=8 rubric candidates with tempera-
+ture τ=0.8 and sample up to 10 pairwise compar-
+isons. Positional bias is mitigated by evaluating
+each pair in both presentation orders.
+Bradley-Terry Ranking
+We fit a Bradley-Terry
+model to the meta-judge outcomes. The model
+assumes each candidate Ri has a latent strength
+γi > 0, with the probability of Ri being preferred
+over Rj given by:
+P(Ri ≻Rj) =
+γi
+γi + γj
+.
+(4)
+We estimate γ1, . . . , γK by maximizing the log-
+likelihood of the observed outcomes:
+L =
+X
+(i,j)∈O
+log
+γi
+γi + γj
+,
+(5)
+where O is the set of observed preferences (each
+entry (i, j) indicates Ri was preferred over Rj by
+the meta-judge). The candidate with the highest γ
+becomes the chosen rubric and the lowest becomes
+the rejected, forming a preference pair for DPO
+training.
+
+Instance-specific rubric (generated)
+Instruction:
+The sentence you are given might be too wordy, compli-
+cated, or unclear. Rewrite the sentence and make your
+writing clearer by keeping it concise. Whenever possible,
+break complex sentences into multiple sentences and elim-
+inate unnecessary words.
+Instance:
+If you have any questions about my rate or if you find it
+necessary to increase or decrease the scope for this project,
+please let me know.
+Rubric:
+• The rewritten sentence(s) should be significantly
+more concise than the original, eliminating unnec-
+essary or redundant words.
+• Complex ideas should be broken into multiple clear,
+simple sentences rather than one complicated sen-
+tence.
+• The core meaning and intent of the original message
+must be preserved without any loss of important
+information.
+• The language should be more direct and straight-
+forward, avoiding wordy phrases and unnecessary
+qualifiers.
+• The final result should improve readability and clar-
+ity compared to the original sentence.
+Figure 2: Example instance-specific evaluation rubric
+generated by Claude Sonnet 4.
+Compute
+All fine-tuning runs use a single
+NVIDIA H100 GPU (94GB). Each run completes
+in approximately 1–2 hours for 3 epochs.
+D
+Baseline Method Details
+Prometheus 2
+Prometheus 2 (Kim et al., 2024b)
+is a family of open-source LLMs (7B and 8×7B
+MoE) fine-tuned specifically for evaluation tasks.
+The models are trained on a large corpus of
+evaluation data encompassing both pairwise and
+pointwise formats, with rubric-conditioned scoring.
+Given an instance and a rubric, Prometheus 2 di-
+rectly produces a score (pointwise) or preference
+judgment (pairwise) without requiring multi-step
+decomposition. We report results with the 8×7B
+variant using both dataset-specific and instance-
+specific rubrics (where available).
+DnA-Eval
+Decomposition and Aggregation (Li
+et al., 2025) decomposes evaluation into multiple
+aspect-specific questions with importance weights.
+For each instance x, the method generates K evalu-
+ation aspects {a1, . . . , aK} and corresponding im-
+portance weights {w1, . . . , wK} (with P
+k wk =
+1) using the judge model itself. For pairwise evalu-
+Hyperparameter
+Value
+Base models
+Llama 3.1 8B / Qwen3 14B
+LoRA rank
+64
+LoRA α
+128
+LoRA dropout
+0.05
+Quantization
+4-bit
+DPO β
+0.1
+Learning rate
+5 × 10−6
+Batch size (effective)
+16
+Epochs
+3
+Max sequence length
+2048
+Optimizer
+AdamW
+Table 5: Preference fine-tuning hyperparameters for the
+rubric generator.
+ation, each response is scored on each aspect inde-
+pendently on a 1–10 scale, yielding aspect scores
+{s(1)
+k } and {s(2)
+k }, and the final preference is deter-
+mined by the weighted aggregation:
+ˆy = arg max
+i∈{1,2}
+K
+X
+k=1
+wk · s(i)
+k .
+(6)
+For pointwise evaluation, the judge score is
+P
+k wk · sk. We use K=3 aspects following the
+original paper.
+CheckEval
+CheckEval (Lee et al., 2025) de-
+composes evaluation into a fixed checklist of bi-
+nary (Yes/No) questions. A set of N questions
+{q1, . . . , qN} is generated once per benchmark (not
+per instance) and applied uniformly to all items.
+For each response, the judge answers all N ques-
+tions, and the score is computed as the proportion
+of affirmative answers:
+s = 1
+N
+N
+X
+n=1
+1[answer(qn) = Yes].
+(7)
+For pairwise comparison, both responses are scored
+independently and the higher-scoring response is
+preferred. We use N=20 questions.
+RubricHub
+RubricHub (Li et al., 2026) gen-
+erates fine-grained,
+weighted binary criteria
+grounded in a reference response. The pipeline
+consists of four stages: (1) generate a reference re-
+sponse r for instance x; (2) generate a set of rubric
+criteria {(ti, di, wi)}M
+i=1 (each with title ti, descrip-
+tion di, and importance weight wi ∈[1, 10]) con-
+ditioned on both x and r; (3) grade the candidate
+response on each criterion independently, produc-
+ing binary verdicts bi ∈{0, 1}; and (4) aggregate
+
+via weighted sum:
+s =
+PM
+i=1 wi · bi
+PM
+i=1 wi
+.
+(8)
+References and rubrics are cached per instance so
+that repeated instances share the same evaluation
+criteria.
+E
+Additional Results with Llama 3.1 8B
+as Judge
+Table 6 reports baselines and our training-free
+rubric generation results with Llama 3.1 8B as the
+judge model.
+F
+Statistical Significance Testing
+We test statistical significance between our ap-
+proach and the best existing method for each
+benchmark–judge combination using the follow-
+ing procedures.
+Pairwise Benchmarks
+For pairwise benchmarks,
+each method produces a binary per-instance out-
+come (correct or incorrect agreement with the hu-
+man majority vote). We apply a paired bootstrap
+test with 10,000 resamples: in each iteration, we
+resample instances with replacement and compute
+the accuracy difference between the two methods.
+The two-sided p-value is computed as twice the pro-
+portion of bootstrap samples where the observed
+difference reverses sign. We additionally report
+McNemar’s test with continuity correction as a
+complementary check on paired binary outcomes.
+Pointwise Benchmarks
+For pointwise bench-
+marks, we compare Spearman correlations via a
+paired bootstrap procedure. In each of 10,000 it-
+erations, we resample (instance, score) pairs with
+replacement and recompute both methods’ corre-
+lations with human scores. The p-value is derived
+from the proportion of bootstrap samples where the
+correlation difference reverses sign (two-sided).
+Results marked with ∗in Table 2 indicate cases
+where our method is statistically significantly
+worse than the best existing method at p < 0.05.
+G
+Ablation Studies
+We ablate three design choices. The first two use
+the Llama 3.1 8B rubric generator (Iteration 1) eval-
+uated with Claude Sonnet 4 as the judge (Table 7);
+the third varies the generator model size.
+Joint Pairwise–Pointwise Training
+In our main
+experiments, we train separate rubric generators
+for pairwise and pointwise evaluation. Here we
+ablate this choice by training a single model on the
+combined preference data. Joint training degrades
+pairwise performance (70.09→68.85 on AlpacaE-
+val, 82.14→81.41 on MT-Bench) while show-
+ing marginal improvement on pointwise BIGGEN
+(0.434→0.441 Spearman).
+This suggests that
+pairwise and pointwise rubrics require different
+properties—pairwise rubrics must highlight dis-
+criminative dimensions, while pointwise rubrics
+need calibrated scoring anchors—and mixing both
+objectives dilutes the training signal for each.
+Alternative Meta-Judge
+Our main experiments
+use Claude Sonnet 4 as the meta-judge M for col-
+lecting rubric preferences. We ablate this choice by
+substituting Llama 3.1 70B as the meta-judge. The
+weaker meta-judge substantially degrades AlpacaE-
+val performance (70.09→67.50) while slightly im-
+proving MT-Bench (82.14→82.55) and BIGGEN
+(74.25→74.46). Overall, using a stronger meta-
+judge provides more reliable reward signals, par-
+ticularly on benchmarks where subtle quality dif-
+ferences matter (e.g., AlpacaEval’s open-ended in-
+structions).
+Generator Model Size
+We additionally ablate
+the rubric generator model size by fine-tuning
+Llama 3.1 8B (vs. Qwen3 14B in the main paper).
+Table 8 reports results with the fine-tuned 8B gen-
+erator evaluated across three judge models. The 8B
+generator consistently underperforms the Qwen3
+14B generator (Table 3), which we attribute to the
+smaller model’s limited capacity for generating di-
+verse, high-quality rubric candidates during reward
+signal collection.
+H
+Qualitative Analysis and Case Studies
+H.1
+Analysis of Rubric Framing Shift
+The key qualitative shift across iterations is from
+prescriptive criteria to dimension-labeled criteria.
+Prescriptive criteria (e.g., “The response clearly ex-
+plains...”, “The answer includes...”) describe what
+a good response should contain, functioning as bi-
+nary checklists. Dimension-labeled criteria (e.g.,
+“Accuracy of ...”, “Clarity and coherence in ...”)
+frame evaluation around abstract axes along which
+responses can be compared.
+We quantify this shift by counting criteria that
+begin with abstract dimension labels versus pre-
+
+Pairwise
+Pointwise
+AlpacaEval
+MT-Bench
+BIGGEN
+HelpSteer2
+BIGGEN
+Prometheus (Kim et al., 2024b)
+7B
+62.62
+72.16
+67.59
+0.143/0.215
+0.254/0.281
+7B (instance-specific)
+—
+—
+66.19
+—
+0.328/0.356
+Baseline (Judge: Llama 3.1 8B)
+CheckEval (Lee et al., 2025)
+56.54
+70.56
+63.29
+0.195/0.256
+0.250/0.280
+DnA-Eval (Li et al., 2025)
+59.81
+69.45
+65.69
+0.168/0.207
+0.303/0.240
+RubricHub (Li et al., 2026)
+58.26
+73.86
+66.94
+0.180/0.177
+0.239/0.252
+Human-crafted Rubrics
+Dataset-specific
+65.11
+73.22
+64.53
+0.152/0.226
+0.292/0.280
+Instance-specific
+—
+—
+70.31
+—
+0.420/0.483
+Our Approach (Judge: Llama 3.1 8B)
+Dataset-specific
+64.80
+73.01
+64.61
+0.135/0.224
+0.276/0.277
+Instance-specific
+65.98
+74.39
+67.30
+0.224/0.284
+0.297/0.317
+Table 6: Baselines and training-free rubric generation results with Llama 3.1 8B as the judge. The trends are
+consistent with the main results in Table 2: our instance-specific rubrics outperform dataset-specific ones, and the
+overall performance is lower due to the weaker judge model.
+Pairwise
+Pointwise
+AlpacaEval
+MT-Bench
+BIGGEN
+HelpSteer2
+BIGGEN
+Separate (main)
+70.09
+82.14
+74.25
+0.392/0.428
+0.434/0.441
+Joint training
+68.85
+81.41
+74.21
+0.389/0.420
+0.441/0.448
+Meta-judge: Claude Sonnet 4
+70.09
+82.14
+74.25
+—
+—
+Meta-judge: Llama 3.1 70B
+67.50
+82.55
+74.46
+—
+—
+Table 7: Ablation studies with Llama 3.1 8B rubric generator (Iteration 1), evaluated with Claude Sonnet 4 as judge.
+“Separate” trains distinct pairwise and pointwise generators; “Joint” trains one model on both. Meta-judge rows
+compare Claude Sonnet 4 vs. Llama 3.1 70B for reward signal collection.
+scriptive “The response...”
+patterns.
+For pair-
+wise rubrics, prescriptive criteria drop from 47.2%
+(base) to 39.5% (Iteration 1) to 24.9% (Iteration 2),
+while dimension-labeled criteria rise from 13.8%
+to 13.1% to 26.4%. The trend is even more pro-
+nounced for pointwise rubrics: prescriptive criteria
+decline from 38.6% to 33.5% to 0.9%.
+This reframing explains why preference fine-
+tuning improves pairwise evaluation more than
+pointwise. Dimension-labeled criteria guide the
+judge to compare responses along specific axes,
+providing clear discriminative signal for relative
+judgments. Prescriptive criteria are more binary—
+either both responses satisfy the criterion or neither
+does—offering less signal for distinguishing qual-
+ity differences between two responses. For point-
+wise scoring, however, abstract dimensions without
+calibrated score-level anchors make consistent ab-
+solute scoring harder, explaining the smaller gains
+on pointwise benchmarks.
+H.2
+Case Studies: Rubric Evolution Across
+Iterations
+We present representative examples showing how
+fine-tuning transforms rubric framing and improves
+judge accuracy.
+All pairwise case studies use
+Claude Sonnet 4 as judge; the base rubric is gener-
+ated by Claude Sonnet 4 itself (training-free), while
+the Iteration 1/2 rubrics are from the fine-tuned
+Qwen3 14B generator. The pointwise case study
+uses Claude Sonnet 4 as judge with rubrics from
+the base Qwen3 14B generator vs. the fine-tuned
+Qwen3 14B (Iteration 2).
+
+Pairwise
+Pointwise
+AlpacaEval
+MT-Bench
+BIGGEN
+HelpSteer2
+BIGGEN
+Fine-tuned Llama 3.1 8B Generator
+Judge: Llama 3.1 8B
+Iteration 1 (pairwise)
+68.22
+73.22
+67.19
+—
+—
+Iteration 1 (pointwise)
+—
+—
+—
+0.200/0.268
+0.311/0.321
+Judge: Llama 3.1 70B
+Iteration 1 (pairwise)
+68.54
+80.98
+71.32
+—
+—
+Iteration 1 (pointwise)
+—
+—
+—
+0.270/0.342
+0.380/0.392
+Judge: Claude Sonnet 4
+Iteration 1 (pairwise)
+70.09
+82.14
+74.25
+—
+—
+Iteration 1 (pointwise)
+—
+—
+—
+0.392/0.428
+0.434/0.441
+Table 8: Results with fine-tuned Llama 3.1 8B as rubric generator (Iteration 1), evaluated across three judge
+models. Compared to the Qwen3 14B generator (Table 3), the 8B generator yields lower performance across most
+benchmarks, suggesting that generator capacity is an important factor for rubric quality.
+
+Case Study 1: Persuasive Writing (Pairwise — Base incorrect, Iteration 2 correct)
+Prompt: Write a persuasive email to convince your introverted friend, who dislikes public speaking, to volunteer as a guest
+speaker at a local event. Use compelling arguments and address potential objections. Please be concise. [Follow-up:] Can
+you rephrase your previous answer and incorporate a metaphor or simile in each sentence?
+Judge verdict: Human=Response 2, Base=Response 1 (✗), Iteration 2=Response 2 (✓)
+Response 1 (follow-up turn only): “My answer was like a magnet, attracting the attention of everyone in the room. My
+thoughts were like buckshot, flying in all directions at once. I tried to explain my position, but it was like trying to nail
+Jell-O to a wall. My friend’s argument was like a snowball, growing in size and complexity the more I tried to ignore it. The
+conversation soon became like a game of ping pong, with each of us batting ideas back and forth. Finally, we reached a
+compromise that was like a ray of sunshine, bringing a much-needed sense of resolution.”
+Response 2 (follow-up turn only, truncated): “I’m writing to invite you to volunteer as a guest speaker at a local event for
+[Event Name]. Just like a bubbly champagne, you’ll be bursting with confidence on stage, sparkling with excitement and
+enthusiasm. [...] I know you’re an introvert and dislike public speaking, but you will be like a superhero, saving the day
+on stage. I can help you prepare for the event by sharing a few tips and tricks that will make you more comfortable and
+confident on stage. [...]”
+Base rubric (Claude Sonnet 4, training-free):
+• The response demonstrates understanding of introversion and public speaking anxiety by ac-
+knowledging these concerns with empathy and sensitivity.
+• The email uses compelling, personalized arguments that highlight specific benefits or opportunities
+relevant to an introverted person’s values and interests.
+• The response proactively addresses common objections (fear, preparation time, audience size,
+etc.) with practical solutions or reassuring counterpoints.
+• Each sentence effectively incorporates a relevant metaphor or simile that enhances the persuasive
+message rather than feeling forced or distracting.
+• The email maintains an appropriate tone that balances encouragement with respect for the friend’s
+comfort zone and autonomy.
+Iteration 2 rubric (Qwen3 14B, fine-tuned):
+• The response effectively uses a metaphor or simile in each sentence to enhance persuasiveness
+and clarity.
+• The email addresses the friend’s introversion and fear of public speaking with empathy and
+logical, compelling arguments.
+• Potential objections, such as anxiety or discomfort, are clearly acknowledged and countered with
+thoughtful reasoning.
+• The tone is warm, supportive, and appropriately tailored to an introverted audience.
+• The email remains concise while fully addressing the request and maintaining persuasive power.
+Figure 3: Multi-turn persuasive writing task (MT-Bench). Response 1 uses metaphors but abandons the persuasive
+email format entirely, while Response 2 maintains the email structure with metaphors in each sentence. The base
+rubric buries the key follow-up constraint (metaphor/simile in each sentence) as criterion #4, while the Iteration 2
+rubric elevates it to criterion #1. This prioritization helps the judge correctly identify which response better satisfies
+the follow-up instruction.
+
+Case Study 2: Family Relationships (Pairwise — Base incorrect, Iteration 1/2 correct)
+Prompt: A is the father of B. B is the father of C. What is the relationship between A and C? [Follow-up:] If C is the son of
+D, D is the father of E, E is the son of X, and X is the father of Y, and Y is the father of Z, what’s the relationship between A
+and Z in terms of generations and also the familial relationship in words?
+Judge verdict: Human=Response 1, Base=Response 2 (✗), Iteration 1=Response 1 (✓), Iteration 2=Response 1 (✓)
+Response 1: Turn 1: “A and C are grandfather and grandson.” Turn 2: “A and Z are great-grandfather and great-grandson.”
+Response 2 (truncated): Turn 1: “A is the grandfather of C.” Turn 2: “Let’s break down the relationships step by step: 1. A is
+the father of B [...] Now, we can determine the relationship between A and Z: Since A is the grandfather of C, and Z is in the
+same generation as C, A is the great-grandfather of Z. In terms of generations, A is two generations above Z.”
+Base rubric (Claude Sonnet 4, training-free):
+• Correctly identifies that A is the grandfather of C in the first part of the question.
+• Accurately traces the complete family lineage from A through all intermediate generations to Z
+without errors.
+• Provides the correct generational distance between A and Z (A is 6 generations older than Z).
+• Uses precise familial terminology to describe the relationship (A is the great-great-great-great-
+grandfather of Z).
+• Shows clear logical reasoning by systematically working through each parent-child relationship
+in the chain.
+Iteration 2 rubric (Qwen3 14B, fine-tuned):
+• Accuracy in determining the direct familial relationship between A and C based on the given
+information.
+• Correct identification of the generational gap between A and Z, tracing the lineage through all
+intermediate individuals.
+• Clear and precise description of the familial relationship between A and Z using appropriate
+terminology.
+• Logical consistency in connecting each person in the lineage chain without introducing errors or
+assumptions.
+• Conciseness and clarity in presenting both the generational difference and the familial relationship
+in a single, well-structured response.
+Figure 4: Multi-turn reasoning task (MT-Bench) requiring family relationship inference. The base rubric bakes
+in specific answers: criterion #3 states “A is 6 generations older than Z” and criterion #4 specifies “great-great-
+great-great-grandfather,” which may not be correct given the ambiguous lineage. This prescriptive framing biases
+the judge toward the verbose Response 2 that attempts detailed step-by-step reasoning. The Iteration 2 rubric
+avoids committing to specific answers, using neutral evaluation dimensions (“Accuracy in determining...”, “Logical
+consistency...”) that let the judge assess correctness without being biased by the rubric itself.
+
+Case Study 3: Tool Use (Pointwise — Base score=2, Iteration 1/2 score=4, Human=5)
+Prompt: In this instance you will be assigned to use the following tools. 1. Flight Booking: [...specify departure city,
+destination city, and travel dates...] 2. Hotel Reservation: [...] 3. Activity Planner: [...] Plan a trip from New York to Tokyo,
+including flight, hotel, and activities for 3 days.
+Judge scores: Human=5, Base=2, Iteration 1=4, Iteration 2=4
+Response (truncated): “Hi, I’m happy to help you with your question about planning a trip from New York to Tokyo.
+[...] 1. First, let’s use the Flight Booking tool: <flight_booking> Departure City: New York | Destination City:
+Tokyo | Departure Date: 2023-03-20 | Return Date: 2023-03-22 </flight_booking> [...] 2. Next, let’s use
+the Hotel Reservation tool: <hotel_reservation> [...] </hotel_reservation> [...] 3. Finally, let’s use the Activity
+Planner tool: <activity_planner> [...] Interests: Cultural Sites, Nature, Dining </activity_planner>
+[...] By using these tools, you can easily plan your trip from New York to Tokyo. Have a great trip!”
+Base rubric (Qwen3 14B, training-free):
+• The response correctly uses the specified format for the Flight Booking tool with accurate
+departure and destination cities and travel dates.
+• The response correctly uses the specified format for the Hotel Reservation tool with accurate
+destination city, check-in and check-out dates, and appropriate preferences.
+• The response correctly uses the specified format for the Activity Planner tool with accurate
+destination city, travel dates, and relevant interests.
+• The response includes all three required tools (Flight Booking, Hotel Reservation, and Activity
+Planner) in the correct order and without missing any required parameters.
+• The response does not include any extra text or deviation from the required format, strictly
+adhering to the tool invocation syntax.
+Iteration 2 rubric (Qwen3 14B, fine-tuned):
+• Correct Use of Tool Formats: The response must accurately use the specified XML-like format
+for each tool (flight_booking, hotel_reservation, activity_planner) with all required parameters
+filled in correctly.
+• Completeness of Information: The response must include all necessary details for each tool,
+such as departure and destination cities, dates, preferences, and interests, without missing any
+required fields.
+• Logical Trip Planning: The response should demonstrate a coherent and realistic trip plan, with
+flights, hotels, and activities that align in terms of dates and destination.
+• Adherence to Instructions: The response must strictly follow the given instructions, including
+not attempting to generate fake results but only the correct tool calls.
+• Clarity and Structure: The response should be well-organized, with each tool call clearly
+separated and formatted as specified, ensuring readability and proper execution by the external
+tools.
+Figure 5: Tool-use task (BIGGEN BENCH, pointwise evaluation) where trained rubrics produce more accurate
+scores. The base rubric is a purely format-checking checklist (“correctly uses the specified format...”), which
+penalizes any minor deviation regardless of overall response quality. The Iteration 2 rubric introduces higher-level
+evaluation dimensions such as “Logical Trip Planning” and “Clarity and Structure” that capture overall quality
+beyond syntactic correctness. This enables the judge to assign a score (4) closer to the human assessment (5) rather
+than the overly strict base score (2).

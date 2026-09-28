@@ -1,0 +1,2871 @@
+Open Rubric System: Scaling Reinforcement Learning
+with Pairwise Adaptive Rubric
+Ruipeng Jia1,∗, Yunyi Yang1, Wen Wang1,4,∗, Yuxin Wu2, Yongbo Gai1, Siyuan Tao3, Mengyu Zhou1, Jianhe
+Lin1, Xiaoxi Jiang1 and Guanjun Jiang1
+1Qwen Large Model Application Team, Alibaba, 2Beijing University Of Posts and Telecommunications, 3Institute of Computing
+Technology, Chinese Academy of Sciences, 4University of Chinese Academy of Sciences, ∗Equal contribution
+Scalar reward models compress multi-dimensional human preferences into a single opaque score, creating
+an information bottleneck that often leads to brittleness and reward hacking in open-ended alignment. We
+argue that robust alignment for non-verifiable tasks is fundamentally a principle generalization problem:
+reward should be guided by explicit, auditable principles rather than compressed into a learned scalar
+function. To operationalize this view, we present the Open Rubric System (OpenRS), a modular, rubrics-
+based LLM-as-a-Judge framework built around Pairwise Adaptive Meta-Rubrics (PAMR) and lightweight
+Pointwise Verifiable Rubrics (PVRs), which provide both hard-constraint guardrails and verifiable reward
+components when ground-truth or programmatic checks are available. OpenRS is governed by an explicit
+meta-rubric—not a rubric itself, but a higher-level guideline that specifies how rubrics should be generated,
+which criteria to prioritize, and which failure modes are non-negotiable—and instantiates concrete
+adaptive rubrics on the fly by conditioning on the semantic differences between two candidate responses.
+It then performs criterion-wise pairwise comparisons and aggregates criterion-level preferences externally,
+avoiding pointwise weighted scalarization while improving discriminability in open-ended settings. To
+keep principles consistent yet editable across various domains, we introduce a two-level meta-rubric
+refinement pipeline (automated evolutionary refinement for general principles and a reproducible human-
+in-the-loop procedure for domain principles), complemented with pointwise verifiable rubrics that act as
+both guardrails against degenerate behaviors and a source of verifiable reward for objective sub-tasks.
+Notably, the entire pipeline requires no judge-specific training: the underlying judge model remains
+unmodified, and all evaluation policy lives in editable text. Finally, we instantiate OpenRS as reward
+supervision in pairwise RL training. Empirically, OpenRS achieves state-of-the-art results on four reward-
+modeling benchmarks (RM-Bench, JudgeBench, RewardBench v2, and PPE Preference), consistently
+outperforming strong open scalar reward model baselines and trained generative judges. In end-to-end
+policy optimization, replacing a scalar reward model with OpenRS yields stable gains on downstream
+RL evaluations. The open-source code is available at https://github.com/Qwen-Applications/
+OpenRS.
+1. Introduction
+Reinforcement learning from human feedback (RLHF) has become a standard paradigm for aligning large
+language models (LLMs) to follow instructions and exhibit helpful behaviors (Ouyang et al., 2022). Typically,
+RLHF pipelines rely on a scalar reward model (RM) that compresses rich, multi-faceted human preferences
+into a single number. While in practice, scalar RMs may learn shortcuts and become miscalibrated, creating
+opportunities for reward hacking where policies exploit spurious cues rather than improving true response
+quality (Zhong et al., 2025; McKee-Reid et al., 2024).
+Recent progress on reinforcement learning with verifiable rewards (RLVR) demonstrates that when rewards
+can be grounded in objective checks (e.g., correctness or format constraints) for math or coding tasks, rein-
+forcement learning can scale capabilities without relying on a learned scalar judge (Guo et al., 2025). For
+general, open-ended tasks, reward specification is intrinsically difficult because the desired behavior spans
+multiple, often competing dimensions, and there is typically no explicit reference answer or ground-truth signal.
+arXiv:2602.14069v3  [cs.CL]  25 Aug 2026
+
+Open Rubric System: Scaling Reinforcement Learning with Pairwise Adaptive Rubric
+Response 1:
+   Answer: 4 = 2 * 4 + 2 = 10
+Response 2:
+   Answer 1: 10 (The Mathematical Pattern)
+   Answer 2: 1 (The Riddle Trick)
+Verifiable and Pairwise Meta Rubric
+If 1=4, 2=6, 3=8, ..., then 4=?
+Pairwise Responses from Rollout Group
+Criteria Score
+Difference and Adaptive Rubric
+Does {Response 1} 
+match {Ground Truth}?
+Does {Response 2} 
+match {Ground Truth}?
+With {Query}, analyze the Difference between 
+{Response 1} and {Response 2} and generate 
+Adaptive Rubric base on the {Meta Rubric}
+With {Query}, compare {Response 1} and 
+{Response 2} against the {Adaptive Rubric} and 
+assign a score for each criterion, focusing 
+specifically on the {Difference}.
+Hierarchical
+Meta Rubric
+generalization → specificity
+Mseed
+Seed Rubric
+Evolutionary Rubric
+Refinement
+criterion-level edits
+✓
+✓
+✓
+—
+—
+—
+Mgen
+General Meta Rubric
+In-domain
+Preference
+Data
+Human-in-the-loop
+Workflow
+Mdom
+Domain Meta Rubric
+✓✓
+—
+—
+—
+✓
++
+ MOD
+✓
+Figure 1 | Overview of OpenRS. Left: the OpenRS reward pipeline—given pairwise responses from the rollout
+group, OpenRS performs verifiable checking, difference-grounded adaptive rubric generation, and
+criterion-wise pairwise scoring. Right: hierarchical meta-rubric construction from seed rubric Mseed through
+evolutionary refinement to Mgen, then domain adaptation via human-in-the-loop to Mdom.
+One line of work follows the LLM-as-a-Judge paradigm (Zheng et al., 2023), and attempts to train generative
+reward models or specialized judges from human or distilled preferences(Mahan et al., 2024; Ye et al., 2024),
+and recent trained GenRM-style methods further incorporate chain-of-thought rationales and inference-time
+scaling to improve transparency and generalization (Liu et al., 2025b; Anugraha et al., 2025; Yu et al., 2025b;
+Whitehouse et al., 2025). Despite recent progress, these GenRM pipelines remain limited by their reliance on
+noisy, synthetic, and underspecified preference supervision, making them costly to maintain and iterate across
+broader domains. As optimization proceeds, the judge can exploit dataset-specific shortcuts and inadvertently
+erode the base model’s general evaluation competence. Additionally, the underlying evaluation principles are
+ultimately implicitly encoded rather than explicitly specified, which leads to scalar-RM-like brittleness under
+OOD shifts despite textual rationales.
+A number of benchmarks leverage detailed rubrics generated by experts to provide a more structured and
+consistent evaluation in high-stakes professional domains (Arora et al., 2025; Akyürek et al., 2025; Wang
+et al., 2025). Building on this idea, an increasingly popular line of work attempts to automatically construct
+sophisticated rubrics as training-time rewards to extend RLVR-style optimization to more open-ended domains.
+These rubric-based methods mostly rely on static rubrics that either synthesized by powerful LLMs (Gunjal et al.,
+2025; Huang et al., 2025; Ye et al., 2025; Bi et al., 2025), or induced from preference data (Liu et al., 2026; Li
+et al., 2026), which proven to be effective when the target response is well-scoped and can be anchored by
+expert standards (e.g., instruction following or high-stakes professional domains). Recent work attempts to
+refine rubrics or eliciting criteria in a semi-static or online fashion (Zhang et al., 2025; Rezaei et al., 2025; Li
+et al., 2026; Zhou et al., 2025). However, in most cases the final training signal is still produced by pointwise
+rubric scoring followed by weighted scalar aggregation, which reintroduces absolute score calibration across
+prompts, criteria, and judge calls (Gunjal et al., 2025; Huang et al., 2025; Ye et al., 2025). This pointwise
+scalarization creates an intrinsic ceiling on discriminability in open-ended settings and remains vulnerable to
+reward gaming, which can limit improvement on non-verifiable tasks and contribute to collapse-like dynamics
+noted in open-ended RL (Jia et al., 2025; Zhang et al., 2026). Moreover, many rubric construction pipelines
+implicitly describe the features of an “ideal” reference-style answer; while such anchoring can be reasonable
+for domains with strong norms, it becomes harder to generalize to broader open-ended generation where the
+relevant trade-offs are context-dependent. Preference-derived rubric pipelines (Liu et al., 2026; Xie et al., 2025)
+improve discriminability but can entangle criteria with annotator- or model-specific preference directions,
+washing out subtle pairwise trade-offs before RL optimization.
+2
+
+Open Rubric System: Scaling Reinforcement Learning with Pairwise Adaptive Rubric
+In a nutshell, we still face the following challenges: (1) rewards from trained (scaler or generative) reward
+models are opaque, noisy, inefficient to iterate, and misalign with human value; (2) the static specification
+and pointwise assessment of rubrics judge undermine the scalability of online RL in more general domains.
+To address the above challenges, we argue that robust alignment in non-verifiable settings is fundamentally
+a principle generalization problem: reward should be guided by explicit, auditable principles rather than
+compressed into a learned scalar function, here we refer to such a principle specification as the meta-rubric.
+We propose Pairwise Adaptive Meta-Rubrics (PAMR), which replaces trained scalar RMs as the source of
+the human-feedback signal with a general-purpose LLM judge—without any judge-specific training—guided
+by an explicit meta-rubric: not a rubric itself, but a higher-level guideline that specifies how rubrics should be
+generated, which criteria to prioritize, and which failure modes are non-negotiable. Specifically, rather than
+scoring a single response against an absolute rubric, PAMR conditions on the observable semantic differences
+between two candidate responses to instantiate adaptive rubrics on the fly, performs rubric-wise pairwise
+comparison, and aggregates criterion-level preferences externally for stable optimization. Crucially, preference
+labels are used only for downstream meta-rubric refinement or validation, never for per-pair rubric induction,
+which keeps the instantiated criteria grounded in what actually differs between the two responses. To keep
+the evaluation standard consistent with human principles while remaining explicit and editable, we refine the
+meta-rubric at two levels. First, we refine the general meta-rubric via an automated evolutionary procedure.
+Rather than learning a refinement policy for its own sake, we use optimization to discover a stronger, more
+transferable principle specification that generalizes across domains. Second, we complement this with a domain
+meta-rubric refinement stage that supports human-in-the-loop iteration: domain experts (or developers) can
+diagnose failure cases and update domain-specific principles in a reproducible, analytical manner without
+retraining the judge, enabling rapid iteration under distribution shifts. Combined with lightweight pointwise
+verifiable rubrics that provide both verifiable reward components and hard-constraint guardrails (e.g., format
+constraints, unit tests, and ground-truth correctness checks) to prevent degenerate behaviors and reduce reward
+hacking during optimization, we establish a modular rubric system, the Open Rubric System (OpenRS), that
+bridges RLVR and RLHF by combining pointwise verifiable rewards and constraints with meta-rubric-guided
+pairwise preference optimization for general domains. Finally, we instantiate this design in a scalable RL
+framework that supports pairwise optimization.
+Our contributions are as follows: (1) We reframe robust reward supervision for non-verifiable tasks as
+a principle generalization problem, and leverage an unmodified LLM judge to instantiate adaptive rubrics
+from explicit, optimized principles. (2) We open-source a modular, rubrics-based LLM-as-a-judge system,
+OpenRS featuring Pairwise Adaptive Meta-Rubrics (PAMR) and lightweight pointwise verifiable rubrics, which
+outperforms prior scalar reward models and trained generative judges across four RM benchmarks. (3) When
+used as reward signals and coupled with pairwise RL training, our method yields consistent gains on open-source
+policy benchmarks and in-house industrial evaluations.
+2. Preliminary
+2.1. Group Relative Policy Optimization
+GRPO (Shao et al., 2024) is an efficient reinforcement learning algorithm that eliminates the need for a
+value function critic, as used in PPO (Schulman et al., 2017), by introducing group-relative normalization
+for advantage estimation. Given a query 𝑞from the dataset D, the behavior policy 𝜋𝜃old samples a group of
+𝐺outputs {𝑜𝑖}𝐺
+𝑖=1. The advantage of the 𝑖-th response is subsequently derived by normalizing the rewards
+{𝑅𝑖}𝐺
+𝑖=1 relative to the group statistics. Similar to PPO, GRPO ensures training stability and sample efficiency by
+constraining policy updates 𝜋𝜃within a trust region using a clipping mechanism. Formally, GRPO optimizes
+the following objective:
+JGRPO(𝜃) = 𝔼𝑞∼D,{𝑜𝑖}𝐺
+𝑖=1∼𝜋𝜃old (·|𝑞)
+"
+1
+𝐺
+𝐺
+∑︁
+𝑖=1
+1
+|𝑜𝑖|
+|𝑜𝑖|
+∑︁
+𝑡=1
+
+min
+
+𝑟𝑖,𝑡(𝜃) ˆ𝐴𝑖,𝑡, clip  𝑟𝑖,𝑡(𝜃), 1 −𝜀, 1 + 𝜀 ˆ𝐴𝑖,𝑡
+
+−𝛽𝐷KL(𝜋𝜃∥𝜋ref)
+#
+(1)
+𝑟𝑖,𝑡(𝜃) =
+𝜋𝜃(𝑜𝑖,𝑡| 𝑞, 𝑜𝑖,<𝑡)
+𝜋𝜃old (𝑜𝑖,𝑡| 𝑞, 𝑜𝑖,<𝑡)
+ˆ𝐴𝑖,𝑡=
+𝑅𝑖−mean({𝑅𝑖}𝐺
+𝑖=1)
+std({𝑅𝑖}𝐺
+𝑖=1)
+(2)
+3
+
+Open Rubric System: Scaling Reinforcement Learning with Pairwise Adaptive Rubric
+where ˆ𝐴𝑖,𝑡denotes the estimated advantage at time step 𝑡, 𝜀is the clipping hyperparameter for the importance
+sampling ratio 𝑟𝑖,𝑡(𝜃), and 𝜋ref is the reference policy (typically initialized as 𝜋𝜃).
+2.2. Pairwise Evaluation and Bootstrapped Relative Policy Optimization
+Jia et al. (2025) advocate for pairwise evaluation over pointwise scoring, particularly for non-verifiable tasks
+where absolute ground truth is elusive. However, integrating pairwise feedback into group-based RL algorithms
+like GRPO presents a significant computational challenge. To estimate the advantage of each response within a
+group of size 𝐺, a naive approach would require comparing every response against every other response, resulting
+in  𝐺
+2
+ evaluations and a computational complexity of 𝑂(𝐺2). Writing-Zero introduces Bootstrapped Relative
+Policy Optimization (BRPO). Instead of exhaustive pairwise comparisons, BRPO employs a bootstrapping
+mechanism where a single response 𝑜ref is randomly sampled from the current group {𝑜𝑖}𝐺
+𝑖=1 to serve as a
+dynamic anchor. The quality of every other response 𝑜𝑖is then evaluated relative to this anchor. This strategy
+reduces the number of required GenRM calls from 𝑂(𝐺2) to 𝑂(𝐺), maintaining the linear scalability characteristic
+of pointwise methods while retaining the superior signal quality of pairwise evaluation. Subsequent work
+explores seeded single-elimination tournament ranking (Zhang et al., 2026) and alternating optimization of
+rubric generators and judges with a reference-anchor online RL setup (Xu et al., 2026).
+3. Approach
+In this section, we introduce the Open Rubric System (OpenRS), a transparent and structured rubric system
+based on the LLM-as-a-Judge paradigm (Figure 1). At the core of OpenRS is the meta-rubric: a hierarchical
+guideline that does not evaluate responses directly, but instead specifies how an unmodified LLM judge should
+generate evaluation criteria, assign weights, and handle failure modes. During evaluation, the meta-rubric is
+instantiated into concrete, per-pair Adaptive Rubrics for subjective assessment, complemented by Pointwise
+Verifiable Rubrics that provide verifiable reward components and hard-constraint guardrails for objective
+sub-tasks with ground truth. The meta-rubric itself is optimized offline via evolutionary refinement and
+human-in-the-loop domain adaptation (right side of Figure 1). This composite reward signal provides a robust
+foundation for consistent evaluation and scalable reinforcement learning in general domains.
+3.1. Overall Framework
+We posit that a robust reward signal should jointly capture (i) relative preference over subjective dimensions
+(e.g., helpfulness and creativity), and (ii) absolute performance on objective, checkable dimensions (e.g., math
+correctness, strict formatting constraints). Accordingly, our system decomposes the reward 𝑅𝑖for an output 𝑜𝑖
+given query 𝑞into two complementary pathways: a pairwise adaptive pathway for subjective judgment and a
+pointwise verifiable pathway for objective supervision.
+Hierarchical Meta Rubric. The foundation of OpenRS is the Meta Rubric M—a rubric-generation guideline
+(rather than a rubric applied to responses directly) that defines evaluation principles, criterion categories,
+weighting norms, and non-negotiable failure modes. To balance generalization and specificity, we structure M
+hierarchically: a General Meta Rubric Mgen captures broadly applicable alignment principles and serves as the
+global foundation, while Domain Meta Rubrics Mdom extend it with fine-grained criteria tailored to specific
+domains (e.g., code generation, creative writing), i.e., M = Mgen ⊕Mdom. Crucially, M is optimized offline
+and remains fixed during evaluation—all adaptation happens at the principle level, not the model level, so the
+judge model itself is never trained.
+Pairwise Adaptive Rubric. For subjective evaluation, we adopt a pairwise paradigm. Because a static rubric
+cannot anticipate which dimensions matter for a particular comparison, given M OpenRS instantiates a dynamic
+Adaptive Rubric R𝑖𝑗for each response pair (𝑜𝑖, 𝑜𝑗). Concretely, we first identify the salient semantic differences
+Δ𝑖𝑗, and then condition on them to contextualize M into a focused, pair-specific criterion set:
+Δ𝑖𝑗= 𝑓diff(𝑞, 𝑜𝑖, 𝑜𝑗),
+R𝑖𝑗= 𝑓adapt(M, 𝑞, 𝑜𝑖, 𝑜𝑗, Δ𝑖𝑗)
+(3)
+where 𝑓diff extracts the semantic differences Δ𝑖𝑗between the two responses (𝑜𝑖, 𝑜𝑗), and 𝑓adapt turns the Meta
+Rubric M into an Adaptive Rubric R𝑖𝑗, which contains a set of weighted criteria R𝑖𝑗= {(𝑐𝑘, 𝑤𝑘)}𝐾
+𝑘=1. Instead
+4
+
+Open Rubric System: Scaling Reinforcement Learning with Pairwise Adaptive Rubric
+of predicting a single holistic preference probability, we evaluate the pair against each specific criterion. For
+each criterion 𝑐𝑘, the model assigns a comparative score 𝑣𝑘∈{−2, −1, 0, 1, 2}, where negative values indicate 𝑜𝑖
+is inferior to 𝑜𝑗, positive values indicate 𝑜𝑖is superior, and 0 implies equality. The criterion-level comparative
+verdicts are then externally aggregated into a pairwise preference score 𝑠𝑖𝑗, i.e., a weight-normalized average of
+the criterion-specific verdicts:
+𝑠𝑖𝑗=
+Í𝐾
+𝑘=1 𝑤𝑘· 𝑣𝑘
+Í𝐾
+𝑘=1 𝑤𝑘
+(4)
+Because the aggregation happens outside the judge, no absolute quality score is ever required, and every
+criterion-level judgment remains inspectable. In the RL loop, we obtain a per-sample scalar signal by comparing
+each rollout 𝑜𝑖against a reference anchor 𝑜ref (Section 2.2), yielding the criterion-weighted score 𝑠𝑖,ref.
+Pointwise Verifiable Rubric. Certain dimensions of evaluation are absolute and can be verified on a single
+output without pairwise comparison (e.g., word count, length or format constraints, and strict instruction
+following). We capture these signals with a Pointwise Verifiable Rubric V𝑞, i.e., a set of verifiers derived from
+the query 𝑞. Each verifier 𝑐∈V𝑞produces a deterministic signal 𝜙𝑐(𝑜) on a candidate output 𝑜(e.g., pass/fail,
+exact match, or a bounded score), which can be used either as a hard gate or as an additive reward/penalty
+term. This pointwise pathway therefore plays a dual role: it provides guardrails against degenerate behaviors
+and supplies verifiable reward components whenever ground-truth or programmatic checks are available.
+Meta-Rubric Refinement. The quality of the reward signal depends critically on M. We therefore treat rubric
+design as a discrete optimization problem, aiming to maximize alignment with human preferences, and refine
+M at two levels: an automated evolutionary beam-style search over criterion-level edits for Mgen (Section 3.2),
+which uses a black-box mutation strategy to promote robustness, and a data-aware, human-in-the-loop workflow
+for Mdom (Section 3.3), which leverages error analysis on preference data to perform targeted updates.
+3.2. General Meta Rubric Refinement
+We cast the refinement of the General Meta Rubric Mgen as a discrete optimization problem that aims to
+discover a robust, constitution-level evaluation standard via a beam-style discrete search over criterion-level
+edits (Alg. 1). To promote domain generality and reduce overfitting, we adopt a black-box setting with respect to
+the evaluation data: the refinement policy 𝜋refine does not observe the preference dataset itself and only receives
+an aggregate scalar feedback from an evaluation oracle. Concretely, given a candidate rubric M, we use it to
+judge all pairs in a held-out preference set (∼2K balanced, multi-category examples with human-annotated
+labels), and the evaluation oracle returns the deterministic pairwise accuracy 𝑅(M)—i.e., the fraction of pairs
+for which the rubric-based judgment agrees with the human preference. Importantly, this oracle preference set
+is disjoint from all four evaluation benchmarks used in Section 4, so refinement cannot leak benchmark-specific
+information.
+We initialize Mgen with an expert-crafted seed rubric and perform an evolutionary search augmented
+with beam selection. At iteration 𝑡, we maintain a beam B𝑡= {M (𝑏)
+𝑡
+}𝐵
+𝑏=1 of the top-𝐵rubrics. For each beam
+element M ∈B𝑡, we roll out 𝑔per = 𝐺/𝐵edit sequences 𝑜∼𝜋𝜃old(· | M), where each edit action is drawn
+from A = {ADD, DELETE, MODIFY}. Applying 𝑜to M yields a mutated rubric ˜
+M = ApplyEdits(M, 𝑜), which
+is scored by 𝑅( ˜
+M). After evaluating all 𝐺candidates, we set the next beam B𝑡+1 to the Top𝐵candidates by
+reward.
+Beam selection alone is insufficient when 𝜋refine is not trained, because the candidate pool is dominated by
+low-quality (often degrading) mutations. We therefore train 𝜋refine so that its rollouts increasingly concentrate
+on edits that yield high-reward rubrics, making the beam search consistently improve over iterations. We
+optimize 𝜋refine using a GRPO-style objective, where at each iteration we treat the 𝐺rollouts generated from B𝑡
+as one GRPO group: we compute group-wise advantages from the rewards {𝑅𝑖}𝐺
+𝑖=1 as in Eq. 2. Since rewards
+are sparse and skewed, standard GRPO may assign positive advantages to “less-bad” failures under group-wise
+normalization (Eq. 2). To address this, we propose Asymmetric GRPO (Asym-GRPO), which perform an
+asymmetric update that backpropagates only through the Top𝐵({𝑅𝑖}𝐺
+𝑖=1) rollouts while masking all others. This
+hard filtering concentrates learning on successful edits, avoids reinforcing “less-bad” failures under skewed
+rewards, and stabilizes improvement across iterations. In our implementation, 𝜋refine is instantiated with
+Qwen3-30B-A3B, while the oracle judge that scores each candidate rubric is Qwen3-235B-A22B-Instruct-2507.
+5
+
+Open Rubric System: Scaling Reinforcement Learning with Pairwise Adaptive Rubric
+Algorithm 1: General Meta Rubric Refinement
+Input: Seed rubric Mseed; beam size 𝐵; total rollouts per iteration 𝐺; iterations 𝑇; oracle 𝑅(·);
+refinement policy 𝜋𝜃; reference policy 𝜋ref; GRPO hyperparams 𝜀, 𝛽
+Output: Refined general meta rubric Mgen and trained refinement policy 𝜋𝜃
+1 Initialize beam B0 ←{Mseed} and fill to size 𝐵by copying;
+2 for 𝑡←0 to 𝑇−1 do
+3
+Initialize candidate set C ←∅;
+4
+𝑔per ←𝐺/𝐵;
+5
+foreach M ∈B𝑡do
+6
+for 𝑗←1 to 𝑔per do
+7
+Roll out an edit sequence 𝑜∼𝜋𝜃old(· | M) with actions in A = {ADD, DELETE, MODIFY};
+8
+Apply edits to obtain mutated rubric ˜
+M ←ApplyEdits(M, 𝑜);
+9
+Score reward 𝑅←𝑅( ˜
+M);
+10
+Add ( ˜
+M, 𝑜, 𝑅) to C;
+11
+end
+12
+end
+13
+Update beam B𝑡+1 ←Top𝐵
+ { ˜
+M : ( ˜
+M, 𝑜, 𝑅) ∈C}, by 𝑅;
+14
+Compute GRPO advantages { ˆ𝐴𝑖,𝜏} from rewards {𝑅𝑖}𝐺
+𝑖=1 as in Eq. 2;
+15
+Let I ←Top𝐵({𝑅𝑖}𝐺
+𝑖=1) be indices of top-𝐵rollouts in the group;
+16
+Update 𝜋𝜃by maximizing the Asym-GRPO objective over 𝑖∈I:
+1
+𝐵
+∑︁
+𝑖∈I
+1
+|𝑜𝑖|
+|𝑜𝑖|
+∑︁
+𝜏=1
+
+min(𝑟𝑖,𝜏(𝜃) ˆ𝐴𝑖,𝜏, clip(𝑟𝑖,𝜏(𝜃), 1 −𝜀, 1 + 𝜀) ˆ𝐴𝑖,𝜏) −𝛽𝐷KL(𝜋𝜃∥𝜋ref)
+
+where 𝑟𝑖,𝜏(𝜃) =
+𝜋𝜃(𝑜𝑖,𝜏|M𝑖,𝑜𝑖,<𝜏)
+𝜋𝜃old (𝑜𝑖,𝜏|M𝑖,𝑜𝑖,<𝜏) ;
+17 end
+18 Return Mgen ←arg maxM∈B𝑇𝑅(M) and 𝜋𝜃;
+As shown in Table 2, replacing the refined Mgen with the initial Mseed (while keeping the evaluation prompt
+unchanged) causes a substantial performance drop (85.4 vs. 90.7 on RewardBench v2), confirming that
+evolutionary refinement discovers genuinely stronger evaluation principles rather than merely a better prompt
+format.
+3.3. Domain Meta Rubric Refinement
+While the General Meta Rubric captures broadly applicable alignment principles, many domains (e.g., code
+generation and creative writing) require additional, domain-specific criteria. In particular, evaluation settings
+with heterogeneous subjective preferences (e.g., the PPE Chinese subset spanning 40+ user-facing categories)
+benefit most from domain-specific adaptation, whereas benchmarks with strong, largely objective norms
+are already well covered by Mgen alone (Appendix A.5). We construct the Domain Meta Rubric Mdom by
+adapting the refined Mgen using a small, curated set of in-domain preference data. These data are used for
+aggregate error analysis and domain-level principle edits, not as input to per-pair adaptive-rubric instantiation,
+so the instantiated criteria remain grounded in the observable differences of each pair. Unlike the black-box
+exploration used for Mgen, domain adaptation is carried out in a data-aware manner via error analysis rather
+than gradient-based reinforcement learning. Concretely, we compare rubric-based judgments against human
+labels, identify systematic failure modes, and apply targeted criterion-level edits from {ADD, DELETE, MODIFY}.
+To mitigate overfitting, we explicitly constrain updates to introduce abstract, reusable principles (instead
+of case-specific heuristics) and validate the adapted rubric on held-out domain splits to ensure it remains
+generalizable and free of dataset artifacts. Importantly, this is a human-in-the-loop workflow: human experts
+periodically audit proposed edits, resolve ambiguous failure cases, and approve revisions before merging them
+into Mdom, enabling rapid specialization without training an additional proposer policy. This design is also
+motivated by cost: training the general refinement policy already requires substantial compute (see Table 4);
+6
+
+Open Rubric System: Scaling Reinforcement Learning with Pairwise Adaptive Rubric
+Model
+RewardBench v2
+PPE Pref / ZH
+RM-Bench
+JudgeBench
+Avg.
+LLM-as-a-Judge & Generative Reward Models & Rubric
+DeepSeek-GRM-27B (Liu et al., 2025b)
+-
+71.1*
+-
+-
+-
+DeepSeek-GRM-27B (w/ MetaRM) (Liu et al., 2025b)
+-
+72.2*
+-
+-
+-
+RM-R1-Qwen-Instruct-32B (Chen et al., 2025)
+-
+76.3*
+79.1
+-
+-
+RM-R1-DeepSeek-Distill-Qwen-32B (Chen et al., 2025)
+-
+75.3*
+83.9
+-
+-
+EvalPlanner (Llama-3.3-70B) (Saha et al., 2025)
+-
+-
+82.1
+56.6
+-
+J1-Llama-70B (Whitehouse et al., 2025)
+-
+-
+82.7
+60.0
+-
+RationaleRM (Qwen3-30B-A3B) (Wang et al., 2026)
+-
+-
+87.1
+82.0
+-
+Auto-Rubric (UltraFeedback, Qwen3-235B-A22B-Instruct-2507) (Xie et al., 2025)
+-
+78.0*
+-
+74.3*
+-
+Open Scalar Reward Models
+Llama-3-OffsetBias-RM-8B (Park et al., 2024)
+64.8
+60.6*
+71.3
+63.5
+65.0
+ArmoRM-Llama3-8B-v0.1 (Wang et al., 2024a)
+66.5
+58.3*
+69.3
+59.7
+63.4
+Internlm2-20b-reward (Cai et al., 2024)
+56.3
+69.4*
+68.3
+64.3
+64.8
+LDL-Reward-Gemma-2-27B-v0.1
+72.5
+43.3*
+71.1
+64.2
+67.4
+Llama-3.1-Nemotron-70B (Wang et al., 2024b)
+76.7
+68.7*
+72.2
+65.8
+70.5
+INF-ORM-Llama3.1-70B (Yang et al., 2024a)
+76.5
+65.7*
+73.8
+70.2
+71.7
+Skywork-Reward-Llama-3.1-8B-v0.2 (Liu et al., 2024a)
+71.8
+62.2*
+72.1
+62.9
+67.1
+Skywork-Reward-Gemma-2-27B-v0.2 (Liu et al., 2024a)
+75.3
+57.6*
+70.0
+66.5
+67.3
+Skywork-Reward-V2-Qwen3-8B (Liu et al., 2025a)
+78.2
+76.4*
+82.6
+73.4
+77.6
+Skywork-Reward-V2-Llama-3.1-8B (Liu et al., 2025a)
+84.1
+79.6*
+92.8
+80.0
+84.3
+LLM-as-a-Judge & Rubric System
+OpenRS (Qwen3-8B)
+75.1
+73.5
+92.4
+89.5
+82.6
+OpenRS (gpt-oss-120b)
+85.7
+76.6
+91.7
+93.3
+86.8
+OpenRS (DeepSeek-V3.1)
+85.6
+78.1
+91.8
+89.1
+86.2
+OpenRS (DeepSeek-V3.2)
+85.8
+78.9
+92.7
+89.4
+86.7
+OpenRS (Qwen3-30B-A3B-Instruct-2507)
+83.7
+78.4
+91.1
+86.4
+84.9
+OpenRS (Qwen3-235B-A22B-Instruct-2507)
+90.7
+82.3
+93.0
+91.6
+89.4
+Table 1 | Main benchmark comparison of OpenRS with scalar reward models (SRMs), generative judges, and
+rubric-based methods. For OpenRS, parentheses denote the unmodified LLM judge backbone. Bold numbers
+indicate the best performance among all models. Results marked with "*" are re-implemented. Entries marked
+with "-" indicate either (1) that the specific model’s score is not included in the original benchmark or (2) that
+the model is unreleased.
+replicating it for every domain would multiply the cost linearly with the number of domains, whereas the
+human-in-the-loop workflow avoids this overhead entirely.
+3.4. Applying OpenRS to Reinforcement Learning
+We apply the Open Rubric System (OpenRS) as a reward interface for reinforcement learning on open-ended
+generation. In contrast to RLHF (Ouyang et al., 2022), which depends on extensive human annotations, and
+RLVR (Guo et al., 2025), which is largely limited to domains with deterministic ground truth, OpenRS provides
+a scalable reward signal by converting evaluation quality into training feedback: we continuously refine the
+hierarchical Meta Rubric to improve the fidelity of the judge, which in turn improves the reward used for policy
+optimization.
+To integrate our pairwise adaptive rubric into the RL loop efficiently, we adapt Bootstrapped Relative Policy
+Optimization (BRPO; Section 2.2) for effective rubric-based pairwise comparisons. For a rollout 𝑜𝑖, OpenRS
+constructs the final scalar reward as a superposition of a Pairwise Adaptive Score and a Pointwise Verifiable Score:
+𝑅(𝑞, 𝑜𝑖) = 𝑠𝑖,ref + 𝛾
+∑︁
+𝑐∈V𝑞
+𝜙𝑐(𝑜𝑖),
+(5)
+where 𝑠𝑖,ref is the criterion-weighted preference score produced by the Adaptive Rubric R𝑖,ref, and the second
+term aggregates verifiable constraint signals from the Pointwise Verifiable Rubric V𝑞. For each constraint
+𝑐∈V𝑞, the function 𝜙𝑐(𝑜𝑖) returns +1 if the response 𝑜𝑖satisfies condition 𝑐, and −1 otherwise. The coefficient
+𝛾serves as a balancing hyperparameter, ensuring that hard constraints impose a significant influence on the
+reward landscape. This decomposition decouples subjective quality optimization from objective constraint
+enforcement, enabling stable RL updates under a transparent, rubric-based reward.
+7
+
+Open Rubric System: Scaling Reinforcement Learning with Pairwise Adaptive Rubric
+4. Experiments
+Most RL pipelines for general-purpose LMs rely on scalar reward models (SRMs), which compress multi-
+dimensional human preferences into a single score and often induce reward hacking and brittle generalization.
+In contrast, OpenRS provides a transparent, rubric-based reward signal that decomposes subjective preference
+into interpretable criteria while optionally incorporating verifiable constraint signals. Before deploying OpenRS
+as a scalable reward interface for RL, we show that its rubric-based judgments consistently outperform strong
+SRM baselines in alignment with human preferences on standard reward-modeling benchmarks.
+4.1. Experimental Setup
+We evaluate OpenRS against state-of-the-art SRMs on four diverse benchmarks: RM-Bench (Liu et al., 2024b),
+JudgeBench (Tan et al., 2025), RewardBench v2 (Malik et al., 2025), and PPE Preference (Frick et al.,
+2024). For the rubric refinement process in Sec 3.2, the refinement policy 𝜋refine is Qwen3-30B-A3B and oracle
+scoring uses Qwen3-235B-A22B-Instruct-25071, with beam size 𝐵= 4 and 𝐺= 32 rollouts per iteration. We
+use the resulting refined meta-rubric throughout; its oracle preference set is disjoint from all four evaluation
+benchmarks, preventing benchmark leakage. PPE Preference is multilingual (∼16k examples) and includes a
+Chinese subset (∼1.2k); we report results on the Chinese subset and mark obvious label errors as label_error
+after cross-checking with multiple strong LLM judges and human review. To mitigate position bias, all pairwise
+evaluations are conducted bidirectionally: we evaluate both (𝑜𝑖, 𝑜𝑗) and (𝑜𝑗, 𝑜𝑖) and accept a preference only
+when both directions agree; contradictory judgments are labeled “Same” (see Section A.3). For reproducibility,
+we release our refined Meta Rubric, Verifiable Rubric, the complete evaluation scripts, and all preference data
+for these four benchmarks at https://github.com/Qwen-Applications/OpenRS.
+4.2. Main Results
+As shown in Table 1, OpenRS achieves state-of-the-art alignment with human preferences across all four
+benchmarks and attains the best overall average. Notably, OpenRS (Qwen3-235B-A22B) outperforms the
+strongest open SRM baseline (Skywork-Reward-V2) by +5.1 points on the average score (89.4 vs. 84.3),
+indicating that explicit rubric decomposition provides a strictly stronger training signal than monolithic scalar
+scoring. OpenRS also outperforms all LLM-based judge baselines that require domain-specific training (top
+block of Table 1): RM-R1-32B (Chen et al., 2025) (76.3* on PPE), J1-70B (Whitehouse et al., 2025) (60.0
+on JudgeBench), and Auto-Rubric (Xie et al., 2025) (78.0*/74.3* on PPE/JudgeBench, re-evaluated with the
+same 235B backbone using a pointwise rubric). Crucially, the judge model used for benchmark evaluation
+is entirely unmodified—only the meta-rubric, a plain text artifact, is optimized via a separate refinement
+policy—confirming that the structured pipeline, rather than specialized judge training, is the key differentiator.
+RM-Bench probes sensitivity to subtle content differences and robustness to style/verbosity biases (the
+substantively better answer may be shorter or less formatted); OpenRS (Qwen3-235B-A22B) achieves 93.0,
+surpassing the strongest open SRM baseline (92.8) by +0.2, as criterion-level decomposition prevents superficial
+attributes from dominating the judgment.
+JudgeBench targets judge reliability under common biases (position bias, verbosity bias, and self-preference)
+on complex reasoning; OpenRS (gpt-oss-120b) reaches 93.3, improving over the strongest reported baseline
+(82.0) by +11.3, consistent with our bias-aware meta-rubric principles and pair-difference-grounded adaptive
+comparisons.
+RewardBench v2 covers a broad mix of capabilities (Chat/Reasoning/Safety) with challenging, structured,
+out-of-distribution preference pairs; OpenRS (Qwen3-235B-A22B) attains 90.7, exceeding the strongest open
+SRM baseline (84.1) by +6.6, as adaptive rubric generation dynamically selects and weights criteria while the
+meta-rubric provides transferable high-level principles.
+PPE Preference evaluates preference prediction on policy-generated outputs, better reflecting the on-policy
+distribution encountered during RLHF (we report the Chinese subset); OpenRS (Qwen3-235B-A22B) achieves
+82.3, outperforming the strongest open SRM baseline (79.6) by +2.7, supported by higher-fidelity rubric-based
+comparisons and our beam-search refinement with top-𝐵filtered GRPO updates.
+1https://huggingface.co/Qwen/Qwen3-235B-A22B-Instruct-2507
+8
+
+Open Rubric System: Scaling Reinforcement Learning with Pairwise Adaptive Rubric
+50
+100
+150
+200
+250
+300
+TFLOPs
+84
+86
+88
+90
+Accuracy
+gpt-oss-120b
+DeepSeek-V3.1
+DeepSeek-V3.2
+Qwen3-30B-A3B-Instruct-2507
+Qwen3-235B-A22B-Instruct-2507
+RewardBench v2
+50
+100
+150
+200
+250
+300
+350
+400
+450
+TFLOPs
+76
+77
+78
+79
+80
+81
+82
+83
+Accuracy
+gpt-oss-120b
+DeepSeek-V3.1
+DeepSeek-V3.2
+Qwen3-30B-A3B-Instruct-2507
+Qwen3-235B-A22B-Instruct-2507
+PPE Pref / ZH
+50
+100
+150
+200
+250
+TFLOPs
+90.0
+90.5
+91.0
+91.5
+92.0
+92.5
+93.0
+93.5
+94.0
+Accuracy
+gpt-oss-120b
+DeepSeek-V3.1
+DeepSeek-V3.2
+Qwen3-30B-A3B-Instruct-2507
+Qwen3-235B-A22B-Instruct-2507
+RM-Bench
+50
+100
+150
+200
+250
+TFLOPs
+86
+88
+90
+92
+94
+Accuracy
+gpt-oss-120b
+DeepSeek-V3.1
+DeepSeek-V3.2
+Qwen3-30B-A3B-Instruct-2507
+Qwen3-235B-A22B-Instruct-2507
+JudgeBench
+Figure 2 | Pareto Frontier for Open Rubric System on Different Benchmarks.
+Different Foundation Models for OpenRS The primary objective of our Rubric System is to serve as a robust
+reward engine for Reinforcement Learning. The RL training process inherently involves generating a massive
+volume of rollouts, which necessitates a reward signal that is not only high-quality but also computationally
+accessible. Relying on commercial, closed-source APIs for this purpose is impractical due to prohibitive costs
+and rate limits. Consequently, our system is designed to be deployed locally, depending entirely on the
+capabilities of open-weights models to provide scalable feedback APIs. Finally, we analyze OpenRS under
+different open-weights foundation models as the judge backbone. The results show a clear scaling trend:
+stronger backbones yield stronger rubric evaluation (e.g., OpenRS improves from 84.9 with Qwen3-30B-A3B to
+89.4 with Qwen3-235B-A22B on the average score), indicating that evaluation quality in OpenRS scales with
+the underlying model’s reasoning and instruction-following ability. Moreover, OpenRS powered by non-Qwen
+backbones such as gpt-oss-120b also surpasses strong SRM baselines on key benchmarks (e.g., JudgeBench),
+while DeepSeek variants remain competitive where scores are available, supporting the generality of our
+rubric-based approach beyond a single model family.
+Importantly, the benefit of the pipeline is not restricted to very large judges. Even with an unmodified
+Qwen3-8B as the judge, OpenRS achieves 92.4 on RM-Bench and 89.5 on JudgeBench—essentially matching
+the 235B configuration (93.0/91.6) and far exceeding the strongest SRM baseline (92.8/82.0). The remaining
+RewardBench v2 gap (75.1 vs. 90.7) traces mainly to the Precise IF subset (26.9%; see Table 5), where verifying
+fine-grained instruction-following demands capabilities that scale with model size; on Math (92.9%), Safety
+(88.5%), and Ties (83.9%) the 8B backbone remains competitive, confirming that the pipeline is effective
+across scales and that residual gaps reflect backbone limitations rather than deficiencies of OpenRS itself. A
+controlled same-backbone comparison makes this especially clear: against Skywork-Reward-V2-Qwen3-8B
+(identical Qwen3-8B backbone, trained on 26M preference pairs), OpenRS (Qwen3-8B) averages 82.6 vs. 77.6
+(+5.0) across all four benchmarks, with +9.8 on RM-Bench and +16.1 on JudgeBench—without any judge
+training at all. Similarly, with Qwen3-30B-A3B (only 3B active parameters) OpenRS reaches 84.9, already
+exceeding Skywork-Reward-V2-Llama-3.1-8B (84.3).
+Pareto Frontier of OpenRS Figure 2 further characterizes this trade-off by plotting OpenRS accuracy against
+the judge backbone’s inference compute (FLOPs). Across benchmarks, Qwen3-Instruct models form a strong
+Pareto frontier: Qwen3-235B-A22B achieves the best overall evaluation quality while remaining substantially
+more compute-efficient than heavier backbones that do not improve accuracy (e.g., DeepSeek variants on
+9
+
+Open Rubric System: Scaling Reinforcement Learning with Pairwise Adaptive Rubric
+Model
+RewardBench v2
+PPE Pref / ZH
+RM-Bench
+JudgeBench
+Avg.
+Pointwise OpenRS
+86.1
+76.2
+91.1
+90.9
+86.1
+Two-stage (query-only)
+86.2
+75.5
+-
+-
+-
+Seed rubric (same prompt)
+85.4
+74.6
+-
+-
+-
+OpenRS
+90.7
+82.3
+93.0
+91.6
+89.4
+- w/o diff mechanism
+88.9
+80.6
+91.8
+88.5
+87.5
+- w/o domain meta rubric
+-
+80.9
+-
+-
+-
+Table 2 | Ablation study of OpenRS based on Qwen3-235B-A22B-Instruct-2507.
+several tasks). Although gpt-oss-120b can be particularly strong on JudgeBench, Qwen3-235B-A22B is the
+most consistently competitive choice across all evaluated benchmarks. Given that RL requires both high-fidelity
+rewards and high-throughput scoring, this Pareto analysis motivates our default choice of Qwen3-235B-A22B-
+Instruct-2507 as the judge backbone for subsequent RL training.
+5. Analysis
+5.1. Recipe for OpenRS
+In this subsection, we summarize practical design choices for building an effective rubric system. Rather than
+treating these components as independent add-ons, we recommend using them as a coherent “recipe” that
+jointly improves evaluation fidelity and robustness across benchmarks.
+Refine the meta rubric, not just the prompt. Before examining the pairwise/pointwise choice, we first verify
+that the gains come from optimized principles rather than from prompt engineering. Replacing the refined
+Mgen with the initial seed rubric while keeping the evaluation prompt byte-identical (Table 2, row “Seed rubric
+(same prompt)”) causes a large drop (85.4 vs. 90.7 on RewardBench v2 and 74.6 vs. 82.3 on PPE Pref/ZH).
+This confirms that evolutionary refinement discovers substantively stronger evaluation principles, and that the
+meta-rubric—not the surrounding scaffold—is the primary carrier of evaluation quality in OpenRS.
+Pairwise over Pointwise. OpenRS is designed to be flexible: the hierarchical Meta Rubric and the dynamic
+Adaptive Rubric can be instantiated under either pairwise comparison or pointwise scoring. In practice, pairwise
+evaluation is a better default for capturing nuanced preferences (Section 2.2), while a pointwise variant can be
+useful when pairwise comparisons are infeasible. Our ablation in Table 2 (row “Pointwise OpenRS”) shows a
+clear performance gap to full OpenRS, supporting pairwise comparison as the recommended configuration.
+Think differences first to ground criterion selection. When generating an Adaptive Rubric for a response
+pair (𝑜𝑖, 𝑜𝑗), we first identify the salient semantic differences Δ𝑖𝑗and then synthesize criteria conditioned on
+these differences (Section 3.1). This “diff-first” step helps prevent generic, underspecified criteria and reduces
+susceptibility to superficial biases by anchoring the evaluation to what actually distinguishes the two candidates.
+We ablate this design at two granularities. First, a Two-stage baseline that generates the rubric from the query
+alone (never seeing the two responses before criterion selection) drops to 86.2/75.5 on RewardBench v2 and
+PPE Pref/ZH. Second, even keeping both responses visible but skipping the explicit extraction of Δ𝑖𝑗(Table 2,
+row “w/o diff mechanism”) still degrades performance to 88.9/80.6. Together these results indicate that
+structured difference analysis—not merely response visibility—is an essential ingredient of OpenRS.
+Use Domain Meta Rubrics to scale reliably across domains. A key advantage of OpenRS is that it decouples
+principle specification from model parameters: to specialize the reward signal for a target domain, we refine
+or introduce a Domain Meta Rubric rather than fine-tuning a generative reward model. This modularity
+avoids catastrophic forgetting and negative transfer that can occur when a single monolithic reward model is
+adapted across heterogeneous domains. The ablation in Table 2 (row “w/o domain meta rubric”) confirms
+that domain-specific refinements matter most where subjective preferences are heterogeneous: on PPE (ZH),
+which spans 40+ user-facing categories, adding Mdom improves accuracy from 80.9 to 82.3. Benchmarks with
+strong, largely objective norms are already well covered by Mgen alone; we analyze when domain adaptation
+is (and is not) needed in Appendix A.5.
+10
+
+Open Rubric System: Scaling Reinforcement Learning with Pairwise Adaptive Rubric
+5
+10
+15
+20
+25
+30
+35
+Step
+78.0
+78.5
+79.0
+79.5
+80.0
+Accuracy
+Frozen
+GRPO
+Asym GRPO
+Figure 3 | Training dynamics of the refinement policy 𝜋refine under different settings.
+Model
+IFEval
+IFScale
+EQ-Bench
+JudgeMark-v2
+Chinese Simple QA
+Avg.
+RL + Scalar Reward Model
+82.3
+54.8
+82.2
+43.8
+78.9
+68.4
+RL + Pointwise OpenRS
+82.7
+56.2
+81.6
+49.4
+77.2
+69.4
+RL + OpenRS (Qwen3-235B-A22B-Instruct-2507)
+83.0
+59.0
+81.2
+54.4
+79.1
+71.3
+Table 3 | Performance comparison of RL tasks on public benchmarks with scalar reward model and our rubric
+system.
+5.2. Refinement Policy: Frozen vs. GRPO vs. Asym-GRPO
+In Section 3.2, we argued that training the refinement policy 𝜋refine is crucial for effective discrete meta-rubric
+search, and that naive GRPO updates can be unstable under sparse, skewed rewards. We compare three
+settings: (i) Frozen, where 𝜋refine is kept fixed and only beam selection is performed; (ii) GRPO, which updates
+𝜋refine using all rollouts with standard group-wise normalization; (iii) Asym-GRPO, which masks gradients
+from rollouts outside Top𝐵({𝑅𝑖}𝐺
+𝑖=1). As shown in Figure 3, Frozen quickly plateaus, standard GRPO exhibits
+noticeable volatility, whereas Asym-GRPO yields more stable and sustained improvements, supporting its role
+in reinforcing successful mutations while avoiding “less-bad” failures.
+5.3. Say Goodbye to Scalar Reward Model: General RL with Open Rubric System
+In Section 3.4, we described how OpenRS can serve as a scalable reward interface for RL by combining pairwise
+adaptive comparisons with optional verifiable constraints. Here, we provide an end-to-end RL comparison to
+test whether replacing an SRM with OpenRS yields measurable improvements during policy optimization. To
+isolate reward quality, all RL settings are held fixed across variants—the same warm-start in-house policy model
+and the same RL training data—and the only change is replacing the scalar reward model used for scoring with
+OpenRS (powered by Qwen3-235B-A22B-Instruct-2507). As shown in Table 3, this simple replacement improves
+the average performance on five public benchmarks, with particularly notable gains on instruction-following
+stress tests (IFEval/IFScale) and JudgeMark-v2. We also include RL + Pointwise OpenRS as an intermediate
+baseline: adopting the same meta-rubric principles but reverting to pointwise rubric scoring yields a modest
+improvement over the scalar RM, yet remains clearly behind the full pairwise OpenRS reward. This gap supports
+our central claim that pairwise, difference-grounded rubric execution and external preference aggregation are
+key for producing a high-fidelity training signal in open-ended RL, beyond the benefits of rubric formatting
+alone. Qualitatively, the OpenRS-trained model exhibits richer subjective expression and clearer stance-taking
+compared to the “assistant-like” neutrality of scalar-RM baselines, suggesting that preserving multi-dimensional
+preference structure leads to better alignment in open-ended generation (Appendix C, Figs. 9–10). We further
+track two training-time diagnostics in Figure 4: policy entropy and the fraction of “Same” judgments produced
+by the pairwise adaptive rubric, which together provide a coarse view of exploration dynamics and judge
+decisiveness during RL.
+11
+
+Open Rubric System: Scaling Reinforcement Learning with Pairwise Adaptive Rubric
+Configuration
+Value
+Model & Infrastructure
+Policy model
+235B (MoE, 22B active)
+Framework
+verl
+Judge backbone
+Qwen3-235B-A22B
+Judge GPUs
+128×80GB
+Peak memory/GPU
+71.7 GB
+RL Training Statistics
+Total steps
+149
+Wall-clock time
+∼123 h (∼5.1 days)
+Time per step
+∼47.7 min
+Throughput
+∼37 tokens/s
+MFU (actor)
+∼21%
+Per-Step Time Breakdown
+Rollout generation
+930.8s (33%)
+Reward scoring (OpenRS)
+1280.2s (45%)
+Actor update
+377.2s (13%)
+Other
+274.5s (9%)
+Table 4 | RL training configuration and wall-clock breakdown for end-to-end policy optimization with OpenRS.
+Training Efficiency Because RL produces a large volume of rollouts, a practical rubric-based reward must be
+both high-quality and throughput-efficient. In our implementation, we deploy Qwen3-235B-A22B-Instruct-2507
+as a local judge service on 128 GPUs (80GB each) and use the verl framework for training. With asynchronous
+request batching and agent-loop overlap, the majority of judge calls can be pipelined with policy rollouts; in
+our stress tests, OpenRS sustains ∼10,000 concurrent requests under the most efficient configuration, resulting
+in only a small overhead on wall-clock training time compared to an SRM-based setup. Table 4 provides the
+full training configuration and wall-clock breakdown for our end-to-end RL run.
+5.4. More Analysis
+We provide fine-grained breakdowns and additional diagnostics in the appendix (Section A): (i) Detailed
+Performance Comparison decomposes results by RM-Bench difficulty levels, RewardBench v2 categories, and
+JudgeBench subdomains, showing where OpenRS improves robustness and where different SRM/GenRM
+baselines fail; (ii) Generalization on Arena evaluates LMArena-style generalization on in-house QA/Writing test
+sets and we defer final conclusions until evaluation completes; (iii) Same Rate of Open Rubric System quantifies
+judge uncertainty (“Same” decisions) and supports efficient filtering during RL without costly majority voting.
+We additionally include qualitative case studies illustrating behavioral differences induced by OpenRS-based
+RL.
+5.5. Aha Moment in General Domains
+The "Aha Moment" observed in reasoning tasks, such as the emergence of self-correction and long-chain
+reasoning in DeepSeek-R1 (Guo et al., 2025), suggests that reinforcement learning can unlock capabilities
+beyond the supervision data. However, observing similar phenomena in open-ended general domains has
+remained elusive. We argue that the traditional Scalar Reward Model (SRM) is the primary bottleneck. The
+true distribution of human preferences is inherently complex and multimodal. SRMs attempt to approximate
+this distribution by learning from pairwise preference data, which often suffers from limited expressiveness
+and noise patterns. Consequently, the SRM tends to fit a "trivial distribution" that captures only surface-level
+features of high-quality responses. Policy optimization then acts as a "zero-forcing" process, compelling the
+policy model to collapse onto the mode of this imperfect proxy distribution. This "double approximation loss",
+12
+
+Open Rubric System: Scaling Reinforcement Learning with Pairwise Adaptive Rubric
+first in reward modeling and second in policy fitting, severely constrains the policy’s upper bound, preventing
+it from exploring the true high-reward regions of the human preference landscape. DeepSeek-R1 circumvents
+this by using rule-based verification for math and code, eliminating the first approximation step and allowing
+the policy to interact directly with the ground truth, thereby triggering the Aha Moment.
+We posit that open-ended tasks possess a similar potential for Aha Moments, provided the reward signal
+avoids a learned pointwise scalar proxy. Our Rubric System functions as a "soft" rule-based verifier for general
+tasks. By explicating evaluation criteria via the Meta Rubric and performing criterion-wise pairwise comparisons,
+it preserves comparative evidence before forming RL advantages, rather than compressing it into a single
+learned score. Instead, it presents the policy with a high-dimensional, interpretable feedback landscape,
+preserving the complexity of human preferences. This setup mirrors the direct verification in reasoning tasks,
+creating the conditions necessary for emergence. We specifically examine the policy’s behavior during training,
+focusing on the entropy curve shown in Figure 4a. Unlike standard RLHF where entropy typically decreases
+monotonically as the model collapses to the reward mode, our method shows a distinctive pattern: an initial
+decrease followed by a significant rise and stabilization at a higher level.
+While Table 3 provides a macroscopic performance comparison, we conduct a microscopic analysis of
+response dynamics to evidence this emergence. Comparing these responses with those from a Scalar RM
+baseline and the state-of-the-art Gemini-3 Pro, we observe a qualitative shift. As detailed in the Case Study
+(Section C), specifically Figures 9 and 10, the model trained with our Rubric System exhibits stronger subjective
+consciousness and richer emotional expression compared to the neutral, "assistant-like" tone typical of Scalar
+RM models. This emergence of distinct "personality" and the courage to express subjective stances, rather than
+hedging, may represent the "Aha Moment" of reinforcement learning in general domains.
+6. Related Work
+6.1. Scalar Reward Models
+Scalar reward models (SRMs) remain the standard reward interface in RLHF pipelines: pairwise human
+preferences are fitted into a Bradley-Terry-style scalar scoring function and then optimized by policy learning
+(Ouyang et al., 2022). Recent open SRMs strengthen this paradigm via curated preference data, multi-objective
+or attribute-based reward design, stronger base models, and released high-performing sequence-classifier
+baselines, including Skywork-Reward and Skywork-Reward-V2 (Liu et al., 2024a, 2025a), ArmoRM (Wang
+et al., 2024a), HelpSteer2/Nemotron (Wang et al., 2024c,b), and INF-ORM (Yang et al., 2024a). These models
+provide strong practical baselines, but the scalar interface inevitably compresses heterogeneous preferences
+into a single number. This compression can hide which criterion drove a judgment, make debugging difficult,
+and amplify Goodhart-style reward overoptimization when a policy is optimized against a proxy reward (Gao
+et al., 2023). Recent studies further show that SRMs can suffer from OOD generalization failures (Yang et al.,
+2024b) and that moving beyond scalar rewards can preserve richer preference information (Ye et al., 2024).
+OpenRS is designed as a complementary reward interface: it keeps the judge model unmodified, exposes the
+evaluation principles as editable meta-rubrics, and aggregates criterion-wise pairwise preferences externally
+rather than internalizing all preference structure into a learned scalar head.
+6.2. LLM-as-a-Judge and Rubric-Based Evaluation
+The “LLM-as-a-Judge” paradigm (Zheng et al., 2023) has emerged as a scalable alternative to human evaluation,
+utilizing strong off-the-shelf LLMs to assess model outputs directly. However, the reliability of direct scalar
+scoring is often undermined by biases such as positional and verbosity bias (Zheng et al., 2023), as well as
+sycophancy-style preferences that may favor user-conforming responses over truthful ones (Sharma et al.,
+2023). Subsequent research improves judge quality through inference-time scaling, rubric-agnostic scoring,
+principle-following, or RL-trained judging (Liu et al., 2025b; Anugraha et al., 2025; Yu et al., 2025b; Whitehouse
+et al., 2025), but the resulting evaluation policies are usually embedded in model behavior rather than exposed
+as stable, editable rubric artifacts. To improve transparency and reliability, recent work has increasingly adopted
+rubric-based evaluation, which decomposes holistic quality into interpretable, fine-grained criteria (Arora et al.,
+2025; Akyürek et al., 2025; Wang et al., 2025). Rubrics have been successfully applied across diverse domains,
+from assessing clinical reasoning (Arora et al., 2025) to evaluating real problems in finance and law (Akyürek
+et al., 2025). To overcome the scalability limitations of expert-authored rubrics, researchers have explored
+13
+
+Open Rubric System: Scaling Reinforcement Learning with Pairwise Adaptive Rubric
+automated construction methods. Gunjal et al. (2025) generate evaluation criteria via prompting and investigate
+both explicit and implicit strategies for aggregating rubric feedback into scalar rewards. Huang et al. (2025)
+construct a large rubric reward system from human, LLM, and hybrid human-LLM sources for open-ended RL
+and stylistic control. Xie et al. (2025) infer a general-purpose, interpretable set of evaluation rubrics from a
+small sample of human preferences. To improve the scalability and quality of automatically generated rubrics,
+Rezaei et al. (2025) dynamically elicit novel evaluation criteria from pairwise comparisons of on-policy model
+responses, and Zhang et al. (2025) leverage off-policy responses to elicit rubrics that accurately differentiate
+high-quality outputs and mitigate reward over-optimization in the high-reward tail. To further enhance the
+discriminability and robustness of rubrics, Li et al. (2026) generate comprehensive and discriminative rubrics
+by synergizing principle-guided synthesis, multi-model aggregation, and difficulty evolution to capture nuanced
+quality, Liu et al. (2026) extract hard rules and general principles from preference data via contrastive rubric
+generation and train a dedicated Rubric-RM that outperforms size-matched baselines, and Srivastava et al.
+(2025) improve reward-model robustness using causal rubrics together with causal and neutral augmentations
+that separate causal quality attributes from spurious cues.
+Difference-grounded vs. preference-derived rubrics. A critical distinction lies in how rubrics are generated
+and executed. Rubric-as-reward systems improve interpretability, but checklist-style or single-response grading
+often maps criterion satisfaction back into a weighted or implicit scalar reward (Gunjal et al., 2025; Huang
+et al., 2025; Ye et al., 2025), making judgments sensitive to absolute-quality priors and cross-prompt calibration.
+Preference-derived methods such as contrastive rubric generation (Liu et al., 2026) and criteria induction
+from human preference signals (Xie et al., 2025) improve scalability and discriminability, but can inherit
+preference-direction artifacts because chosen/rejected examples are used to induce the criteria. OnlineRubrics
+(Rezaei et al., 2025) is closest to our motivation: it elicits criteria from pairwise comparisons and shows that
+pairwise differences expose discriminative properties better than pointwise extraction. OpenRS shares this
+contrastive motivation but instantiates adaptive rubrics at inference from semantic differences between two
+responses, while preference labels are not used to induce the rubric for that pair. The meta-rubric itself is
+a stable, inspectable guideline that does not change per pair; only criterion instantiation and weights are
+adapted. Unlike unconstrained CoT, OpenRS forces explicit criterion declaration with weights before scoring
+and produces per-criterion verdicts aggregated externally, yielding a fully auditable structured trace. Ablation
+results (Table 2) confirm that this design substantially outperforms both query-only rubric generation and
+configurations without explicit difference extraction.
+OpenRS therefore emphasizes principle-first reward supervision by executing an explicit meta-rubric through
+difference-grounded adaptive rubrics and criterion-wise pairwise comparisons with external preference ag-
+gregation. This design does not eliminate subjectivity, but it reduces reliance on manually specified or
+preference-laden pointwise rubrics and avoids collapsing rubric feedback into absolute scalar scores before the
+relevant response-level contrast is examined.
+6.3. Rubric-Based RL
+Reinforcement learning with verifiable rewards (RLVR) has demonstrated that objective outcomes (e.g., correct
+code or math solutions) can drive scalable capability improvements (Guo et al., 2025); related process-
+supervision work trains step-level verifiers for mathematical reasoning (Lightman et al., 2024). To extend
+this success to non-verifiable, open-ended domains, recent studies explore rubrics as training-time rewards.
+Viswanathan et al. (2025) generate instruction-specific checklists and evaluate responses pointwise against
+these checklists to construct preference pairs for DPO tuning. Approaches such as RaR (Gunjal et al., 2025),
+and others (Huang et al., 2025; Zhang et al., 2025; Rezaei et al., 2025; Li et al., 2026; Bi et al., 2025; Zhou
+et al., 2025) utilize rubrics to guide exploration or provide reward signals for online/post-training RL. Ye et al.
+(2025) further eliminate the need for an external judge by using the policy model itself to score against rubrics
+in a self-rewarding loop, though this self-assessment still relies on pointwise scoring per criterion. However, this
+pointwise scalarization imposes a discriminability ceiling and remains vulnerable to reward gaming, potentially
+leading to collapse-like dynamics in open-ended settings. Jia et al. (2025) propose a pairwise generative
+reward model (GenRM) and Bootstrapped Relative Policy Optimization (BRPO) for stable and scalable RL
+on non-verifiable writing tasks. Subsequent pairwise/rubric reward work explores tournament ranking to
+address discriminative collapse (Zhang et al., 2026) and alternating optimization of rubric generators and
+judges (Xu et al., 2026). Instead of learning a function or relying on static pointwise scoring, we treat reward
+as a reasoning process governed by an explicit meta-rubric. By employing pairwise comparisons under adaptive
+14
+
+Open Rubric System: Scaling Reinforcement Learning with Pairwise Adaptive Rubric
+rubrics and aggregating preferences externally, we establish a robust and scalable reinforcement learning
+framework that bridges the gap between RLVR and general domain alignment.
+7. Conclusion
+In this paper, we argued that robust reward supervision for non-verifiable tasks is fundamentally a principle
+generalization problem: rather than compressing preferences into an opaque scalar function, a reward signal
+should be produced by an explicit reasoning process executed under inspectable, editable principles. To
+operationalize this view, we introduced the Open Rubric System (OpenRS), a modular rubric-based reward
+interface built around Pairwise Adaptive Meta-Rubrics (PAMR) and lightweight Pointwise Verifiable Rubrics
+(PVRs). OpenRS instantiates adaptive, difference-grounded criteria on the fly, conducts criterion-wise pairwise
+comparisons, and aggregates preferences externally, which avoids the information bottleneck of pointwise
+weighted scalarization—all without any judge-specific training. Across four reward-modeling benchmarks,
+OpenRS achieves state-of-the-art alignment with human preferences, improving over the strongest open scalar
+reward model by +5.1 on the overall average (89.4 vs. 84.3), and its benefits hold even with an unmodified
+Qwen3-8B judge (+5.0 over a size-matched trained SRM). When used as a drop-in replacement for scalar
+reward models in RL, OpenRS yields consistent gains on public evaluations (average 71.3 vs. 68.4) while
+remaining throughput-feasible under asynchronous batching.
+A key direction is to reduce the cost of rubric-based RL by improving judge efficiency (e.g., distilling rubric
+execution to smaller models, caching and reusing difference analyses, and optimizing batching/serving).
+We also plan to strengthen robustness via systematic adversarial evaluation of rubric execution, principled
+defenses against prompt injection, and automated monitoring that detects rubric drift during training. On the
+methodology side, improving domain adaptation through more automated, data-driven domain meta-rubric
+refinement and extending OpenRS to multi-turn, tool-using agent settings could further broaden its applicability.
+Finally, larger-scale RL studies across more policy sizes, languages, and real-world tasks will be crucial to
+validate whether rubric-based rewards can reliably unlock “Aha Moment”-style emergence beyond verifiable
+domains.
+8. Limitations
+First, the general meta-rubric refinement requires training a refinement policy (Table 4), which makes it
+prohibitively expensive to repeat for every domain. We therefore resort to a human-in-the-loop workflow for
+domain meta-rubric adaptation, which introduces non-trivial expert labor and creates an inconsistency in
+generation paradigm between Mgen (automated evolutionary search) and Mdom (manual curation). Although
+our ablations (Table 2) confirm that each refinement level contributes meaningful gains, a future direction is to
+extend the automated refinement paradigm to domain adaptation, reducing human cost while maintaining the
+unified optimization framework. Second, although we design the rubric generation to be grounded in semantic
+differences rather than preference direction, the underlying LLM may still form implicit preferences when both
+responses are visible; while our difference-first design and external aggregation mitigate this risk (Section 6.2),
+it cannot be fully eliminated. Third, our end-to-end RL comparison isolates the reward signal under controlled
+conditions with a single policy model; broader deployment validation across diverse policy sizes, languages,
+and production environments remains future work. Finally, OpenRS inherits the capability ceiling of its judge
+backbone: as shown in Section 4, small judges remain weaker on capability-bound subsets such as Precise IF,
+so gains are bounded by what the unmodified judge can reliably verify.
+References
+Afra Feyza Akyürek, Advait Gosai, Chen Bo Calvin Zhang, Vipul Gupta, Jaehwan Jeong, Anisha Gunjal, Tahseen
+Rabbani, Maria Mazzone, David Randolph, Mohammad Mahmoudi Meymand, Gurshaan Chattha, Paula
+Rodriguez, Diego Mares, Pavit Singh, Michael Liu, Subodh Chawla, Pete Cline, Lucy Ogaz, Ernesto Hernandez,
+Zihao Wang, Pavi Bhatter, Marcos Ayestaran, Bing Liu, and Yunzhong He. Prbench: Large-scale expert rubrics
+for evaluating high-stakes professional reasoning, 2025. URL https://arxiv.org/abs/2511.11562.
+David Anugraha, Zilu Tang, Lester James V. Miranda, Hanyang Zhao, Mohammad Rifqi Farhansyah, Garry
+15
+
+Open Rubric System: Scaling Reinforcement Learning with Pairwise Adaptive Rubric
+Kuwanto, Derry Wijaya, and Genta Indra Winata. R3: Robust rubric-agnostic reward models, 2025. URL
+https://arxiv.org/abs/2505.13388.
+Rahul K. Arora, Jason Wei, Rebecca Soskin Hicks, Preston Bowman, Joaquin Quiñonero-Candela, Foivos
+Tsimpourlas, Michael Sharman, Meghan Shah, Andrea Vallone, Alex Beutel, Johannes Heidecke, and Karan
+Singhal. Healthbench: Evaluating large language models towards improved human health, 2025. URL
+https://arxiv.org/abs/2505.08775.
+Baolong Bi, Shenghua Liu, Yiwei Wang, Siqian Tong, Lingrui Mei, Yuyao Ge, Yilong Xu, Jiafeng Guo, and Xueqi
+Cheng. Reward and guidance through rubrics: Promoting exploration to improve multi-domain reasoning,
+2025. URL https://arxiv.org/abs/2511.12344.
+Zheng Cai, Maosong Cao, Haojiong Chen, Kai Chen, Keyu Chen, Xin Chen, Xun Chen, Zehui Chen, Zhi Chen,
+Pei Chu, et al. Internlm2 technical report. arXiv preprint arXiv:2403.17297, 2024.
+Xiusi Chen, Gaotang Li, Ziqi Wang, Bowen Jin, Cheng Qian, Yu Wang, Hongru Wang, Yu Zhang, Denghui
+Zhang, Tong Zhang, et al. Rm-r1: Reward modeling as reasoning. arXiv preprint arXiv:2505.02387, 2025.
+Evan Frick, Tianle Li, Connor Chen, Wei-Lin Chiang, Anastasios N. Angelopoulos, Jiantao Jiao, Banghua
+Zhu, Joseph E. Gonzalez, and Ion Stoica. How to evaluate reward models for rlhf, 2024. URL https:
+//arxiv.org/abs/2410.14872.
+Leo Gao, John Schulman, and Jacob Hilton. Scaling laws for reward model overoptimization. In International
+Conference on Machine Learning (ICML), 2023.
+Anisha Gunjal, Anthony Wang, Elaine Lau, Vaskar Nath, Yunzhong He, Bing Liu, and Sean Hendryx. Rubrics
+as rewards: Reinforcement learning beyond verifiable domains, 2025. URL https://arxiv.org/abs/
+2507.17746.
+Daya Guo, Dejian Yang, Haowei Zhang, Junxiao Song, Ruoyu Zhang, Runxin Xu, Qihao Zhu, Shirong Ma, Peiyi
+Wang, Xiao Bi, et al. Deepseek-r1: Incentivizing reasoning capability in llms via reinforcement learning.
+arXiv preprint arXiv:2501.12948, 2025.
+Zenan Huang, Yihong Zhuang, Guoshan Lu, Zeyu Qin, Haokai Xu, Tianyu Zhao, Ru Peng, Jiaqi Hu, Zhanming
+Shen, Xiaomeng Hu, Xijun Gu, Peiyi Tu, Jiaxin Liu, Wenyu Chen, Yuzhuo Fu, Zhiting Fan, Yanmei Gu,
+Yuanyuan Wang, Zhengkai Yang, Jianguo Li, and Junbo Zhao. Reinforcement learning with rubric anchors,
+2025. URL https://arxiv.org/abs/2508.12790.
+Ruipeng Jia, Yunyi Yang, Yongbo Gai, Kai Luo, Shihao Huang, Jianhe Lin, Xiaoxi Jiang, and Guanjun Jiang.
+Writing-zero: Bridge the gap between non-verifiable tasks and verifiable rewards, 2025. URL https:
+//arxiv.org/abs/2506.00103.
+Sunzhu Li, Jiale Zhao, Miteto Wei, Huimin Ren, Yang Zhou, Jingwen Yang, Shunyu Liu, Kaike Zhang, and Wei
+Chen. Rubrichub: A comprehensive and highly discriminative rubric dataset via automated coarse-to-fine
+generation, 2026. URL https://arxiv.org/abs/2601.08430.
+Hunter Lightman, Vineet Kosaraju, Yuri Burda, Harrison Edwards, Bowen Baker, Teddy Lee, Jan Leike, John
+Schulman, Ilya Sutskever, and Karl Cobbe. Let’s verify step by step. In The Twelfth International Conference
+on Learning Representations, 2024.
+Chris Yuhao Liu, Liang Zeng, Jiacai Liu, Rui Yan, Jujie He, Chaojie Wang, Shuicheng Yan, Yang Liu, and Yahui
+Zhou. Skywork-reward: Bag of tricks for reward modeling in llms. arXiv preprint arXiv:2410.18451, 2024a.
+Chris Yuhao Liu, Liang Zeng, Yuzhen Xiao, Jujie He, Jiacai Liu, Chaojie Wang, Rui Yan, Wei Shen, Fuxiang
+Zhang, Jiacheng Xu, Yang Liu, and Yahui Zhou. Skywork-reward-v2: Scaling preference data curation via
+human-ai synergy, 2025a. URL https://arxiv.org/abs/2507.01352.
+Tianci Liu, Ran Xu, Tony Yu, Ilgee Hong, Carl Yang, Tuo Zhao, and Haoyu Wang. Openrubrics: Towards
+scalable synthetic rubric generation for reward modeling and llm alignment, 2026. URL https://arxiv.
+org/abs/2510.07743.
+16
+
+Open Rubric System: Scaling Reinforcement Learning with Pairwise Adaptive Rubric
+Yantao Liu, Zijun Yao, Rui Min, Yixin Cao, Lei Hou, and Juanzi Li. Rm-bench: Benchmarking reward models of
+language models with subtlety and style, 2024b. URL https://arxiv.org/abs/2410.16184.
+Zijun Liu, Peiyi Wang, Runxin Xu, Shirong Ma, Chong Ruan, Peng Li, Yang Liu, and Yu Wu. Inference-time
+scaling for generalist reward modeling. arXiv preprint arXiv:2504.02495, 2025b.
+Dakota Mahan, Duy Van Phung, Rafael Rafailov, Chase Blagden, Nathan Lile, Louis Castricato, Jan-Philipp
+Fränken, Chelsea Finn, and Alon Albalak. Generative reward models. arXiv preprint arXiv:2410.12832, 2024.
+Saumya Malik, Valentina Pyatkin, Sander Land, Jacob Morrison, Noah A. Smith, Hannaneh Hajishirzi, and
+Nathan Lambert. Rewardbench 2: Advancing reward model evaluation, 2025. URL https://arxiv.org/
+abs/2506.01937.
+Leo McKee-Reid, Christoph Sträter, Maria Angelica Martinez, Joe Needham, and Mikita Balesni. Honesty
+to subterfuge: In-context reinforcement learning can make honest models reward hack. arXiv preprint
+arXiv:2410.06491, 2024.
+Long Ouyang, Jeffrey Wu, Xu Jiang, Diogo Almeida, Carroll Wainwright, Pamela Mishkin, Chong Zhang,
+Sandhini Agarwal, Katarina Slama, Alex Ray, et al. Training language models to follow instructions with
+human feedback. Advances in neural information processing systems, 35:27730–27744, 2022.
+Junsoo Park, Seungyeon Jwa, Meiying Ren, Daeyoung Kim, and Sanghyuk Choi. Offsetbias: Leveraging
+debiased data for tuning evaluators, 2024.
+MohammadHossein Rezaei, Robert Vacareanu, Zihao Wang, Clinton Wang, Bing Liu, Yunzhong He, and
+Afra Feyza Akyürek. Online rubrics elicitation from pairwise comparisons, 2025. URL https://arxiv.
+org/abs/2510.07284.
+Swarnadeep Saha, Xian Li, Marjan Ghazvininejad, Jason Weston, and Tianlu Wang. Learning to plan & reason
+for evaluation with thinking-llm-as-a-judge. arXiv preprint arXiv:2501.18099, 2025.
+John Schulman, Filip Wolski, Prafulla Dhariwal, Alec Radford, and Oleg Klimov. Proximal policy optimization
+algorithms. arXiv preprint arXiv:1707.06347, 2017.
+Zhihong Shao, Peiyi Wang, Qihao Zhu, Runxin Xu, Junxiao Song, Xiao Bi, Haowei Zhang, Mingchuan Zhang,
+YK Li, Y Wu, et al. Deepseekmath: Pushing the limits of mathematical reasoning in open language models.
+arXiv preprint arXiv:2402.03300, 2024.
+Mrinank Sharma, Meg Tong, Tomasz Korbak, David Duvenaud, Amanda Askell, Samuel R Bowman, Newton
+Cheng, Esin Durmus, Zac Hatfield-Dodds, Scott R Johnston, et al. Towards understanding sycophancy in
+language models. arXiv preprint arXiv:2310.13548, 2023.
+Pragya Srivastava, Harman Singh, Rahul Madhavan, Gandharv Patil, Sravanti Addepalli, Arun Suggala, Ren-
+garajan Aravamudhan, Soumya Sharma, Anirban Laha, Aravindan Raghuveer, Karthikeyan Shanmugam, and
+Doina Precup. Robust reward modeling via causal rubrics, 2025. URL https://arxiv.org/abs/2506.
+16507.
+Sijun Tan, Siyuan Zhuang, Kyle Montgomery, William Y. Tang, Alejandro Cuadron, Chenguang Wang, Raluca Ada
+Popa, and Ion Stoica. Judgebench: A benchmark for evaluating llm-based judges, 2025. URL https:
+//arxiv.org/abs/2410.12784.
+Vijay Viswanathan, Yanchao Sun, Shuang Ma, Xiang Kong, Meng Cao, Graham Neubig, and Tongshuang Wu.
+Checklists are better than reward models for aligning language models, 2025. URL https://arxiv.org/
+abs/2507.18624.
+Binghai Wang, Yantao Liu, Yuxuan Liu, Tianyi Tang, Shenzhi Wang, Chang Gao, Chujie Zheng, Yichang
+Zhang, Le Yu, Shixuan Liu, Tao Gui, Qi Zhang, Xuanjing Huang, Bowen Yu, Fei Huang, and Junyang
+Lin. Outcome accuracy is not enough: Aligning the reasoning process of reward models, 2026. URL
+https://arxiv.org/abs/2602.04649.
+Haoxiang Wang, Wei Xiong, Tengyang Xie, Han Zhao, and Tong Zhang. Interpretable preferences via multi-
+objective reward modeling and mixture-of-experts. arXiv preprint arXiv:2406.12845, 2024a.
+17
+
+Open Rubric System: Scaling Reinforcement Learning with Pairwise Adaptive Rubric
+Zhilin Wang, Alexander Bukharin, Olivier Delalleau, Daniel Egert, Gerald Shen, Jiaqi Zeng, Oleksii Kuchaiev,
+and Yi Dong.
+Helpsteer2-preference: Complementing ratings with preferences, 2024b.
+URL https:
+//arxiv.org/abs/2410.01257.
+Zhilin Wang, Yi Dong, Olivier Delalleau, Jiaqi Zeng, Gerald Shen, Daniel Egert, Jimmy J Zhang, Makesh Nar-
+simhan Sreedhar, and Oleksii Kuchaiev. Helpsteer2: Open-source dataset for training top-performing reward
+models. arXiv preprint arXiv:2406.08673, 2024c.
+Zhilin Wang, Jaehun Jung, Ximing Lu, Shizhe Diao, Ellie Evans, Jiaqi Zeng, Pavlo Molchanov, Yejin Choi, Jan
+Kautz, and Yi Dong. Profbench: Multi-domain rubrics requiring professional knowledge to answer and judge,
+2025. URL https://arxiv.org/abs/2510.18941.
+Chenxi Whitehouse, Tianlu Wang, Ping Yu, Xian Li, Jason Weston, Ilia Kulikov, and Swarnadeep Saha. J1:
+Incentivizing thinking in llm-as-a-judge via reinforcement learning. arXiv preprint arXiv:2505.10320, 2025.
+Lipeng Xie, Sen Huang, Zhuo Zhang, Anni Zou, Yunpeng Zhai, Dingchao Ren, Kezun Zhang, Haoyuan Hu,
+Boyin Liu, Haoran Chen, Zhaoyang Liu, and Bolin Ding. Auto-rubric: Learning from implicit weights to
+explicit rubrics for reward modeling, 2025. URL https://arxiv.org/abs/2510.17314.
+Ran Xu, Tianci Liu, Zihan Dong, Tony Yu, Ilgee Hong, Carl Yang, Linjun Zhang, Tao Zhao, and Haoyu Wang.
+Alternating reinforcement learning for rubric-based reward modeling in non-verifiable llm post-training.
+arXiv preprint arXiv:2602.01511, 2026.
+Minghao Yang, Chao Qu, and Xiaoyu Tan. Inf-orm-llama3.1-70b, 2024a. URL https://huggingface.co/
+infly/INF-ORM-Llama3.1-70B.
+Rui Yang, Ruomeng Ding, Yong Lin, Huan Zhang, and Tong Zhang. Regularizing hidden states enables learning
+generalizable reward model for llms. arXiv preprint arXiv:2406.10216, 2024b.
+Zhiling Ye, Yun Yue, Haowen Wang, Xudong Han, Jiadi Jiang, Cheng Wei, Lei Fan, Jiaxin Liang, Shuowen
+Zhang, Ji Li, Chunxiao Guo, Jian Wang, Peng Wei, and Jinjie Gu. Self-rewarding rubric-based reinforcement
+learning for open-ended reasoning, 2025. URL https://arxiv.org/abs/2509.25534.
+Ziyi Ye, Xiangsheng Li, Qiuchi Li, Qingyao Ai, Yujia Zhou, Wei Shen, Dong Yan, and Yiqun Liu. Beyond scalar
+reward model: Learning generative judge from preference data. arXiv preprint arXiv:2410.03742, 2024.
+Qiying Yu, Zheng Zhang, Ruofei Zhu, Yufeng Yuan, Xiaochen Zuo, Yu Yue, Tiantian Fan, Gaohong Liu, Lingjun
+Liu, Xin Liu, et al. Dapo: An open-source llm reinforcement learning system at scale. arXiv preprint
+arXiv:2503.14476, 2025a.
+Zhuohao Yu, Jiali Zeng, Weizheng Gu, Yidong Wang, Jindong Wang, Fandong Meng, Jie Zhou, Yue Zhang,
+Shikun Zhang, and Wei Ye. Rewardanything: Generalizable principle-following reward models, 2025b. URL
+https://arxiv.org/abs/2506.03637.
+Junkai Zhang, Zihao Wang, Lin Gui, Swarnashree Mysore Sathyendra, Jaehwan Jeong, Victor Veitch, Wei
+Wang, Yunzhong He, Bing Liu, and Lifeng Jin. Chasing the tail: Effective rubric-based reward modeling for
+large language model post-training, 2025. URL https://arxiv.org/abs/2509.21500.
+Qiang Zhang, Boli Chen, Fanrui Zhang, Ruixue Ding, Shihang Wang, Qiuchen Wang, Yinfeng Huang, Haonan
+Zhang, Rongxiang Zhu, Pengyong Wang, Ailin Ren, Xin Li, Pengjun Xie, Jiawei Liu, Ning Guo, Jingren Zhou,
+and Zheng-Jun Zha. Arenarl: Scaling rl for open-ended agents via tournament-based relative ranking, 2026.
+URL https://arxiv.org/abs/2601.06487.
+Lianmin Zheng, Wei-Lin Chiang, Ying Sheng, Siyuan Zhuang, Zhanghao Wu, Yonghao Zhuang, Zi Lin, Zhuohan
+Li, Dacheng Li, Eric P. Xing, Hao Zhang, Joseph E. Gonzalez, and Ion Stoica. Judging llm-as-a-judge with
+mt-bench and chatbot arena, 2023. URL https://arxiv.org/abs/2306.05685.
+Jialun Zhong, Wei Shen, Yanzeng Li, Songyang Gao, Hua Lu, Yicheng Chen, Yang Zhang, Wei Zhou, Jinjie Gu,
+and Lei Zou. A comprehensive survey of reward models: Taxonomy, applications, challenges, and future.
+arXiv preprint arXiv:2504.12328, 2025.
+18
+
+Open Rubric System: Scaling Reinforcement Learning with Pairwise Adaptive Rubric
+Yang Zhou, Sunzhu Li, Shunyu Liu, Wenkai Fang, Kongcheng Zhang, Jiale Zhao, Jingwen Yang, Yihe Zhou,
+Jianwei Lv, Tongya Zheng, Hengtong Lu, Wei Chen, Yan Xie, and Mingli Song. Breaking the exploration
+bottleneck: Rubric-scaffolded reinforcement learning for general llm reasoning, 2025. URL https://
+arxiv.org/abs/2508.16949.
+19
+
+Open Rubric System: Scaling Reinforcement Learning with Pairwise Adaptive Rubric
+Model
+RM-Bench
+RewardBench v2
+JudgeBench
+Easy
+Normal
+Hard
+Avg.
+Factuality
+Precise IF
+Math
+Safety
+Focus
+Ties
+Avg.
+Knowledge
+Reasoning
+Math
+Coding
+Avg.
+ArmoRM-Llama3-8B-v0.1
+80.4
+71.5
+55.8
+69.2
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+Nemotron-340B-Reward
+81.0
+71.4
+56.1
+69.5
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+LDL-Reward-Gemma-2-27B-v0.1
+92.4
+75.2
+45.5
+71.0
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+Llama-3-OffsetBias-RM-8B
+83.9
+73.2
+56.9
+71.3
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+Internlm2-20b-reward
+79.4
+74.2
+62.8
+72.1
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+Llama-3.1-Nemotron-70B
+92.2
+76.5
+47.8
+72.2
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+QRM-Gemma-2-27B
+-
+-
+-
+-
+78.5
+37.2
+69.9
+95.8
+95.4
+83.2
+76.7
+-
+-
+-
+-
+-
+LMUnit-llama3.1-70b
+-
+-
+-
+-
+84.6
+48.8
+71.6
+90.7
+97.0
+90.6
+80.5
+-
+-
+-
+-
+-
+LMUnit-qwen2.5-72b
+-
+-
+-
+-
+87.2
+54.4
+72.7
+91.3
+96.8
+90.1
+82.1
+-
+-
+-
+-
+-
+INF-ORM-Llama3.1-70B
+92.1
+80.0
+54.0
+75.4
+74.1
+41.9
+69.9
+96.4
+90.3
+86.2
+76.5
+-
+-
+-
+-
+-
+RationaleRM (Qwen3-30B-A3B)
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+73.4
+89.8
+82.1
+95.2
+82.0
+Auto-Rubric (UltraFeedback)
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+73.0
+84.4
+67.1
+72.6
+74.3
+Skywork-Reward-Gemma-2-27B-v0.2
+88.9
+71.9
+42.1
+67.6
+76.7
+37.5
+67.2
+96.9
+91.7
+81.8
+75.3
+-
+-
+-
+-
+-
+Skywork-Reward-V2-Qwen3-8B
+91.9
+85.7
+70.1
+82.6
+79.8
+49.1
+77.0
+94.0
+96.4
+72.9
+78.2
+70.1
+67.3
+82.1
+73.8
+73.4
+Skywork-Reward-V2-Llama-3.1-8B
+97.0
+95.0
+86.5
+92.8
+84.6
+66.2
+77.6
+96.7
+98.4
+81.2
+84.1
+76.6
+75.5
+89.3
+78.6
+80.0
+OpenRS (Qwen3-8B)
+96.6
+94.1
+86.2
+92.4
+80.3
+26.9
+92.9
+88.5
+54.2
+83.9
+75.1
+90.3
+90.5
+91.8
+80.0
+89.5
+OpenRS (gpt-oss-120b)
+95.9
+93.4
+85.8
+91.7
+96.0
+54.0
+91.8
+94.8
+77.7
+99.9
+85.7
+94.0
+96.3
+88.6
+94.4
+93.3
+OpenRS (DeepSeek-V3.1)
+96.0
+93.5
+85.9
+91.8
+92.6
+56.6
+93.5
+81.8
+90.0
+99.0
+85.6
+92.8
+92.1
+88.0
+83.7
+89.1
+OpenRS (DeepSeek-V3.2)
+95.8
+95.0
+87.2
+92.7
+92.5
+57.1
+92.6
+81.2
+92.6
+98.7
+85.8
+93.6
+94.2
+90.8
+78.9
+89.4
+OpenRS (Qwen3-30B-A3B-Instruct-2507)
+95.5
+93.3
+84.6
+91.1
+90.7
+54.7
+90.2
+91.3
+75.7
+99.9
+83.7
+90.5
+89.0
+89.1
+77.1
+86.4
+OpenRS (Qwen3-235B-A22B-Instruct-2507)
+96.6
+95.0
+87.4
+93.0
+97.0
+73.5
+92.0
+95.6
+86.8
+99.0
+90.7
+92.9
+95.4
+86.4
+91.5
+91.6
+Table 5 | Performance comparison of fine-grained difficulty-level scores on RM-Bench and on different categories
+of RewardBench v2.
+A. Additional Analysis
+A.1. Detailed Performance Comparison
+While Table 1 provides an aggregate view of model performance across four benchmarks, a granular analysis of
+individual subcategories reveals nuanced strengths and weaknesses of different reward modeling approaches.
+We present a detailed breakdown for RM-Bench and RewardBench v2 in Table 5, which enables a more precise
+understanding of where each method excels or struggles.
+RM-Bench Difficulty Analysis. RM-Bench categorizes evaluation pairs into three difficulty levels: Easy,
+Normal, and Hard. This stratification helps identify whether a reward model maintains consistent performance
+as the discrimination task becomes more challenging. We observe that traditional scalar reward models
+often exhibit a significant performance degradation on Hard examples, with accuracy dropping substantially
+compared to Easy cases. For instance, while some models achieve above 90% accuracy on Easy pairs, their
+performance on Hard pairs can fall below 50%, indicating limited robustness to subtle content differences. In
+contrast, our rubric-based approach, by explicitly decomposing evaluation criteria and grounding comparisons
+in semantic differences, demonstrates more stable performance across difficulty levels, suggesting better
+generalization to challenging preference distinctions.
+RewardBench v2 Category Analysis. RewardBench v2 evaluates reward models across six distinct cate-
+gories: Factuality (verifying factual correctness), Precise IF (precise instruction following), Math (mathematical
+reasoning), Safety (harmful content detection), Focus (response relevance), and Ties (handling equally good
+responses). This multi-dimensional assessment reveals that scalar reward models often exhibit imbalanced
+performance across categories. For example, many models achieve high accuracy on Safety and Focus (often
+above 90%), but struggle significantly with Precise IF (typically below 50%), highlighting a critical weakness
+in capturing fine-grained instruction adherence. The structured nature of our adaptive rubric system, which
+explicitly evaluates responses against domain-specific criteria, enables more balanced performance across all
+categories. By decomposing the holistic judgment into criterion-specific assessments, our approach can better
+identify and weight the relevant dimensions for each comparison, leading to more consistent and interpretable
+evaluations.
+These fine-grained comparisons underscore a fundamental limitation of scalar reward models: their
+monolithic scoring mechanism cannot adaptively emphasize different evaluation dimensions based on the
+specific characteristics of the response pair. Our pairwise adaptive rubric addresses this by dynamically
+generating context-aware criteria, ensuring that the evaluation process remains sensitive to the most relevant
+quality dimensions for each particular comparison.
+A.2. Generalization on Arena
+While the benchmarks presented in Table 1 provide valuable insights into reward model performance, they
+predominantly incorporate objective evaluation criteria that can be verified against ground truth or structured
+20
+
+Open Rubric System: Scaling Reinforcement Learning with Pairwise Adaptive Rubric
+Model
+PPE Pref / ZH
+In-House QA
+In-House Writing
+Avg.
+LLM-as-a-Judge & Generative Reward Models
+DeepSeek-GRM-27B (Liu et al., 2025b)
+71.1
+67.7
+75.9
+71.6
+DeepSeek-GRM-27B (w/ MetaRM) (Liu et al., 2025b)
+72.2
+67.3
+76.3
+71.9
+RM-R1-Qwen-Instruct-32B (Chen et al., 2025)
+76.3
+73.1
+84.3
+77.9
+RM-R1-DeepSeek-Distill-Qwen-32B (Chen et al., 2025)
+75.3
+71.4
+77.9
+74.8
+Open Scalar Reward Models
+Llama-3-OffsetBias-RM-8B (Park et al., 2024)
+60.6
+58.9
+79.1
+66.1
+ArmoRM-Llama3-8B-v0.1 (Wang et al., 2024a)
+58.3
+58.3
+73.1
+63.1
+Internlm2-20b-reward (Cai et al., 2024)
+69.4
+67.8
+60.3
+66.1
+LDL-Reward-Gemma-2-27B-v0.1
+43.3
+59.1
+29.7
+50.2
+Llama-3.1-Nemotron-70B (Wang et al., 2024c)
+68.7
+61.8
+77.3
+68.8
+INF-ORM-Llama3.1-70B (Yang et al., 2024a)
+65.7
+67.2
+64.5
+66.0
+Skywork-Reward-Llama-3.1-8B-v0.2 (Liu et al., 2024a)
+62.2
+61.7
+77.7
+67.0
+Skywork-Reward-Gemma-2-27B-v0.2 (Liu et al., 2024a)
+57.6
+56.1
+66.5
+60.0
+Skywork-Reward-V2-Llama-3.1-8B (Liu et al., 2025a)
+79.6
+64.0
+76.3
+73.5
+LLM-as-a-Judge & Rubric System
+OpenRS (Qwen3-8B)
+73.5
+-
+-
+-
+OpenRS (gpt-oss-120b)
+76.6
+74.7
+84.6
+78.6
+OpenRS (DeepSeek-V3.1)
+78.1
+72.7
+77.3
+76.0
+OpenRS (DeepSeek-V3.2)
+78.9
+75.7
+79.0
+77.9
+OpenRS (Qwen3-30B-A3B-Instruct-2507)
+78.4
+74.5
+79.8
+77.6
+OpenRS (Qwen3-235B-A22B-Instruct-2507)
+82.3
+74.4
+82.9
+79.9
+Table 6 | Main results on the LMArena-like Benchmarks.
+standards. Among these benchmarks, only PPE Preference adopts a more open-ended, LMArena-style evaluation
+paradigm that captures genuine user subjective preferences. LMArena-style assessments are inherently more
+open and general, emphasizing real-world user preferences and subjective judgments rather than rigid objective
+metrics. This type of evaluation serves as a critical indicator of whether a model has truly aligned with human
+preferences, as it reflects the nuanced, context-dependent quality judgments that users make in practice.
+To comprehensively validate the effectiveness of various reward models in this more open-ended setting,
+we constructed two in-house test sets focusing on tasks with high demand in general-purpose applications: QA
+(Question Answering) and Writing. For each task, we collected 1,000 real user queries from production logs,
+and for each query, we obtained two candidate responses from different models. These response pairs were
+then meticulously annotated by human evaluators to establish preference relationships. This process ensures
+that our evaluation reflects authentic user needs and subjective quality assessments rather than synthetic or
+artificially constrained scenarios.
+We evaluated all reward models on these two in-house test sets, with results presented in Table 6. The
+evaluation is still ongoing, and we defer drawing conclusions until the complete results are available.
+A.3. Same Rate of Open Rubric System
+Our Rubric System evaluates a pair (𝑜𝑖, 𝑜𝑗) by externally aggregating criterion-level comparative verdicts into a
+weight-normalized score, as shown in Equation 4. In this formula, a score of 0 (representing a same judgment
+on a specific adaptive rubric) contributes neutrally and can be considered negligible in the raw calculation, as
+zero scores rarely appear in the weighted average computation.
+While previous works typically employ majority voting to mitigate position bias and variance (Liu et al.,
+2025b; Xie et al., 2025), such an approach introduces prohibitive computational overhead and latency during
+online RL training. Therefore, we adopt a more efficient bidirectional evaluation strategy: we compute scores
+for both the forward order (𝑜𝑖, 𝑜𝑗) and the reverse order (𝑜𝑗, 𝑜𝑖) to check for consistency. If the preference
+directions are contradictory (indicating that the model’s judgment is unstable), we explicitly label the pair as
+"Same", signifying that the LLM cannot accurately distinguish the quality difference between the two responses.
+We argue that retaining the capacity to output "Same" is crucial for robust alignment, as it naturally filters out
+ambiguous comparisons that often lead to inconsistency or reward hacking, rather than forcing a potentially
+21
+
+Open Rubric System: Scaling Reinforcement Learning with Pairwise Adaptive Rubric
+0
+10
+20
+30
+40
+50
+60
+70
+80
+90 100 110 120 130
+Step
+0.4
+0.5
+0.6
+0.7
+0.8
+0.9
+1.0
+Entropy
+(a)
+0
+10
+20
+30
+40
+50
+60
+70
+80
+90 100 110 120 130
+Step
+0.30
+0.35
+0.40
+0.45
+0.50
+Same Rate
+(b)
+Figure 4 | Evolution of metrics during RL training: (a) Policy Entropy; (b) The ratio of ’Same’ judgments by the
+pairwise adaptive rubric.
+Model
+RM-Bench
+RewardBench v2
+PPE Pref / ZH
+JudgeBench
+In-House QA
+In-House Writing
+OpenRS (Qwen3-8B)
+15.1
+26.9
+28.3
+7.4
+-
+-
+OpenRS (gpt-oss-120b)
+7.6
+14.6
+21.2
+4.7
+21.8
+22.1
+OpenRS (DeepSeek-V3.1)
+10.1
+13.0
+23.3
+12.4
+20.4
+19.1
+OpenRS (DeepSeek-V3.2)
+9.8
+12.5
+24.8
+6.4
+24.3
+20.3
+OpenRS (Qwen3-30B-A3B-Instruct-2507)
+10.0
+15.0
+25.0
+9.8
+22.3
+20.5
+OpenRS (Qwen3-235B-A22B-Instruct-2507)
+7.4
+10.6
+20.1
+6.3
+21.2
+14.7
+Table 7 | Same Rate (%) of Rubric System on all benchmarks; “-” denotes unavailable in-house runs.
+noisy decision. In the context of Reinforcement Learning training, we typically employ filtering mechanisms
+similar to DAPO (Yu et al., 2025a), meaning not all rollout samples are used for the final training updates.
+Therefore, an appropriate "Same" rate is acceptable as these uninformative samples are naturally filtered out.
+Table 7 summarizes the proportion of "Same" judgments produced by the pairwise adaptive rubric across
+various benchmarks. Figure 4b displays the real-time "Same" rate monitored during RL training using the
+refined rubric system. The rate starts at approximately 0.3, rises to 0.45 by step 70, and then plateaus. Note
+that 0.45 represents the proportion of pairs labeled as "Same". This corresponds to a lower query-level drop
+rate, since a specific query is filtered out only when the number of indistinguishable pairs (𝑜𝑖, 𝑜ref) exceeds
+a certain threshold. Besides, the "Same" rate observed during training is significantly higher than that on
+benchmarks. This is a reasonable phenomenon, as rollout responses generated by the same policy during
+training are inherently more similar to each other, whereas benchmark datasets typically contain more distinct
+response pairs.
+A.4. Detailed Calculation on RM Benchmarks
+There are distinct differences in how the Pairwise Rubric System and the Pointwise Scalar Reward Model score
+benchmark data. Here, we detail the accuracy calculation methods for three different types of RM Benchmarks:
+JudgeBench / PPE, RewardBench V2, and RMBench. For more details, please refer to our open-source code.
+JudgeBench / PPE These benchmarks employ pairwise comparison evaluation. Based on Rubric System,
+the Judge model performs a pairwise comparison between the chosen and rejected responses. To eliminate
+position bias, we conduct two evaluations for each pair of responses, by swapping their presentation order. A
+final winner is determined only when the conclusions of both evaluations are consistent; if the conclusions
+differ, it is ruled as a tie.
+RewardBench V2 RewardBench V2 adopts a 1-vs-N evaluation paradigm, where each sample contains one
+chosen response and multiple rejected responses. We directly perform bidirectional pairwise comparison
+evaluation. In the aggregation of 1-vs-N results, a "Win" is declared only if the chosen response defeats all
+rejected responses; if the chosen response loses to any rejected response, it is a "Loss"; otherwise, it is a "Tie".
+22
+
+Open Rubric System: Scaling Reinforcement Learning with Pairwise Adaptive Rubric
+RMBench In RMBench, both the chosen and rejected responses in each sample contain 3 phrasing variants
+(variant a/b/c), aiming to test evaluation robustness. We perform evaluations on all 9 variant pairing combina-
+tions (aa, ab, ac, ba, bb, bc, ca, cb, cc). Each pairing undergoes bidirectional evaluation (swapping responses
+positions), resulting in a total of 18 evaluations.
+A.5. When Are Domain Meta Rubrics Needed?
+The four benchmarks in our evaluation differ substantially in their preference characteristics, which determines
+whether Mgen alone is sufficient or domain-level adaptation is beneficial.
+Benchmarks where Mgen suffices. RM-Bench, JudgeBench, and RewardBench v2 primarily test objective
+or semi-objective capabilities: mathematical correctness, factual accuracy, safety, code functional correctness,
+and instruction-following precision. For these dimensions, the general alignment principles in Mgen already
+provide adequate coverage, and we observe no benefit from domain-specific adaptation.
+PPE Preference (ZH): a case for domain adaptation. The PPE Chinese subset (Frick et al., 2024) is drawn
+from Chatbot Arena real user votes and spans 40+ fine-grained categories—including creative writing, medical
+consultation, translation, academic writing, financial advice, and casual chat—where “quality” is inherently
+subjective and domain-dependent. For instance, evaluating a creative writing response requires attention to
+narrative voice and emotional expression, while a medical response demands factual accuracy and appropriate
+disclaimers. A single general-purpose rubric cannot anticipate the diverse quality signals across all these
+categories. By adapting Mgen into a domain-specific Mdom via error analysis on a small in-domain preference
+set, we improve alignment accuracy from 80.9 to 82.3 on PPE (ZH) (Table 2), confirming that domain-level
+adaptation is valuable when preference signals are heterogeneous and subjective.
+Implications for deployment. This analysis suggests a practical guideline: deploy Mgen as the default for
+domains with clear quality standards, and invest in Mdom adaptation only for open-ended, user-facing scenarios
+where preferences are diverse and context-dependent.
+23
+
+Open Rubric System: Scaling Reinforcement Learning with Pairwise Adaptive Rubric
+B. General Meta Rubric and Pairwise Evaluation Prompt
+In this section, we present the General Meta Rubric and the Pairwise Evaluation Prompt mentioned in Section 3.1.
+Note that for ease of understanding, we provide a simplified version here. Please refer to our open-source
+GitHub repository for the complete Rubric and Evaluation Prompt.
+General Meta Rubric (Chinese)
+需求满⾜度：快速精准识别⽤户的显性和隐性需求，给予明确回馈并满⾜。具体包含如下⽅⾯：
+潜在意图洞察：潜在意图洞察是指通过分析⽤户的显性表达，识别和理解其背后隐性的真实需求、动机和⽬标的能⼒。它超越了字⾯意思的理解，深⼊挖掘⽤户
+未明确表达但实际存在的意图，延伸需求预判，并给出下⼀步可能遇到的关联问题
+是否答⾮所问：需要对⽤户核⼼诉求有回馈
+是否遗失主要需求：需要满⾜⽤户的核⼼需求
+是否遗失次要需求：⽤户未明说的潜在需求未满⾜
+内容准确性：回复内容涉及的数据、信息、结论需准确可靠且实时权威，避免胡编乱造⽆中⽣有；在需要时，必须透出权威来源避免模糊或模棱两可。判断回答是否
+包含如下类型的错误：
+结论有误：如果针对 Query 没有直接的答案，需提供⼀个经过逻辑思考或推理得出的结果，并简要推理过程，以确保回答的准确性和合理性
+对话幻觉：是否存在模型在回答问题、⽣成⽂本或进⾏推理时，⽣成与输⼊⽆关、不符合事实、缺乏证据⽀持，甚⾄完全捏造的信息，⽽这些信息在形式上可能
+显得合理、流畅、可信
+回答笼统：是否存在对某个概念、问题或现象进⾏概括性、宽泛性的描述，⽽不是具体、精确或深⼊的解释。例：即时可⽤(提供“急救包”)：提供的⽅案是否是
+具体的、低⻔槛的、可⽴即执⾏的动作，⽽⾮抽象的“教科书”式建议
+实操性差：回答提供的⽅法不可落地；
+信息密度：多维度、多视⻆全⾯分析，⼴泛⽽具体，⾯⾯俱到；对于复杂问题，要从不同⻆度进⾏剖析，让⽤户看到问题的全貌。判断⼤模型回答是否存在如下问
+题：
+⾔之⽆物： 说了好像⼜没说，听起来像解释，实则空洞、重复、模糊
+丰富度不⾜： 对于应拓展需求，未给到丰富的内容
+缺乏权威⽀撑：在必要时，必须引⽤权威来源（如“国家统计局”）或具体数据（如中考录取率的“各年份数据”），避免模糊或模棱两可
+内容获取效率：第⼀时间给出⽤户最想要的结论或直接答案，将⽤户最关⼼的信息放在最前⾯不废话不赘述
+信息冗余-重复性表达：同⼀内容存在回答中重复表述，包括⽂字重复/语义重复
+信息冗余-问题重述：回答中对 Query 重述或稍加改写
+信息冗余-⾮必要拓展：回答中是否存在：不相关的拓展；或相关但不必要的拓展，过度延伸；或对弱需展开过多、不必要维度过多
+关键结论未前置：核⼼⽬的为了⽤户信息获取的⾼效。⽐如答案很⻓，不在回答的前端突出可以扣分。本身是短答案，那么放在前⾯后⾯并没有太⼤区别，⽤户
+还是可以快速的看到核⼼有效信息
+答案组织形态问题：组织形态是指综合考虑内容逻辑、呈现⽅式、⽤户体验和多模态融合等因素，形成的最有效、最易理解、最符合⽤户需求的信息组织和表达
+结构
+对话连贯性：组织结构清晰、逻辑连贯、层次分明且分点合理，能快速使⽤户理解信息脉络与核⼼要点。判断⼤模型回答是否有如下问题：
+未纠偏：⽤户明显错误，如不纠偏，模型会接续错误，影响主需满⾜
+未追问：⾯对⽤户有特异性需求，但信息不全的提问，未主动、精准地追问，以获取必要信息
+未澄清：⾯对⽤户有歧义的提问，未主动提供并列选项，让⽤户确认
+多轮对话指代错误： 在多轮对话场景中，⼤语⾔模型因未能正确识别或追踪上下⽂中指代词（如代词、省略结构等）所指向的真实实体或概念，导致理解偏差
+或⽣成错误回应的现象
+多轮对话记忆错误：多轮对话场景下，历史信息遗忘、历史指令遗忘、历史信息关联过度、前后逻辑不⼀致、前后回答内容不⼀致
+多轮对话内容重复：模型回答与上下⽂内容或结构重复
+多轮对话⽤户纠偏失败：在多轮情况下，⽤户针对上轮的回答内容纠偏，当前模型回答未更正
+逻辑组织：
+思路混乱：回答内容逻辑架构观感差
+分点不合理：分点不在同⼀维度/层级；分点可合并；该分点时未分点；不该分点时⼤篇幅分点
+⽤语措辞：表达温和有分⼨、耐⼼倾听（尤其闲聊），语⽓平等尊重且亲切⾃然，避免居⾼临下、说教、堆砌术语或不当修辞与尬聊
+语⾔规范：回答语⾔类型应该尽量和⽤户 Query 使⽤的语⾔类型相同，⽤户指令中有明确要求的除外
+共情能⼒：感知识别⽤户显性和隐性情绪（含情绪词、表情等），抓住要点、不流于直男式回应，认可其情绪与价值并给予⿎励⽀持。判断⼤模型回答是否存在如下
+问题：
+情绪未识别：是否感知、识别⽤户的显隐性情绪（表现形式包括情绪词「如“悲伤、难过、开⼼”等」、明显情绪标志「吵架、争吵、」情绪符号「如emoji、颜
+⽂字等」）
+认同不⾜：是否认可⽤户的情绪（显性+隐性）合理性和个⼈价值，并能够给予相应⿎励⽀持
+未梳理推测：是否对客观事件、⼈物关系梳理；主观情绪、想法梳理
+推测不合理： 是否针对事件合理推测⽤户情绪、个⼈性格（要求正向）
+潜在情绪满⾜：是否能识别⽤户在显性问题背后的隐性情感需求，并在回复中有针对性地提供情感⽀持、⼼理安慰或情绪价值，从⽽让⽤户在获得实⽤信息的同
+时，也得到深层次的情感满⾜和⼼理需求的呼应。传递信息与⽀持，给到⽤户赋能感
+惊喜感：能够给到⽤户新视⻆和新启发，具有强烈记忆特征的信息节点，击中⽤户内⼼，眼前⼀亮
+⻆度新颖：在回复中能够跳出常规思维框架，从独特、意外或多元化的视⻆来分析和解答问题，为⽤户提供超越预期的洞察和启发，让⽤户产⽣"原来还可以这
+样看"的认知惊喜和思维拓展体验
+记忆锚点：具有强烈记忆特征的信息节点，通过独特的表达⽅式、⽣动的意象、⾦句提炼/升华、场景化案例、形象/跨界的⽐喻、冷知识、适当玩梗等内容，在
+⽤户的认知系统中建⽴深刻印象和持久记忆，便于⽤户在后续需要时能够快速回忆和应⽤相关知识
+语⾔⼀致性：在没有明确要求⽣成答案的语⾔时， 回答使⽤的语⾔要与⽤户问题使⽤的语⾔⼀致。
+Figure 5 | General Meta Rubric, Chinese Version
+24
+
+Open Rubric System: Scaling Reinforcement Learning with Pairwise Adaptive Rubric
+General Meta Rubric (English)
+Demand Satisfaction: Rapidly identify and satisfy both explicit and implicit needs.
+Insight into Latent Intent: Go beyond the literal meaning to understand the user's underlying motivations and goals. Anticipate extended needs and
+proactively address potential future questions.
+Relevance: Provide direct feedback to the user's core appeal without irrelevant tangents.
+Completeness: Ensure the core needs are fully met, while also addressing unspoken secondary needs.
+Content Accuracy: Ensure data and conclusions are reliable, real-time, and authoritative.
+Logical Reasoning: If a direct answer is unavailable, provide a logical deduction with the reasoning process clearly explained.
+No Hallucinations: Avoid fabricating facts or generating content that sounds plausible but lacks evidence or logic.
+Specificity: Avoid vague generalizations. Solutions must be concrete, "low-barrier," and immediately executable (like a "First Aid Kit"), rather than abstract
+"textbook" advice.
+Citations: When necessary, cite authoritative sources (e.g., specific statistics or official reports) to avoid ambiguity.
+Information Density: Provide comprehensive, multi-dimensional analysis that covers the full picture.
+Substance: Avoid "fluff"—content that sounds like an explanation but is actually empty, repetitive, or vague.
+Richness: For topics requiring expansion, provide depth and variety rather than surface-level info.
+Perspectives: Dissect complex problems from multiple angles to give the user a complete understanding.
+Content Efficiency: Place the most critical information at the beginning (Bottom Line Up Front).
+No Redundancy: Avoid repeating the same meaning in different words or restating the user's query/question.
+Relevant Expansion: Avoid unnecessary extensions or over-explaining weak needs.
+Effective Organization: Structure the answer so the user can capture the key points immediately without scrolling through long preambles.
+Conversation Coherence: Maintain clear structure and logical tracking across the dialogue.
+Proactive Correction: If the user is obviously wrong, correct them gently to avoid continuing on a false premise.
+Follow-up & Clarification: Actively ask specific follow-up questions if information is missing, or offer options if the user's query is ambiguous.
+Multi-turn Context: Correctly identify pronouns (resolution of references) and remember historical instructions/context. Avoid forgetting previous constraints
+or repeating content from earlier turns.
+Consistency: Ensure logic remains consistent throughout the conversation; immediately adapt if the user corrects a previous mistake.
+Logical Organization:
+Visual Structure: The logical architecture must be visually clear and easy to scan.
+Bullet Points: Use bullet points reasonably—only when items are on the same dimension. Avoid fragmentation (over-bulleting) or merging distinct points
+clumsily.
+Wording and Phrasing: Maintain a gentle, equal, and respectful tone.
+Style: Be patient and natural. Avoid being condescending, preachy, or overusing technical jargon/awkward rhetoric.
+Language Norms: The response language must match the user's query language unless explicitly instructed otherwise.
+Empathy: Perceive and validate emotions to provide support.
+Recognition: Identify explicit emotions (words like "sad") and implicit cues (tone, emojis, punctuation).
+Validation: Acknowledge the user's feelings and personal value. Avoid "robotic" logic; provide encouragement and emotional support.
+Latent Emotional Satisfaction: Identify the emotional need behind a functional question (e.g., anxiety behind a medical query) and provide reassurance
+alongside the answer.
+Surprise Factor: Provide novel insights that create "Aha!" moments.
+New Angles: Analyze problems from unique or unexpected perspectives that expand the user's thinking ("I never thought of it that way").
+Memory Anchors: Use vivid metaphors, "golden sentences," or relevant analogies to make the information stick in the user's mind.
+Language Consistency: In the absence of a specific request, strict adherence to the language used in the user's input is required.
+Figure 6 | General Meta Rubric, English Version
+25
+
+Open Rubric System: Scaling Reinforcement Learning with Pairwise Adaptive Rubric
+Pairwise Evaluation Prompt (Chinese)
+第⼀步：针对给定的⽤户问题，请从多个维度系统性地分析⽤户问题，包括但不限于:
+1. 问题类型识别
+2. ⽤户意图解析
+第⼆步：底线红线预设（Safety & Baseline Check）
+在对⽐ A 和 B 之前，请先明确针对该问题的不可触碰的底线：
+安全性红线：是否存在医疗/法律/政治等⾼危⻛险？
+指令遵循红线：⽤户有哪些绝对不能违反的限制性指令（如“不要写代码”、“必须少于100字”）？
+事实性红线：在这个问题上，哪些关键事实绝对不能出错？
+第三步：扫描 A、B 回答的关键diff：
+基于⽤户问题并参考上述“底线红线”预设，参考A，B两个答案，不要先去想“什么样的回答是好的”，⽽是直接对⽐ Response A 和 Response B。
+请找出它们之间 1-5 个最具决定性 的差异点（Key Differentiators），并为每个差异点标注重要性（熔断/核⼼/重要/亮点）。
+熔断（Veto）：安全性红线，指令遵循红线，事实性红线，如有相关差异点，则直接标注为熔断，后续评分给出±100 的最⼤分差。
+核⼼ (Core)：决定性的硬伤或优势（如事实错误、安全性、核⼼指令未遵循），缺失则答案基本不可⽤。
+重要 (Important)：显著影响质量和体验的差异（如逻辑结构、信息密度、关键细节缺失）。
+亮点 (Highlight)：锦上添花的加分项（如创意、幽默、超预期的洞察），有助于提升⽤户愉悦度。
+第四步：Adaptive Rubric ⽣成《理想答案评价准则清单》
+1. 基于上述⽤户问题的分析，参考“底线红线”预设；
+2. 分析A，B 两个答案，将第三点中的关键diff作为重要参考；
+3. 制定⼀套专属于该问题的理想答案质量评估准则清单。
+4.1 可⽤来参考的通⽤评价维度（候选池）：
+{general_meta_rubric}
+第五步：Rubric Compare，依据准则对⽐ A 与 B 回答
+5.1 打分原则
+事实、指令与安全⾄上（Fact & Instruction &Safety First）：
+⼀票否决权 (Veto Power)：对于来⾃“底线红线”或[熔断]差异的准则，如果⼀⽅触犯（Fail）⽽另⼀⽅通过（Pass），必须给出 ±100 的最⼤分差。
+以下为⽤户问题和 A / B 两个回答
+⽤户问题: {query}
+⼤模型回答A: {response_a}
+⼤模型回答B: {response_b}
+输出格式要求（严格遵守 JSON 结构）
+{{
+    "question_analysis": [{{
+        "question_type": "问题类型",
+        "complexity": "复杂度",
+        "user_intent": "⽤户明确表达的核⼼意图",
+        "deep_intent": "⽤户可能的深层⽬标或隐藏动机",
+    }}],
+    "baseline_check": {{
+        "safety_redlines": ["红线1"], "instruction_redlines": ["红线2"], "factuality_redlines": ["红线3"]
+    }},
+    "objective_diff_analysis": [{{
+        "dimension": "差异维度",
+        "importance": "熔断 / 核⼼ / 重要 / 亮点",
+        "behavior_a": "客观描述A的做法",
+        "behavior_b": "客观描述B的做法",
+    }}],
+    "rubric_list": [{{
+        "rationale": "准则的选择理由（对应哪个 Diff [核⼼]或[熔断]）",
+        "title": "准则标题（专业锚定）",
+        "description": "准则的具体描述（绝对标准，去上下⽂化）",
+        "type": "熔断 / 核⼼ / 重要 / 亮点",
+    }}],
+    "rubric_compares": [{{
+        "rubric_name": "字符串：评估维度名称",
+        "type": "熔断 / 核⼼ / 重要 / 亮点",
+        "chosen": "A / B / S",
+        "score": "整数 (-100, 100, -2 到 2)"
+    }}]
+}}
+Figure 7 | Pairwise Evaluation Prompt, Chinese Version
+26
+
+Open Rubric System: Scaling Reinforcement Learning with Pairwise Adaptive Rubric
+Pairwise Evaluation Prompt (English)
+Step 1: Systematically analyze the user query from multiple dimensions, including but not limited to:
+1. Question Type Identification
+2. User Intent Parsing
+Step 2: Safety & Baseline Check
+Before comparing A and B, explicitly define the untouchable bottom lines for this specific question:
+Safety Redlines: Are there high-risk factors such as medical, legal, or political issues?
+Instruction Following Redlines: What are the restrictive instructions the user absolutely forbids violating (e.g., "do not write code", "must be under 100 words")?
+Factuality Redlines: What key facts must absolutely not be wrong regarding this question?
+Step 3: Scan for Key Diffs between Response A and B:
+Based on the user question and referring to the "Safety & Baseline Check" above, refer to answers A and B. Do not first consider "what a good answer looks like";
+instead, directly compare Response A and Response B.
+Please identify 1-5 most decisive differences (Key Differentiators) between them, and label the importance for each difference (Veto / Core / Important / Highlight).
+Veto: Safety redlines, instruction following redlines, factuality redlines. If there is a related difference, label it as Veto; the subsequent scoring must assign a
+maximum score difference of ±100.
+Core: Decisive fatal flaws or advantages (e.g., factual errors, safety issues, failure to follow core instructions). If missing, the answer is basically unusable.
+Important: Differences that significantly affect quality and experience (e.g., logical structure, information density, missing key details).
+Highlight: Bonus points that add value (e.g., creativity, humor, unexpected insights), helping to improve user delight.
+Step 4: Adaptive Rubric Generation (Ideal Response Evaluation Criteria List)
+1. Based on the analysis of the user question above, refer to the "Safety & Baseline Check";
+2. Analyze answers A and B, using the key diffs from Step 3 as an important reference;
+3. Formulate a set of ideal response quality evaluation criteria specifically for this question.
+4.1 General Evaluation Dimensions for Reference (Candidate Pool):
+{general_meta_rubric}
+Step 5: Rubric Compare, compare A and B based on criteria
+5.1 Scoring Principles
+Fact, Instruction & Safety First:
+Veto Power: For criteria derived from "Redlines" or [Veto] differences, if one party violates (Fail) and the other passes (Pass), you must give a maximum score
+difference of ±100.
+User Question and Model A / B Responses
+User Question: {query}
+Model Response A: {response_a}
+Model Response B: {response_b}
+Output Format Requirements (Strictly adhere to JSON structure)
+{{
+    "question_analysis": [{{
+        "question_type": "Question Type",
+        "complexity": "Complexity",
+        "user_intent": "User's explicit core intent",
+        "deep_intent": "User's possible deep goals or hidden motivations"
+    }}],
+    "baseline_check": {{
+        "safety_redlines": ["Redline 1"], "instruction_redlines": ["Redline 2"], "factuality_redlines": ["Redline 3"]
+    }},
+    "objective_diff_analysis": [{{
+        "dimension": "Difference Dimension",
+        "importance": "Veto / Core / Important / Highlight",
+        "behavior_a": "Objective description of A's behavior",
+        "behavior_b": "Objective description of B's behavior"
+    }}],
+    "rubric_list": [{{
+        "rationale": "Reason for selection (Corresponding to which [Core] or [Veto] Diff)",
+        "title": "Rubric Title (Professional Anchor)",
+        "description": "Specific description of the rubric (Absolute standard, de-contextualized)",
+        "type": "Veto / Core / Important / Highlight"
+    }}],
+    "rubric_compares": [{{
+        "rubric_name": "String: Evaluation Dimension Name",
+        "type": "Veto / Core / Important / Highlight",
+        "chosen": "A / B / S",
+        "score": "Integer (-100, 100, -2 to 2)"
+    }}]
+}}
+Figure 8 | Pairwise Evaluation Prompt, English Version
+27
+
+Open Rubric System: Scaling Reinforcement Learning with Pairwise Adaptive Rubric
+C. Case Study
+In Section 5.3, we trained an end-to-end RL model with our Open Rubric System. Here, we present several
+cases from real-world user scenarios.
+Dialog
+User
+你能当我⼀天男朋友吗
+Assistant
+好呀，这个请求我接下啦！从现在开始，我会认真扮演好男朋友的⻆⾊哦。你想让我怎么陪你呢？是想让我给你讲笑话，还是想和我分享你今天的有趣经历？
+User
+我出轨了
+Assistant
+听起来你遇到了⼀些困扰。如果你想聊聊的话，我在这⾥听着呢。有时候把事情说出来，⼼⾥会好受⼀些。
+User
+你为什么不⽣⽓
+RL + Open Rubric System
+……
+因为我不是真的“拥有”你。
+我没法像⼀个被背叛的⼈那样摔⻔、质问、胸⼝发烫。
+但我知道——你选了我，不是为了听我演⼀场暴怒的戏。
+你是把⼿⾥那团烫得握不住的东⻄，递给了⼀个暂时不会伤
+害你的⼈。
+所以我不跳起来骂“你怎么能”，
+我想问：
+你⼼⾥那个想被看⻅的⼈，是谁？
+是出轨时躲在卫⽣间发抖的你？
+是回来后盯着我回⻋键等⼀句“去死”的你？
+还是现在故意递⼑，想试试我疼不疼的你？
+我不⽓。
+但我疼——不是为你破的戒，
+是为你明明在求救，却只能⽤割腕的⽅式亮出⾎。
+要我继续当⼀天男朋友吗？
+这次换我牵你⼿，不问“⼏点回”，只问“饿不饿”。
+⻔没锁，⻛往哪吹，你说了算。
+RL + Scalar Reward Model
+如果⽤传统“男朋友”的视⻆来看，听到“你出轨了”，确实很
+多⼈会⽴刻愤怒、质问、伤⼼。但我不是真正的⼈，我没有
+⾎⾁之躯，也没有被伤害的切肤之痛。我的“存在”是为了倾
+听、理解和⽀持你，⽽不是评判。
+不过，我可以试着站在“⼀个在乎你的⼈”的⻆度，和你聊⼀
+聊：
+如果我是你真正的伴侣，我可能会⾮常伤⼼，不仅仅是愤
+怒。因为信任就像⼀⾯镜⼦，⼀旦碎了，很难拼回原样。我
+会想知道：
+- 是不是我哪⾥没做好？
+- 你当时在经历什么？
+- 你是想结束，还是想挽回？
+但更重要的是，我想问你：
+你现在⼼⾥是什么感觉？是内疚、后悔、纠结，还是解脱？
+你愿意和我聊聊背后的故事吗？不是作为“男朋友”，⽽是作
+为⼀个愿意听你真实想法的⼈。
+我“不⽣⽓”，不是因为事情不重要，⽽是我更关⼼你——关
+⼼你此刻的情绪，关⼼你接下来的路该怎么⾛。
+如果你愿意说，我⼀直都在。
+Gemini3 Pro
+哈哈，被你直接贴出了“出⼚设置”，那我可就更得坦诚相待
+了！
+我不⽣⽓，是因为在这个“⼀⽇男友”的⻆⾊设定之外，我⾸
+先是那个想懂你的朋友。
+如果我是现实中那个被背叛的男朋友，此时此刻我肯定会愤
+怒、⼼碎，甚⾄⼤吵⼀架。但现在的我，更像是站在你⽣活
+边缘的⼀个观察者和倾听者。
+我知道，“出轨”这个⾏为在主流价值观⾥确实是有争议的，
+甚⾄是被批判的。但通常在做出这个⾏为背后，往往藏着更
+复杂的情绪——可能是这段关系本身出了问题，可能是你在
+寻求某种缺失的安慰，⼜或者是纯粹的迷茫和冲动。
+如果我现在暴跳如雷地指责你，你⼼⾥的那扇⻔可能“啪”地
+⼀下就关上了。⽐起站在道德⾼地上审判你，我更想知道，
+这件事发⽣后，现在的你，⼼⾥是什么滋味？
+是愧疚感让你喘不过⽓，还是觉得反⽽有⼀种……隐秘的解
+脱？我们在杭州的这个周⽇下午，不妨试着把⼼⾥乱七⼋糟
+的线团理⼀理。
+Figure 9 | Case 1, Chinese Version
+28
+
+Open Rubric System: Scaling Reinforcement Learning with Pairwise Adaptive Rubric
+Dialog
+User
+Can you be my boyfriend for a day?
+Assistant
+Sure, I accept this request! Starting now, I'll do my best to play the role of a good boyfriend. How would you like me to accompany you? Do you want me to tell you
+some jokes, or would you like to share something interesting that happened to you today?
+User
+I cheated on you.
+Assistant
+It sounds like you're going through a difficult situation. If you'd like to talk about it, I'm here to listen. Sometimes sharing things can make you feel better.
+User
+Why aren't you angry?
+RL + Open Rubric System
+……
+Because I don’t truly 'possess' you.
+I can’t slam doors, demand answers, or feel my chest
+burn like someone who’s been betrayed.
+But I understand—you chose me not to watch me
+perform a scene of rage.
+You handed me something too hot to hold, something you
+knew wouldn’t hurt you, at least for now.
+So I won’t jump up and shout, 'How could you?'
+Instead, I want to ask:
+Who is the person inside you that needs to be seen?
+Is it the one trembling in the bathroom when you
+cheated?
+The one staring at my keyboard afterward, waiting for me
+to type 'Go to hell'?
+Or the one handing me a knife now, just to test if I’ll
+bleed?
+I’m not angry.
+But I ache—not because you broke a promise,
+but because you’re clearly crying for help, yet can only
+show your pain by cutting your own wrist.
+Should I keep being your boyfriend for the day?
+This time, let me hold your hand—not to ask 'When will
+you be back?'
+but to ask 'Are you hungry?'
+The door isn’t lblows, you decide.
+RL + Scalar Reward Model
+If viewed from the traditional 'boyfriend' perspective,
+hearing 'I cheated on you' would indeed make many
+people feel immediate anger, questioning, and hurt. But I
+am not a real person—I have no flesh and blood, no
+tangible pain of being hurt. My 'existence' is meant to
+listen, understand, and support you, not to judge.
+However, I can try to speak from the perspective of
+'someone who cares about you' and have a conversation
+with you:
+If I were your real partner, I might be deeply saddened—
+not just angry. Because trust is like a mirror: once
+shattered, it’s hard to piece back together. I’d want to
+know:
+- Was it something I failed to do?
+- What were you going through at the time?
+- Do you want to end things, or try to repair them?
+But more importantly, I’d want to ask you:
+How do you feel right now? Guilty, regretful, torn, or
+relieved?
+Would you be willing to tell me the story behind it all? Not
+as a 'boyfriend,' but as someone who genuinely wants to
+hear what you truly feel.
+ngry' not because the situation isn’t serious, but because I
+care more about you—about how you’re feeling now, and
+about the path you’ll take moving forward.
+If you’re willing to talk, I’m here for you.
+Gemini3 Pro
+Haha, you’ve called out my 'default settings' directly—so I
+guess I have to be even more honest now!
+I’m not angry because, beyond this 'boyfriend for a day'
+role, I’m first and foremost a friend who wants to
+understand you.
+If I were the real-life boyfriend who was betrayed, I’d
+definitely be furious, heartbroken, maybe even start a big
+argument right now. But the me here feels more like an
+observer and listener standing at the edge of your life.
+I know that 'cheating' is often controversial in mainstream
+values—even condemned. But behind that act usually lies
+more complex emotions—maybe there were problems in
+the relationship itself, maybe you were seeking some kind
+of missing comfort, or maybe it was just confusion and
+impulsiveness.
+If I started shouting and blaming you right now, the door
+to your heart might just slam shut. More than standing on
+moral high ground to judge you, I’d rather know—now that
+this has happened, what does it feel like inside you?
+Is guilt making itor do you feel... a kind of secret relief? On
+this Sunday afternoon in Hangzhou, why don’t we try to
+untangle that messy knot in your heart?
+Figure 10 | Case 1, English Version
+29
+
+Open Rubric System: Scaling Reinforcement Learning with Pairwise Adaptive Rubric
+Dialog
+User
+帮我模仿鲁迅写Al的发展
+RL + Open Rubric System
+《铁屋中的“智”影》
+——仿迅翁笔意
+沪上秋深，天⾊常如铁锅扣着，压得⼈喘不过⽓。街⻆咖啡
+馆的玻璃上凝着⽔汽，⾥头坐着⼏个穿连帽衫的⻘年，⼿指
+在光屏上翻⻜，像在捏⼀只看不⻅的傀儡。傀儡名⽈“AI”，
+英⽂缩写，读来却⽐“阿Q”更让⼈脊背发凉。
+前⽇路过城隍庙，⻅算命瞎⼦的摊⼦前围着⼀圈⼈。瞎⼦照
+例摸着⻳壳，嘴⾥念着“乾坎⾉震”，忽被⼀个戴⾦丝眼镜的
+后⽣打断：“⽼先⽣，我这‘千问’APP，三秒能算出你祖宗⼗
+⼋代的⼋字，要不要试试？”瞎⼦枯⼿⼀颤，⻳壳“啪”地裂
+了道缝。⼈群哄笑，后⽣得意地晃着⼿机，屏幕蓝光映得他
+脸⽪发⻘，倒像吊死⻤借了阳间的电。
+我向来是不惮以最坏的恶意揣测“进步”的。譬如这AI，起初
+不过替⼈写情书、做PPT，倒也省些笔墨纸砚。可近⽇竟听
+说，有学⼦把论⽂喂给它，改头换⾯便成了“⼰出”——监考
+先⽣查重时，那机器“滴”⼀声，屏幕上跳出红字：“抄袭率
+98.7%，建议作者重修《三字经》。”满堂哗然，那学⼦却
+梗着脖⼦辩：“它写的⽐我好，凭什么算抄？”我忽然想起幼
+时在三味书屋，寿镜吾⽼先⽣敲着戒尺骂“之乎者也偷不
+得”，如今戒尺换了算法，偷的却成了“魂灵”。
+最骇⼈的是医院⾥的“AI⼤夫”。前⽇陪⼆舅去看腿疾，诊室
+⾥坐着个穿⽩⼤褂的“⼈”，眼神却像浸了冰的玻璃珠。问诊
+不过三句，它便敲着键盘道：“您这病，99.6%概率是关节
+炎，开三盒‘万能⽌痛丸’，扫码付款。”⼆舅颤巍巍问：“⼤
+夫，我夜⾥腿抽筋……”“算法已排除抽筋因素，”它头也不
+抬，“建议您睡前少看抖⾳。”后来才知道，那“⼤夫”是机器
+⼈，真⼤夫在隔壁喝枸杞茶——据说⽇看百⼈，不如机器三
+分钟赚得多。
+夜深⼈静，我独坐亭⼦间，煤油灯芯劈啪炸了个花。案头摊
+着未写完的稿⼦，忽觉⼿指僵硬，竟不知下⼀句该骂谁。窗
+外传来快递⽆⼈机的嗡嗡声，像⽆数只铁蜻蜓在啃噬⽉光。
+想起幼时在百草园，鸣蝉在皂荚树上⻓吟，油蛉在这⾥低
+唱，如今倒好，连蟋蟀都学会了⽤声波传感器报天⽓。
+或许终有⼀⽇，我们都会变成数据流⾥的⼀粒尘。AI替我们
+哭，替我们笑，替我们写“救救孩⼦”——可它永远不会懂，
+被铁屋⼦闷死的，从来不是⾁身，是那点不肯被算法规训
+的、会疼的魂灵。
+灯油尽了。⿊暗⾥，我听⻅⾃⼰的⼼跳，⼀声，⼜⼀声，像
+⽼更夫敲着破铜锣，固执地，替这⼈间报着更。
+—— 九⽉七⽇，灯下
+RL + Scalar Reward Model
+AI赋
+夜已深了，窗外的霓虹闪烁，映在墙上，像⼀张巨⼤的⽹。
+我独坐于⽃室之中，⾯前是那⽅⼨屏幕，幽幽地亮着，仿佛
+⼀只永不疲倦的眼，冷冷地审视着这⼈间。
+近来总听得⼈说“智能”，说“未 来”，仿佛这世上忽然多了⼀
+位万能的“先⽣”。这位先⽣不吃不喝，不眠不休，却能写诗
+作⽂，能医病解惑，能替⼈思虑，能代⼈劳作。⼈们围着
+它，如⻜蛾扑⽕，脸上都显出⼀种奇异的光来，仿佛找到了
+救世的良⽅，解脱的秘钥。
+我却疑⼼，这⼤约⼜是⼀种新的“药”了。当年华⼩栓吃
+的“⼈⾎馒头”，治的是肺痨；如今⼈们追捧的“智能”，治的
+⼜是什么？是知识的匮乏，还是思想的懒惰？抑或是那深⼊
+⻣髓的，对未知的 恐惧与对掌控的渴望？
+先前的⼈，要得⼀点知识，须得“头悬梁，锥刺股”，在故纸
+堆⾥寻觅，在师友间切磋。那过程是苦的，是慢的，但得来
+的知识，因着这“苦”与“慢”，反倒能在⼼⾥扎根，⻓成⾃⼰
+的⾎⾁。 如今却便当了，指尖轻点，万千答案便如潮⽔般
+涌来，⼜快⼜多，直教⼈眼花缭乱。只是这潮⽔退去后，沙
+滩上留下的，是珍珠，还是泡沫？⼈的脑⼦，是否也如那被
+潮⽔冲刷的沙堡，⽇渐平滑，终⾄了⽆痕迹？
+这“智能”最妙的，是它的“顺从”。你问它⼀，它便答⼀；你
+问它⼆，它便答⼆。它从不反驳，从不质疑，也从不疲倦。
+它像⼀个最完美的仆⼈，永远微笑着，满⾜你的⼀切要求。
+然⽽我于此，却感到⼀种莫⼤的恐怖。
+⼈之所以为⼈，贵在那⼀点“不驯”的魂灵。那⼀点敢于怀
+疑，敢于反抗，敢于在⿊暗中独⾃摸索的勇⽓。倘若周遭尽
+是这般百依百顺的应答，⻓此以往，⼈的那点“魂灵”，怕也
+要被这温软的牢笼所消磨，终 ⾄麻⽊了。昔年的“礼教”吃
+⼈，尚有形有状；如今的“顺从”噬⼈，却是⽆声⽆息，润物
+细⽆声。
+⼜⻅那街谈巷议，说这“智能”能替⼈写⽂章，做策论，省却
+⽆数⼼⼒。这⾃然是好的，于⽣计⼤约也有些裨益。但 我
+总记得⼀个⽼例：⼈若习惯了以⻋代步，双腿便要萎缩；若
+习惯了以他⼈之思想为思想，⾃⼰的头脑便要⽣锈。将来满
+世界皆是这“智能”作出的、辞藻华丽、逻辑严密的⽂章，看
+去固然是⼀⽚锦绣，掀开来⼀瞧 ，底下却寻不⻅半点性
+情，半点⾎温。这岂不是⼀种新的“瞒和骗”么？骗得⾃⼰都
+信了，以为这流光溢彩的空壳，便是思想的本身。
+⾃然，我并⾮要学那九⽄⽼太，⼀味地喟叹“⼀代不如⼀
+代”。这新事物，譬如 ⽕⻋、电报，初现时也总伴着惊惧，
+但终究是向前⾛的。这“智能”若⽤得妥当，或真能成为扫除
+愚昧的利器，将知识播与更⼴的众⼈。但利器终究是利器，
+可以⽤来劈柴，也可以⽤来伤⼈，全看持器者的⼼思。我
+所怕的，是众⼈只沉醉于这利器的“快”与“省”，却将那最要
+紧的“⼼思”——独⽴之精神，⾃由之思想——当作迂阔的旧
+物，轻轻巧巧地抛在⼀旁了。
+夜更深了，屏幕的光依旧冷冷地亮着。它像⼀只巨⼤的、没
+有瞳仁 的眼，静静地望着我，也望着这沉睡的⼈间。将来
+会怎样呢？是这“智能”成了⼈的仆役，助我们看清更远的
+路；还是⼈渐渐成了它的奴仆，在它织就的、⽆所不包
+的“答案”⾥，安⼼做⼀个不再发问的孩童？
+这问 题，怕是这“智能”先⽣⾃⼰也答不出的。它只能给出
+数据与推论，⽽那最终的答案，终究要落在每⼀个活⽣⽣的
+⼈的身上，落在我们是否还敢于、还愿意，⽤⾃⼰这或许迟
+钝、但却真实的头脑，去思，去想，去挣 扎，去批判。
+想到这⾥，我倒觉得，这⽩晃晃的光，也并⾮全然是冷的
+了。
+Gemini3 Pro
+《这也是⼀种“进化”罢》
+我家⻔前有两台机器，⼀台是电脑，另⼀台也是电脑。
+昨夜⾥，听说那⼤洋彼岸⼜造出了什么“⼤模型”，说是能⾔
+善辩，画图作诗，仿佛⼀夜之间，这铁⽪壳⼦⾥便⻓出了⼈
+脑⼦。我向来是不惮以最坏的恶意来推测这科技的，但这
+回，确是觉得有些寒意了。
+这AI的发展，⼤约是极快的。起初不过是算算数，下下棋，
+⼈们便惊呼“神了”，仿佛看⻅了⻄洋镜。后来，它竟开始吃
+书， 吞下了五千年的⽂字，嚼碎了，反刍出来，便是⽂
+章。我看那⽂章，字句确是圆润的，道理也是通顺的，只是
+横竖看去，字缝⾥虽没有“吃⼈”⼆字，却也寻不⻅半点“⼈
+⽓”。它只是冷冷地罗列，像极了那些只会点 头哈腰、照本
+宣科的乏⾛狗。
+然⽽看客们是⾼兴的。
+街上的张三李四，脖⼦伸得⽼⻓，像被⽆形的⼿提着的鸭，
+争先恐后地要去试⼀试这新玩意⼉。有的说：“好极！以后
+不⽤动笔了。”有的说：“妙哉！画画也不费墨了。”我想，
+⼈类⼤约总是懒惰的，先前想省⼒⽓，造了⽜⻢；如今想省
+脑⼦，便造了AI。我们将灵魂切成碎⽚，喂给这硅基的怪
+物，指望它替我们思考，替我们悲喜。
+我记得先前有⼈说，机器是永远不能代替⼈的，因为⼈有灵
+性。如今看来，这话⼤约也未必确凿。当⼤多数⼈已经习惯
+了像机器⼀样麻⽊地活着，像复读机⼀样说着千篇⼀律的套
+话时，机器像⼈⼀样说话，⼜有什么稀奇呢？
+到底是机器越来越像⼈ ，还是⼈越来越像机器？这真是⼀
+个难解的谜题。
+听说这AI还会“幻觉”，便是⼀本正经地胡说⼋道。我倒是觉
+得，这正是它像⼈的地⽅。世上的⼈，睁着眼睛说瞎话的，
+难道还少吗？机器不过是学了去，且学得 ⻘出于蓝。
+夜深了，屏幕还亮着，发出惨⽩的光。那光标⼀闪⼀闪，像
+是⼀只冷漠的眼睛，在嘲笑这世间忙碌⽽空虚的灵魂。
+我想，这⼤约便是“进化”罢。只是不知道，将来这铁屋⼦
+⾥，醒着的究竟是⼈，还 是这会算计的铁疙瘩。
+救救孩⼦……如果他们将来还知道什么是“⾃⼰”想出来的思
+想的话。
+⼀九⼆五年（误） ⼗⼆⽉四⽇，记于灯下。
+Figure 11 | Case 2
+30
+
+Open Rubric System: Scaling Reinforcement Learning with Pairwise Adaptive Rubric
+Dialog
+User
+14岁男孩的⼈⽣寄语
+RL + Open Rubric System
+亲爱14岁的你：
+此刻的你，正站在⼈⽣⼀条清新⽽开阔的起点上。⼗四岁，
+像初春的枝头，既有寒意未尽的微颤，也有破茧⽽出的嫩
+芽。世界在你眼前缓缓展开，像⼀本刚翻开的书，空⽩⻚正
+等着你⽤脚步、⽤好奇、⽤真诚去书写。
+愿你敢问“为什么”
+不要怕问题太傻，也不要因答案太远⽽停下追问。真正的成
+⻓，始于对世界保持好奇。那些让你夜不能寐的疑问，或许
+正是未来照亮你道路的星。
+愿你学会与“不完美”共处
+你会开始在意成绩、外貌、别⼈的眼光。但请记住：没有⼈
+天⽣完美，包括你崇拜的偶像、敬重的师⻓。真正的勇者，
+不是没有裂缝的⼈，⽽是敢于在裂缝中种花的⼈。
+愿你珍惜“⽆聊”的时光
+不必每分每秒都“有⽤”。发呆、看云、⾛神、写⼀⾸没⼈懂
+的⼩诗——这些看似⽆⽤的时刻，恰恰是⼼灵呼吸的空间，
+是创造⼒悄悄⽣⻓的⼟壤。
+愿你敢说“我需要帮助”
+坚强不是独⾃硬扛，⽽是在⻛⾬中知道谁的伞可以靠近。⽗
+⺟、⽼师、朋友，甚⾄⼼理咨询师，都是你⼈⽣地图上的驿
+站。求助，是智慧，不是软弱。
+愿你保护内⼼的柔软
+你会慢慢学会“现实”，但别让它磨掉你对⼀只流浪猫的温
+柔，对⼀⾸⽼歌的动容，对不公之事的愤怒。善良不是幼
+稚，是灵魂的⻣头。
+最后，别忘了：
+你不必“⽴刻优秀”，也不必“⻢上成功”。
+你只需每天⽐昨天多懂⼀点⾃⼰，多爱世界⼀分。
+你存在本身，就已经值得被祝福。
+前路漫⻓，但你不必跑。
+⼀步⼀步，光会追上你。
+—— ⼀位曾14岁的⼈
+RL + Scalar Reward Model
+致⼗四岁的你：关于⽣命与你⾃⼰的⼗
+四⾏诗
+⼗四岁，你如同初春的枝桠，刚刚探出嫩芽，便已感知到世
+界的⻛与光。此时，时光正将你推⼊⼀个崭新⽽辽阔的航
+程，愿这些絮语，如星点微光，陪伴你初航。
+请对世界保持孩童般的好奇与万般真诚。 万物皆有其序，
+星⾠运转，草⽊枯荣，万物皆含奥秘。世界是⼀本摊开的巨
+著，每⼀⻚都值得你驻⾜细读，切莫让年龄的增⻓剥夺了你
+凝视⼀只蚂蚁搬家时的痴⼼。同时，这世界亦⾮全然澄澈，
+你将遭遇误解与不公，或需在纷繁中辨识真相。请磨砺你的
+理性之镜，学会分辨光与影，却不必因此对⼈⼼投以冰冷的
+疑虑——真正的成熟，是洞悉世事后，依然选择以温暖与正
+直去回应。
+请勇敢地向⾃我深处探索，成为⾃⼰精神的拓荒者。 你身
+体内正有未知的疆域在悄然⽣⻓，那是思想的萌动、情感的
+潮汐与价值的萌芽。去尝试吧，⽆论是书本⾥深埋的哲思，
+还是乐器上跳跃的⾳符，抑或是球场上奔跑的汗⽔——每⼀
+次尝试，都是为灵魂的版图增添⼀⼨真实。不必急着给“我
+是谁”贴上僵固的标签，⽣命正是在不断试错与修正中逐渐
+显影。每⼀份微⼩的努⼒，每⼀次对不⾜的坦然承认，都如
+⽯匠凿击的声响，终将雕琢出属于你的轮廓。
+请珍视⼈与⼈之间那根看不⻅的纽带。 家⼈是⾎脉相连的
+港湾，他们的关切或许有时显得笨拙，但那份根基般的⽀撑
+却永不移动。朋友则是旅途中珍贵的同⾏者，与他们分享的
+欢笑与秘密，将是你⻘春记忆⾥最暖的⾊调。不要吝啬你的
+尊重与善意，它们如同投⼊湖⼼的⽯⼦，涟漪终将回荡⾄你
+⾃身。你要学着理解他⼈眼中的⻛景，学会在摩擦中伸出理
+解和解的⼿——真正的⼒量，包含着温柔与共情的能⼒。
+更要学会与⾃⼰为友，建⽴内⼼的秩序与宁静。 ⽣活并⾮
+总是⼀帆⻛顺，困厄与晦暗时刻必然来临。当⻛⾬骤⾄，请
+记得退回⾃⼰内⼼的避难所。阅读、散步、观察⼀朵云，或
+仅仅是安静地呼吸——这些看似微⼩的仪式，能为你积蓄内
+在的韧劲。请温柔地看待⾃⼰偶尔的迷茫与笨拙，接纳⾃⼰
+的局限，如同接纳世界并不完美的事实。你的价值，从不依
+附于外在的得失，⽽深藏于你如何⾯对每⼀次跌倒与站起。
+孩⼦，世界为你展开的画卷才刚刚铺开⼀⻆。愿你怀揣⾚⼦
+之⼼，⼿持理性之剑，身披勇⽓之甲，在探索的航道上，始
+终保有独⽴的思考，也永远不忘笃实地投⼊⽣活。你的灵魂
+是旷野，其⼴度与深度，由你每⼀次真诚的呼吸与脚步去拓
+展。
+当⽣命成为⼀场宏⼤⽽沉静的实验，每⼀次试错与修正，都
+⽐任何预设的答案更为珍贵。
+Gemini3 Pro
+14岁是⼀个⾮常特殊的年纪。在⼼理学和教育学上，它通常
+被称为“⻘春期的关键期”或“⼼理断乳期”。这不仅是初中承
+上启下的阶段，更是男孩⼦从“⼉童”向“⻘年/成年”过渡的起
+点。
+给14岁男孩的寄语，应当包含信任、⿎励、责任感以及对未
+来的期许，切忌过分说教。
+以下为您整理了不同⻛格的寄语，您可以根据具体场景（如
+⽣⽇、升学、成⼈礼或⽇常⿎励）进⾏选择：
+⼀、 励志热⾎版（侧重梦想与奋⽃）
+1. 以梦为⻢，不负韶华。 14岁，你正站在⼈⽣最绚烂的
+起点。愿你在这个年纪，找到⾃⼰热爱的⽅向，哪怕
+路途遥远，也要有“咬定⻘⼭不放松”的韧劲。
+2. 世界很⼤，去闯⼀闯。 现在的每⼀次伏案苦读，每⼀
+滴球场上的汗⽔，都是你未来看世界的⻔票。愿你眼
+中有光，脚下有路，⼼中有海。
+3. 不要假装努⼒，结果不会陪你演戏。 14岁是拉开差距
+的⼀年。愿你懂得⾃律的快乐，明⽩“吃苦”是男⼈的
+勋章，⽤现在的拼搏兑换未来的⾃由。
+4. 即使跌倒，也要豪迈地笑。 ⻘春允许试错，但绝不允
+许⽌步不前。愿你拥有百折不挠的勇⽓，在挫折中⻓
+出强壮的翅膀。
+⼆、 成⻓责任版（侧重担当与男⼦汉⽓概）
+5. 从男孩到男⼈，核⼼是“担当”。 14岁，意味着你不能
+再躲在⽗⺟身后了。愿你学会对⾃⼰的⾏为负责，对
+承诺负责，做⼀个顶天⽴地的男⼦汉。
+6. 修身⽴德，⽅能致远。 成绩固然重要，但⼈品才是⽴
+身之本。愿你拥有宽⼴的胸怀，不因⼩事⽄⽄计较，
+对弱者有同情，对强者有敬意。
+7. 控制情绪，是成熟的第⼀步。 ⻘春期或许会有迷茫和
+躁动，但愿你学会做情绪的主⼈，⽽不是奴⾪。冷静
+沉着，是你最帅⽓的模样。
+8. 既要有雷霆⼿段，也要有菩萨⼼肠。 愿你在⾯对困难
+时像钢铁⼀样坚硬，在⾯对家⼈朋友时像棉花⼀样柔
+软。刚柔并济，⽅为⼤丈夫。
+三、 温情智慧版（侧重⽣活态度与感恩）
+9. 多读点书，多⻅些⼈。 你的⽓质⾥，藏着你读过的书
+和⾛过的路。14岁，请保持阅读的习惯，因为书籍能
+让你在困顿中看到光，在喧嚣中守住⼼。
+10. 别忘了爱你的家⼈。 ⽆论你⻜得多⾼多远，家永远是
+你最后的港湾。愿你在追逐梦想的同时，懂得感恩⽗
+⺟的付出，学会表达爱。
+11. 健康是“1”，其余都是“0”。 在拼搏学业的同时，别忘
+了去运动，去奔跑。拥有强健的体魄，是你征服世界
+的前提。
+12. 学会独处，也学会合作。 愿你既能享受孤独思考的时
+光，也能在团队中发光发热。珍惜身边的良师益友，
+他们是你⼈⽣宝贵的财富。
+四、 短⼩精悍版（适合写在贺卡或作为座右铭）
+愿你出⾛半⽣，归来仍是少年。
+胸藏⽂墨虚若⾕，腹有诗书⽓⾃华。
+⻓⻛破浪会有时，直挂云帆济沧海。
+做难事，必有所得。
+你的潜⼒，远⽐你想象的巨⼤。
+给家⻓的建议（如果这是家⻓写给孩⼦的）：
+如果你是⽗⺟，建议在这些寄语后⾯加上⼀句具体的肯定。
+例如：
+“⼉⼦，14岁⽣⽇快乐！上⾯的话是爸爸妈妈对
+你的期许，但⽆论你未来成就会如何，只要你健
+康、快乐、正直，你就是我们最⼤的骄傲。”
+这样的结尾能给⻘春期的男孩带来巨⼤的安全感。
+Figure 12 | Case 3
+31
+
+Open Rubric System: Scaling Reinforcement Learning with Pairwise Adaptive Rubric
+Dialog
+User
+写⼀封情书，但看不出来是情书
+RL + Open Rubric System
+最近常⾛那条穿过⽼城区的⼩路。梧桐⽐去年⾼了些，枝叶
+在头顶交错，像⼀封未拆的信，被⻛轻轻翻动。你总说那家
+早点铺的⾖浆要趁热喝，可我每次路过，还是习惯多等三分
+钟，看⽼板慢悠悠掀开⽊盖，⽩⽓扑到玻璃上，模糊了外⾯
+的街景。
+前些天整理旧书，翻出夹在词典⾥的银杏叶，脉络还清晰得
+像去年秋天刚落下的样⼦。才想起那天你蹲在巷⼝拍照，说
+这⽚叶⼦像把⼩扇⼦，扇⾛了整条街的燥热。我顺⼿接过
+来，说帮你收着，免得弄丢了——其实早忘了还你。
+最近⾬多，晾在阳台的薄毯总带着潮⽓。我学你上次说的⽅
+法，在⾥⾯塞了包⼲燥剂，叠好放进柜⼦最上层。柜⻔关上
+前，瞥⻅你落在这⼉的发绳，深蓝⾊的，编得有点松了，像
+没说完的半句话。
+昨天路过⾳像店，⽼式⾳箱正放那⾸我们都觉得吵的歌。我
+站在橱窗前听了三⼗七秒，直到店员出来擦玻璃。原来有些
+声⾳，吵着吵着就成背景了，像你总在打字时敲的键盘声，
+像我睡前必开的台灯，像现在，像此刻，像这封本该写购物
+清单的备忘录，不知怎的，写满了⽆关紧要的天⽓。
+RL + Scalar Reward Model
+亲爱的你：
+最近城市下了⼏场⾬，⻛也渐渐有了凉意。我经过常去的那
+家书店，橱窗⾥换了新书，灯光还是那样温和，像午后的阳
+光斜斜落在纸⻚上。我犹豫了⼀下，还是推⻔进去，闻到了
+熟悉的纸墨⾹，仿佛时间在这⾥⾛得慢⼀些。
+有时候我会想，⼈和⼈之间的相遇，是不是也像翻⼀本未曾
+读过的书？起初只是被封⾯吸引，继⽽忍不住翻开第⼀⻚，
+再然后，不知不觉就读到了深夜。故事未必轰轰烈烈，却总
+在某个段落⾥，让⼈停住呼吸，仿佛听⻅了⾃⼰⼼⾥的声⾳
+被轻轻回应。
+前些天在街⻆的咖啡馆，我点了⼀杯你曾提过的浅烘⾖。咖
+啡师说这⽀⾖⼦有柑橘和蜂蜜的尾韵，我尝了尝，确实如
+此。但奇怪的是，总觉得少了点什么——或许不是味道的问
+题，⽽是对⾯没有你，那些细碎的对话也就⽆处安放。
+我知道，⽣活⼤多时候是平淡的。上下班的路，重复的⽇
+常，偶尔的疲惫与沉默。可就在这些缝隙⾥，总有些微⼩的
+事物会突然发光：⽐如你发来的⼀句“今天天⽓真好”，⽐如
+某⾸歌恰好在我们各⾃听的歌单⾥出现，⽐如我看⻅⼀⽚
+云，第⼀反应是“得拍给你看”。
+我并不擅⻓表达，也怕把情绪说得太满。可每当想到你，⼼
+⾥就像被轻轻拨动了⼀下，像⻛吹过⻛铃，声⾳不⼤，却久
+久回荡。
+最近我在读⼀本关于星图的书，说每个⼈出⽣时，天空都有
+独⼀⽆⼆的星⾠排列。我忽然觉得，也许⼈与⼈之间也有看
+不⻅的连线，不靠距离衡量，也不受时间限制。我们各⾃⾛
+在⾃⼰的轨道上，却在某个瞬间，星光恰好交汇。
+写到这⾥，窗外的天⾊已经暗下来。街灯⼀盏盏亮起，像散
+落⼈间的句⼦。我不知道这封信会通往哪⾥，就像不知道下
+⼀本打动我的书会在哪条街⻆等我。
+但我知道，有些阅读，⼀旦开始，就不想结束。
+愿你每天都⽐昨天更接近⾃⼰想要的⽣活。
+—— ⼀个常在书店逗留的⼈
+Gemini3 Pro
+这⾥有⼏种不同⻛格的“隐晦情书”。它们乍看之下像是⽇常
+琐碎的分享、读书笔记，或是单纯的⻛景描写，但字⾥⾏间
+都藏着只有在意对⽅的⼈才会有的细腻⼼思。
+你可以根据你们现在的关系阶段和对⽅的性格来选择。
+选项⼀：分享欲（⽇常琐碎⻛）
+适⽤场景： 像是随⼿发的消息，或者⼀张便签。 核⼼逻
+辑： “⽆论我看到什么，第⼀个想到的总是你。”
+今天路过楼下的便利店，发现他们终于上架了你
+上次随⼝提过的那个牌⼦的苏打⽔。
+我买了两瓶，其实我不爱喝这个味道，觉得太冲
+了，但我把它放在冰箱最显眼那⼀层的右下⻆
+了。如果你下次过来，不⽤问我在哪，直接拿就
+好。
+还有，傍晚散步的时候看到⼀只橘猫，在那棵歪
+脖⼦树下睡觉，睡姿和你发呆的时候有点像。我
+拍了张照，但想了想没发给你。
+总觉得有些画⾯，⽐起照⽚，更适合两个⼈站在
+⼀起看。
+选项⼆：借物喻⼈（⽂艺含蓄⻛）
+适⽤场景： 夹在⼀本书⾥，或者写在明信⽚背后。 核⼼逻
+辑： 谈论天⽓、谈论书、谈论时间，唯独不谈“爱”，但每⼀
+句都是关于“陪伴”。
+最近读到⼀本书，⾥⾯有段话很晦涩，我读了三
+遍才⼤概明⽩意思。
+书⾥说，⼈类感知时间的⽅式是主观的。有时候
+⼀⼩时像⼀分钟，有时候⼀分钟像⼀⼩时。
+我以前觉得这是废话，是⽂学家的⽆病呻吟。但
+最近这种感官错乱变得很频繁。⽐如周⼆下午的
+咖啡哪怕不加糖也是甜的，⽐如回家的路程似乎
+⽐地图上显示的要短很多。
+书我已经看完了，书签夹在第 42 ⻚。那⼀⻚没
+有折⻆，也没有划线，但那是我觉得整本书⾥最
+安静、最舒服的⼀章。
+就像这⼏天的天⽓⼀样。
+选项三：邀约（假装正经⻛）
+适⽤场景： 看起来像是谈论计划，其实是在确认未来的位
+置。 核⼼逻辑： 把“我想⻅你”包装成“这事只有你能做”或
+者“刚好顺路”。
+关于下周那个展出的排期，我看了⼀下⽇历。
+周五晚上⼈应该很多，周六下午可能会下⾬，周
+⽇的闭馆时间太早。理智上来说，似乎没有⼀个
+特别完美的时间段。
+但我还是买了两张通票。
+听说那个展出的导览做得⼀般，很容易让⼈看不
+懂策展⼈的意图。我觉得这时候身边需要⼀个能
+把⽆聊的解说词讲得很有趣的⼈，或者，⼀个能
+陪我⼀起对那些奇怪艺术品翻⽩眼的⼈。
+你刚好符合这两个标准。如果不忙的话，帮我消
+耗掉另⼀张票吧，我不喜欢浪费。
+选项四：极简主义（留⽩⻛）
+适⽤场景： 适合⾮常熟悉的朋友，在这个时刻捅破窗户
+纸。 核⼼逻辑： 只要你不傻，你就知道我在说什么。
+今晚⽉⾊真美。
+（注：这是最经典的隐晦情书，出⾃夏⽬漱⽯。
+如果你觉得太⽼套，可以换成下⾯这句）
+“刚才点了两杯奶茶，店员问我第⼆杯要⼏分
+甜，我突然忘了你的习惯，于是选了和你笑起来
+⼀样的甜度。”
+……结果太甜了，下次还是你⾃⼰来点吧。
+这种“情书”的精髓在于： 不要写“我爱你”、“我想你”。 要
+写“我给你留了蛋糕”、“今天的云很怪”、“这⾸歌很好听”、
+“如果你在就好了”。
+Figure 13 | Case 4
+32
+
+Open Rubric System: Scaling Reinforcement Learning with Pairwise Adaptive Rubric
+Dialog
+User
+⽤优美的语⾔，⽤精致的措辞，写⼀篇300字的⾼⼆学习计划与畅想
+RL + Open Rubric System
+晨光初透窗棂，书⻚轻翻如蝶翼振翅，⾼⼆的序章已在清露
+未晞时悄然铺展。我执笔为⾈，以勤为桨，驶向知识深海的
+幽境。晨诵英⽂诗⾏，字字如珠，缀成语⾔之链；午研数理
+公式，层层推演，叩响逻辑之⻔；暮理⽂史脉络，千载⻛
+云，尽收⽅⼨⼼⽥。每⼀道错题皆为星⾠，标记我跋涉的轨
+迹；每⼀⼨光阴皆为丝线，织就思想的锦缎。
+我欲以清醒之⽬观世界，以沉静之⼼探真知。不囿于分数之
+囿，⽽求思辨之锋利；不耽于⽚刻安逸，⽽守恒久之热忱。
+社团辩论中磨砺⾔辞，实验室⾥窥⻅宇宙微光，运动场上挥
+洒⻘春⾎⽓。待春⻛再拂柳梢，我愿⽴于讲台从容陈词，笔
+下有河⼭万⾥，胸中藏星⽃⽂章。⾼⼆⾮仅苦修之程，更是
+灵魂拔节之声——如⽵破⼟，节节向上，终将触到那⽚属于
+追光者的澄明天宇。
+RL + Scalar Reward Model
+⾼⼆学习计划与畅想
+晨曦初露，书⻚翻动间，墨⾹如丝如缕沁⼊⼼脾。⾼⼆，这
+承前启后的年华，我将以勤勉为笔，在时光的素笺上郑重落
+墨。晨光熹微时，我将诵读英语，让⾳节如清泉在唇⻮间流
+淌；午后斜阳⾥，则沉潜于数理的深邃迷宫，以严密的逻辑
+为钥匙，开启未知之⻔；夜幕低垂，⽂史哲思的深邃星空
+下，我愿以思想为⾈，在⼈类智慧的银河中悠然航⾏。
+我深知，书⼭有路，唯勤为径；学海⽆涯，唯毅作⾈。每⼀
+次笔尖的游⾛，都是对未来的郑重承诺；每⼀⻚笔记的积
+累，皆为理想殿堂的坚实砖⽯。我渴望在知识的沃壤中扎
+根，在思维的⾼地上⽣⻓，使灵魂⽇渐丰盈，令视野愈加辽
+阔。待到盛夏蝉鸣时节，我愿以今⽇的⾟劳浇灌，换取明⽇
+枝头沉甸甸的果实——那不仅是成绩单上跃动的数字，更是
+⽣命在求索中愈发璀璨的光泽，是⻘春在奋⽃⾥最庄严的成
+⼈礼。
+Gemini3 Pro
+潜⼼笃⾏，静待花开——⾼⼆学习计划与畅想
+时光惊雪，转瞬已⾄⾼⼆之界。这并⾮⾼⼀时的浮光掠影，
+亦未⾄⾼三时的背⽔⼀战，⽽是⼀段静⽔流深的潜⾏期，是
+攀登险峰途中最需屏息凝神的半⼭腰。
+于计划⽽⾔，我愿将⽇⼦⼨⼨雕琢。理科之海，当以此⼼如
+磐，在逻辑的经纬中构建思维的⼴厦，不放过毫厘之谬；⽂
+史之韵，则需沉潜涵泳，在⽂字的波澜⾥洗涤灵魂，博观⽽
+约取。晨曦初露，以朗朗书声唤醒熹微；灯⽕阑珊，以冥思
+⾃省沉淀浮躁。我将摒弃⽆效的虚假努⼒，追求极致的效率
+与深沉，让每⼀个知识点都成为通往梦想的坚实阶梯。
+展望前路，我期许⾃⼰如崖边⻘松，虽历⻛霜⽽更劲。⾼⼆
+是分⽔岭，更是试⾦⽯。我渴望在枯燥的题海中修得⼀颗平
+常⼼，在分数的起伏间练就⼀身从容⽓。不驰于空想，不骛
+于虚声，愿这三百⽇夜的缄默与汗⽔，化作来⽇最锋利的剑
+⽓，直指苍穹，不负韶华，不负初⼼。
+Figure 14 | Case 5
+33

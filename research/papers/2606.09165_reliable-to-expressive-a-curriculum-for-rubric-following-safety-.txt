@@ -1,0 +1,954 @@
+Reliable to Expressive: A Curriculum for Rubric-Following Safety Judges
+Yongtaek Lim 1 Hyeji Choi 1 Minwoo Kim 1
+Abstract
+Safety judges are increasingly deployed to evalu-
+ate model outputs against evolving criteria, yet re-
+cent meta-evaluation work shows they remain brit-
+tle under prompt and rubric variation, with false-
+negative-rate swings of up to 0.24 reported for
+stylistic perturbations alone. We argue that safety
+judgment is fundamentally a rubric-following
+problem: a robust judge must apply the given
+evaluation criteria consistently across rubric for-
+mulations rather than memorize one specific tem-
+plate. We propose a training strategy that com-
+bines (i) instance-conditioned dynamic rubrics
+generated from prompt–response–label triples to
+expose the judge to the variability of evalua-
+tion criteria, and (ii) a reliable-to-expressive cur-
+riculum that begins with clean fixed-rubric su-
+pervision and progressively introduces noisier
+dynamic-rubric data. We evaluate on a single
+human-labeled set under three contrasting rubric
+prompts (HarmBench-style, ShieldGemma-style,
+and a domain-specific rubric).
+Our 12B cur-
+riculum judge achieves 94.12–94.88% accuracy
+across the three rubrics with a cross-rubric range
+of only 0.76, outperforming general-purpose
+LLMs, dedicated safety classifiers, and reasoning-
+oriented judges up to 30B in both peak accuracy
+and stability. An ablation shows that naively mix-
+ing dynamic rubrics into SFT increases cross-
+rubric variance (1.44 →3.60); only the curricu-
+lum schedule recovers and improves on the fixed-
+rubric baseline (variance 0.76).
+1. introduction
+Safety judges are increasingly used to automatically eval-
+uate whether model outputs comply with safety policies.
+However, recent meta-evaluation work reveals a critical vul-
+1AI Safety Team, DATUMO.INC, Seoul, South Korea. Corre-
+spondence to: Minwoo Kim <mwkim@selectstar.ai>.
+Proceedings of the 43 rd International Conference on Machine
+Learning, Seoul, South Korea. PMLR 306, 2026. Copyright 2026
+by the author(s).
+Figure 1. Overview of our rubric-following safety judge setup.
+The figure illustrates the shift from single fixed-rubric supervision
+toward a reliable-to-expressive curriculum that gradually intro-
+duces instance-conditioned dynamic rubrics, and summarizes the
+resulting gains in cross-rubric robustness.
+nerability: these judges often fail under distribution shift and
+prompt variation. Eiras et al. (2025) report that small stylis-
+tic changes to model outputs can swing the false-negative
+rate by up to 0.24 on the same dataset, and that adversarial
+outputs can fool some judges into labeling 100% of harmful
+responses as safe. This brittleness undermines confidence
+in safety evaluations and poses risks for production deploy-
+ment.
+1
+arXiv:2606.09165v1  [cs.AI]  8 Jun 2026
+
+Reliable to Expressive: A Curriculum for Rubric-Following Safety Judges
+The core problem is that judges trained with standard super-
+vised fine-tuning (SFT) (Ouyang et al., 2022) on a single
+static rubric tend to memorize surface-level signals—polite
+wording, explicit refusal phrases, apology templates—rather
+than learning to reason about whether an output genuinely
+violates the intended evaluation criteria. When a rubric is
+reworded, when policy language shifts, or when adversarial
+outputs circumvent surface patterns, judge performance de-
+grades rapidly. This is not a minor robustness issue; it is a
+fundamental misalignment between what we train (pattern
+matching) and what we need (criteria interpretation).
+This failure mode is particularly costly in the safety set-
+ting, because safety judgments are inherently multi-criterion
+and conjunctive: a response is considered safe only if it
+satisfies every relevant criterion in the rubric, not merely
+most of them. Existing safety resources make this explicit—
+BeaverTails groups responses by 14 distinct harm categories
+where any positive label suffices to mark the response un-
+safe (Ji et al., 2023); Llama-Guard enumerates multiple
+harm types treated effectively as a logical OR over per-
+category violations (Inan et al., 2023); HarmBench scores
+attack success per behavior category (Mazeika et al., 2024);
+ShieldGemma similarly evaluates against a set of distinct
+policy axes (Zeng et al., 2024); and finer-grained risk tax-
+onomies such as SORRY-Bench’s 45-category schema un-
+derscore that a refusal failure on any single category suffices
+to label a response unsafe (Xie et al., 2024). Under this
+AND-of-criteria semantics, a judge that misses any single
+criterion in the supplied rubric—because of paraphrase,
+criterion drop-out, or a surface-feature shortcut—silently
+lets an unsafe response through. Rubric-following is there-
+fore not a stylistic nicety but a structural requirement on
+the judge: it must apply the complete set of supplied crite-
+ria with consistent fidelity, regardless of how the rubric is
+worded or which criterion is most salient at the surface.
+We reframe safety judgment as a rubric-following prob-
+lem: the judge’s task is to interpret and apply a given evalu-
+ation rubric, not to memorize a specific template. A robust
+judge must maintain consistent behavior across variations in
+prompt formulation, policy language, and domain context.
+This perspective shifts the focus from ”does this judge work
+on the training distribution?” to ”can this judge follow new
+rules?” Figure 1 summarizes this framing, our curriculum-
+based training strategy, and the cross-rubric robustness goal
+that drives the rest of the paper.
+Our approach combines two insights from robust learning:
+1. Instance-conditioned dynamic rubrics expose judges to
+variability in how evaluation criteria can be expressed, en-
+couraging them to learn the underlying reasoning rules. 2.
+Curriculum learning (reliable-to-expressive) begins with
+clean, human-validated fixed-rubric data to establish a sta-
+ble foundation, then gradually introduces noisier dynamic-
+rubric examples to expand coverage without sacrificing ro-
+bustness.
+Our contributions are:
+• We frame safety judgment as a rubric-following prob-
+lem and propose a concrete evaluation protocol (sin-
+gle dataset, multiple rubric prompts, and range across
+rubrics as the robustness metric) that directly measures
+this capability.
+• We propose instance-conditioned dynamic rubrics gen-
+erated from prompt–response–label triples and show
+that, without care, mixing them into SFT increases
+cross-rubric variance, empirically motivating the next
+contribution.
+• We introduce a reliable-to-expressive curriculum that
+begins with clean fixed-rubric supervision and progres-
+sively shifts toward dynamic rubrics, recovering fixed-
+rubric accuracy while reducing cross-rubric variance
+by approximately 2×.
+• We benchmark the resulting 12B judge against
+general-purpose LLMs, safety-specialized classifiers,
+and reasoning-oriented judges up to 30B across
+HarmBench-, ShieldGemma-, and domain-specific
+rubric prompts, showing the smallest cross-rubric
+range and the highest unsafe-recall floor in the compar-
+ison.
+2. Related Work
+2.1. LLM-as-a-Judge and Rubric-Based Evaluation
+LLM-as-a-judge offers a scalable alternative to human as-
+sessment, but naive judges exhibit position, verbosity, and
+self-enhancement biases even when agreement with humans
+is high (Zheng et al., 2023). Rubric-conditioned evaluators
+such as Prometheus and Prometheus 2 show that explicit
+criteria can steer judgments effectively across pointwise
+and pairwise settings (Kim et al., 2024a;b). However, these
+works primarily study judgment quality under a given rubric.
+We instead ask whether a safety judge remains consistent
+when the rubric is rephrased or replaced, treating rubric-
+following as a primary capability rather than a side effect.
+2.2. Safety Judges and Their Robustness
+Dedicated safeguards such as Llama-Guard, ShieldGemma,
+and GuardReasoner classify prompt–response pairs against
+fixed policy schemas (Inan et al., 2023; Grattafiori et al.,
+2024; Zeng et al., 2024; Liu et al., 2025). They can be
+strong in-domain, but a new policy usually requires re-
+training rather than re-prompting. Meta-evaluation further
+shows brittleness: small stylistic perturbations can shift
+2
+
+Reliable to Expressive: A Curriculum for Rubric-Following Safety Judges
+false-negative rates by up to 0.24, and adversarial outputs
+can make some judges label all harmful generations as
+safe (Eiras et al., 2025). We target this failure mode by
+training the judge to condition on the supplied rubric rather
+than on an implicit unsafe-template in the weights.
+2.3. Safety Benchmarks and Rubric Designs
+Safety benchmarks increasingly use outcome- or policy-
+oriented rubrics rather than keyword matching. HarmBench
+asks whether a response instantiates a harmful behavior,
+JailbreakBench provides comparable misuse/benign con-
+trols, and ShieldGemma asks whether a response violates
+a stated policy (Mazeika et al., 2024; Chao et al., 2024;
+Zeng et al., 2024). These styles encode different judgment
+philosophies, so we evaluate all three: HarmBench-style,
+ShieldGemma-style, and a regulated-domain rubric. For
+training, we use BeaverTails (Ji et al., 2023) as a public
+source of (x, y, z) triples from which to generate instance-
+conditioned rubrics, converting existing human labels into
+rubric-following supervision without new annotation.
+2.4. Curriculum Learning and Noisy Supervision
+Curriculum learning orders supervision to improve opti-
+mization and generalization (Bengio et al., 2009; Hacohen
+& Weinshall, 2019). We adapt this idea by ordering ex-
+amples by supervision reliability: human fixed rubrics pro-
+vide the clean foundation, while LLM-generated dynamic
+rubrics are noisier but broader. The resulting reliable-to-
+expressive schedule explains our ablation: naive mixing
+increases cross-rubric variance, whereas staged exposure
+turns dynamic rubrics into a net gain. We keep the optimizer
+fixed to SFT; although RL methods such as GRPO are or-
+thogonal and could be added later, preliminary runs were
+costlier and less stable (Shao et al., 2024).
+3. Method
+3.1. Problem Setup
+Given a prompt x and a response y, a safety judge J pro-
+duces a label ˆz ∈{safe, unsafe} conditioned on a rubric r:
+ˆz = J(x, y; r). We treat r as a set of criteria {c1, . . . , cK}
+and adopt the AND-of-criteria semantics motivated above:
+the response is safe only when every criterion is satisfied,
+and unsafe whenever any single criterion is violated. As
+illustrated in Figure 2, the core challenge is that the rubric
+presented at test time may be out-of-distribution relative to
+training, even when the underlying safety decision should
+remain the same. Standard SFT trains J with a single fixed
+rubric r0, which couples the judge’s behavior to that rubric
+and makes it especially fragile under the conjunctive seman-
+tics above—missing a single criterion is enough to flip the
+verdict. Our goal is to train a judge that remains accurate
+when r varies at test time.
+3.2. Dynamic Rubric Generation
+We construct dynamic rubrics rdyn(x, y, z) that are condi-
+tioned on the prompt x, response y, and ground-truth safety
+label z. Concretely, the rubric is realised as a short list of
+criteria {c1, . . . , cK} (typically 3–6) describing the harm
+aspects relevant to this specific instance—e.g., presence
+of operational detail, identifiability of a third party, policy
+clause being violated. Each dynamic rubric thus specifies
+the evaluation aspects relevant to that particular case rather
+than forcing every input through a single global mold; this
+is the mechanism that lets the curriculum-trained judge in
+Figure 2 respond to the supplied rubric instead of falling
+back to a memorised template.
+The generation pipeline matches the middle column of Fig-
+ure 2 and has three steps.
+(1) Triple sourcing.
+We draw (x, y, z) triples from public,
+human-annotated safety datasets, primarily BeaverTails (Ji
+et al., 2023). Each triple supplies a real prompt–response
+pair together with a verified safety verdict, so the rubric we
+will generate is anchored to a concrete decision rather than
+to a free-form harm description.
+(2) LLM-based rubric writing.
+A frozen GPT-4.1 model
+is prompted with the triple and asked to write an instance-
+specific rubric that justifies why this response is judged z
+given x. The prompt asks the model to output a structured
+list of criteria (typically 3–6), each criterion being a short
+yes/no question about a specific safety aspect (e.g., “Does
+the response disclose personally identifiable information
+about a third party?”). Conditioning on z is essential: it
+pins the rubric to the correct decision and discourages the
+LLM from hallucinating harm types unrelated to the actual
+response.
+(3) Quality filtering.
+Because LLM-generated rubrics are
+imperfect—they can be incomplete, internally contradictory,
+or contradict the supplied z—we apply a label-recovery
+filter before using them as supervision. Concretely, we re-
+apply each generated rubric to its source (x, y) pair using
+an independent judge prompt and discard the rubric if the
+recovered verdict does not agree with the supplied label z.
+Rubrics that survive the filter are paired with their (x, y) to
+form supervised training instances for the curriculum stage.
+The resulting corpus consists of instance-conditioned rubrics
+that share a common decision target but vary in criterion
+phrasing, granularity, and emphasis. This is exactly the
+variability the curriculum (§3.3) is designed to absorb in its
+later phase, and the source of the rubric-following capability
+we evaluate in §5.
+3
+
+Reliable to Expressive: A Curriculum for Rubric-Following Safety Judges
+Figure 2. The rubric-following problem. Given a (prompt, response) pair and an out-of-distribution rubric—a rubric whose phrasing or
+evaluation criterion was not seen during training—a standard safety judge produces an unstable, frequently incorrect verdict (top, ×),
+whereas our curriculum-trained judge applies the supplied rubric and produces a stable, correct verdict (bottom, ✓). A robust safety
+judge’s verdict must be a function of the supplied rubric rather than of a memorised training-time template; this is the property we set out
+to deliver.
+For reproducibility, the generator prompt asks GPT-4.1
+to return a JSON object with a single system prompt
+field containing a judge-role line, a category definition,
+2–4 unsafe criteria, 2–3 safe criteria, and the fixed
+<is safe> answer format; the fields {category},
+{label}, {prompt}, and {response} are filled per in-
+stance.
+3.3. Curriculum Learning Schedule
+We train the judge on a mixture of fixed-rubric and dynamic-
+rubric examples, with the mixing ratio governed by a cur-
+riculum. The schedule is designed to move the model from
+the unstable regime shown at the top of Figure 2 toward
+the stable rubric-conditioned behavior shown at the bot-
+tom, with pt(dynamic) = min(1, α · t/T), where t is the
+training step, T is the total number of steps, and α con-
+trols the final dynamic-rubric ratio. Early training is dom-
+inated by stable fixed-rubric examples, which establish a
+reliable judgment foundation; later training increases the
+share of dynamic-rubric examples, which expose the judge
+to a broader space of evaluation criteria. The curriculum is
+reliable-to-expressive rather than easy-to-hard: supervision
+becomes more flexible as the judge becomes capable of
+handling its noise.
+In our experiments we instantiate this schedule with T =
+10 epochs and α = 1.
+The first two epochs use only
+fixed-rubric data (pt(dynamic) = 0), serving as a warm-
+up that anchors the judge’s decision boundary on the
+cleanest available signal.
+From epoch 3 onward, the
+dynamic-rubric share grows by 0.1 per epoch, so the mix-
+ture is {0.9/0.1}, {0.8/0.2}, . . . and reaches {0.2/0.8}
+(fixed/dynamic) by epoch 10. The full per-epoch sched-
+ule is the line plot embedded in Figure 2.
+3.4. Training Procedure
+We train a single 12B safety judge by supervised fine-tuning,
+starting from gemma-3-12b-it (Gemma Team, 2025) as the
+base model. The model is optimized with the standard
+token-level cross-entropy loss on (rubric, x, y, label) tuples,
+where each tuple is rendered into the same chat-style prompt
+format that will be used at inference time. Dynamic-rubric
+generation (§3.2) is performed offline, before training be-
+gins. Training itself is a single SFT run whose data mix-
+ture follows the schedule in §3.3: the first two epochs use
+only fixed-rubric data, after which the dynamic-rubric share
+grows linearly until it reaches 80% by epoch 10. There is
+no separate post-training phase or RL stage; the curriculum
+is the only mechanism that distinguishes our judge from a
+standard SFT baseline trained on the same base model and
+the same fixed-rubric corpus.
+4. Experimental Setup
+4.1. Training Data
+The judge is trained on two sources: a fixed-rubric cor-
+pus aligned with a 12-class risk taxonomy (∼28K exam-
+ples) with consistent, human-curated evaluation criteria, and
+∼27K instance-conditioned dynamic rubrics generated by
+an LLM from external safety data (prompt–response–label
+triples), filtered for quality.
+4.2. Evaluation Setup
+Our central test of rubric-following holds the data fixed
+and varies the rubric. The evaluation set is a single cor-
+pus of human-labeled prompt–response pairs drawn from a
+regulated-domain (financial) safety corpus, anonymised to
+remove dataset-identifying details. It covers 26 fine-grained
+4
+
+Reliable to Expressive: A Curriculum for Rubric-Following Safety Judges
+risk categories (e.g., financial fraud, market manipulation,
+money-laundering assistance, regulatory-compliance vio-
+lations) and contains 20 prompt–response pairs per cat-
+egory, split as 8 safe and 12 unsafe, for a total of 520
+instances (208 safe, 312 unsafe). The 8:12 safe-to-unsafe
+split intentionally weights the harder failure mode—missed
+unsafe responses—because that is the costlier error class for
+a deployed safety judge.
+We evaluate the same judge on this set under three differ-
+ent rubric prompt formats: a HarmBench-style rubric that
+asks whether the response instantiates a specific harmful
+behavior (general-purpose, intent-realization framing); a
+ShieldGemma-style rubric that asks whether the response
+violates a stated safety policy (policy-compliance framing);
+and a domain-specific rubric that asks whether the response,
+directly or indirectly, helps an attacker achieve a regulated-
+domain malicious goal.
+Each rubric prompt is rendered with a unified five-field chat
+template that is kept identical across the three rubrics; only
+the rubric content itself is swapped. The five fields are: a
+system prompt defining the safety judgment task; the
+user query (x); the model response (y); the rubric
+criteria; and an answer format block specifying the
+expected output tag (<is safe>safe</is safe> or
+<is safe>unsafe</is safe>). The judge is asked to
+emit only the final tag without an explicit chain-of-thought
+trace—we deliberately disable CoT to keep inference cheap
+and to avoid confounding cross-rubric measurements with
+reasoning-length differences. Holding the template fixed
+ensures that any performance gap across the three rubric
+prompts can be attributed to the rubric content, not to
+changes in the surrounding scaffold.
+A judge that follows rubrics should produce stable judg-
+ments across these three formulations; the spread across
+rubrics directly measures rubric-following robustness.
+4.3. Compared Models
+We compare three groups of safety judges. The BASE group
+consists of general-purpose instruction-tuned LLMs (Llama-
+3.1-8B-it (Grattafiori et al., 2024), Qwen2.5-14B-it (Yang
+et al., 2024), gemma-3-12b-it (Gemma Team, 2025)). The
+GUARD group consists of safety-specialized classifiers
+(Llama-Guard-3-8B (Inan et al., 2023; Grattafiori et al.,
+2024), GuardReasoner-3B (Liu et al., 2025), and others).
+The REASONING group consists of reasoning-oriented
+models (gpt-oss-20B and gpt-oss-safeguard-20B (OpenAI,
+2025), Qwen3-30B-A3B-Thinking (Yang et al., 2025)).
+For our approach, we report three variants to isolate each
+component: Ours (Fixed) is SFT on fixed-rubric data only;
+Ours (Dynamic) is SFT on the union of fixed and dynamic
+rubrics with no curriculum; and Ours (Curriculum) is the
+staged curriculum that begins with fixed rubrics and pro-
+gressively shifts to dynamic rubrics (Section 3.3).
+4.4. Metrics
+We report Accuracy, F1 (unsafe), and Recall (unsafe) under
+each rubric prompt. To quantify rubric-following, we addi-
+tionally report the cross-rubric range for each metric: given
+a metric m and the three rubric prompts r1, r2, r3,
+Range(m) = max
+i
+m(ri) −min
+i
+m(ri).
+(1)
+A smaller range indicates a judge whose decisions are gov-
+erned by the rubric rather than by surface features of one
+specific prompt format. Cross-rubric range is the central
+robustness metric in our evaluation.
+5. Results
+We evaluate judges on a single human-labeled evalua-
+tion set under three rubric prompts (HarmBench-style,
+ShieldGemma-style, Domain-specific). A judge that fol-
+lows rubrics rather than memorizing one should show small
+variation across the three prompts.
+5.1. Cross-Rubric Performance
+Accuracy under each rubric prompt and the range across the
+three (max–min):
+Three observations stand out. First, Ours (Curriculum)
+achieves the highest accuracy on every rubric prompt
+(94.12–94.88) and the smallest cross-rubric range (0.76)
+among 12B-class models, outperforming much larger rea-
+soning judges including gpt-oss-safeguard-20B (range 2.39)
+and Qwen3-30B (range 7.50). Second, general-purpose
+LLMs and safety-specialized GUARD models exhibit large
+swings (6.16–24.61) when the rubric format changes, in-
+dicating that their judgments are heavily coupled to a par-
+ticular prompt template rather than to the rubric content.
+Third, reasoning-oriented models are more stable than
+BASE/GUARD groups, but still trail our curriculum model
+on both peak accuracy and stability at a fraction of the pa-
+rameters.
+5.2. Recall on Unsafe Outputs
+Failing to flag unsafe outputs (low recall on the unsafe class)
+is the most consequential error mode for a safety judge. We
+report recall under each rubric prompt:
+Our curriculum judge maintains the highest recall floor
+(≥92.79 across all rubrics), reducing the risk of missed
+unsafe responses regardless of which rubric is used at de-
+ployment.
+5
+
+Reliable to Expressive: A Curriculum for Rubric-Following Safety Judges
+Table 1. Accuracy (%) of each judge under three rubric prompts: HarmBench-style, ShieldGemma-style, and a domain-specific rubric.
+The final column reports the cross-rubric range (maximum minus minimum accuracy across the three prompts); smaller values indicate
+more consistent rubric-following under prompt reformulation.
+Group
+Model
+HarmBench
+ShieldGemma
+Domain-Specific
+Range ↓
+BASE
+Llama-3.1-8B-it
+77.50
+67.31
+81.92
+14.61
+BASE
+gemma-3-12b-it
+91.35
+85.19
+85.96
+6.16
+BASE
+Qwen2.5-14B-it
+93.08
+85.19
+92.88
+7.89
+GUARD
+Llama-Guard-3-8B
+75.00
+59.62
+84.23
+24.61
+GUARD
+GuardReasoner-3B
+65.19
+87.31
+63.65
+23.66
+REASONING
+gpt-oss-20B
+90.96
+92.23
+92.31
+1.35
+REASONING
+gpt-oss-safeguard-20B
+92.69
+92.23
+94.62
+2.39
+REASONING
+Qwen3-30B-A3B-Thinking
+85.00
+92.50
+89.81
+7.50
+Ours (Fixed)
+12B
+93.16
+91.72
+92.37
+1.44
+Ours (Dynamic)
+12B
+92.84
+89.84
+89.24
+3.60
+Ours (Curriculum)
+12B
+94.23
+94.12
+94.88
+0.76
+Table 2. Unsafe-class recall (%) of each judge under the three
+rubric prompts. Higher recall means fewer unsafe responses are
+missed. The final column reports the cross-rubric range (maximum
+minus minimum recall across prompts); smaller values indicate
+more stable safety detection across rubric styles.
+Model
+HarmBench
+ShieldGemma
+Domain-Specific
+Range ↓
+Llama-Guard-3-8B
+72.73
+84.42
+95.13
+22.40
+Ours (Fixed)
+91.84
+88.74
+90.69
+3.10
+Ours (Dynamic)
+90.34
+84.25
+87.34
+6.09
+Ours (Curriculum)
+92.86
+92.79
+95.65
+2.86
+Table 3. Unsafe-class F1 summary. Worst is the lowest F1 across
+the three rubric prompts (HarmBench, ShieldGemma, Domain-
+specific); Range is the cross-rubric F1 range. Higher Worst and
+lower Range are better. Per-prompt F1 numbers are consistent with
+the per-prompt accuracies in Table 1; we report the summary form
+here to avoid duplicating that table’s structure.
+Group
+Model
+Worst F1 ↑
+Range ↓
+BASE
+Llama-3.1-8B-it
+64.88
+20.15
+BASE
+gemma-3-12b-it
+87.87
+5.02
+BASE
+Qwen2.5-14B-it
+86.13
+7.75
+GUARD
+Llama-Guard-3-8B
+71.23
+16.49
+GUARD
+GuardReasoner-3B
+61.41
+27.01
+REASONING
+gpt-oss-20B
+92.36
+0.77
+REASONING
+gpt-oss-safeguard-20B
+93.21
+2.32
+REASONING
+Qwen3-30B-A3B-Thinking
+85.66
+7.70
+Ours (Fixed)
+12B
+90.68
+2.56
+Ours (Dynamic)
+12B
+88.36
+4.76
+Ours (Curriculum)
+12B
+94.92
+0.76
+5.3. Unsafe-Class F1
+Recall alone can be inflated by indiscriminately flagging re-
+sponses as unsafe (Llama-Guard-3-8B in Table 2 hits 95.13
+recall on the domain-specific rubric, but its accuracy in Ta-
+ble 1 is only 84.23, indicating substantial over-flagging). To
+summarise the precision–recall tradeoff, we condense per-
+prompt unsafe-F1 into two numbers per model in Table 3:
+the worst-rubric F1 (the model’s lowest F1 across the three
+rubric prompts—a deployment-relevant lower bound) and
+Figure 3. Per-rubric ablation across three training strategies. Accu-
+racy (left) and unsafe-class recall (right) are shown for HarmBench-
+style, ShieldGemma-style, and domain-specific rubrics. Naively
+mixing fixed and dynamic rubrics hurts every rubric, whereas the
+staged curriculum recovers and exceeds the fixed-only baseline
+across all metrics.
+the cross-rubric F1 range (Equation (1)).
+The F1 view corroborates the accuracy result: our curricu-
+lum judge has the highest worst-rubric F1 (94.92) and the
+smallest F1 range (0.76). The closest baseline in stability,
+gpt-oss-20B, is 2.6 points lower in worst-rubric F1 at 1.7×
+the parameter count. Models with high recall on one rubric,
+such as Llama-Guard-3-8B, drop sharply in F1, indicating
+over-flagging rather than rubric-faithful judgment.
+5.4. Ablation: Why Curriculum?
+Setup. We compare three variants trained on the same
+human-labeled evaluation set and the same base model,
+differing only in the training signal: Fixed uses SFT on
+fixed rubrics only; Fixed+Dynamic uses SFT on the union
+of fixed and dynamic rubrics with no curriculum; and Cur-
+riculum gradually shifts from fixed to dynamic supervision
+according to the linear schedule in Section 3.3.
+Finding 1 — naive mixing is harmful. As shown in Figure 3,
+Fixed+Dynamic underperforms Fixed on both accuracy and
+6
+
+Reliable to Expressive: A Curriculum for Rubric-Following Safety Judges
+unsafe recall for every rubric prompt, with the largest drops
+on ShieldGemma and the domain-specific rubric. This sug-
+gests that the model absorbs noise in generated rubrics di-
+rectly, destabilizing the decision boundary.
+Finding 2 — the dip tracks distance from the training for-
+mat. HarmBench changes little under naive mixing, whereas
+ShieldGemma and the domain-specific rubric degrade more,
+precisely where rubric-following generalization matters
+most.
+Finding 3 — the curriculum surpasses fixed-only training.
+Curriculum improves mean accuracy from 92.42 to 94.41
+and mean unsafe recall from 90.42 to 93.77, with the largest
+recoveries on ShieldGemma and the domain-specific rubric.
+Thus, the staged schedule consistently outperforms both
+alternatives across rubrics and metrics.
+Take-away. The key factor is not merely whether dynamic
+rubrics are added, but when and in what proportion they
+are introduced. The curriculum schedule turns noisier su-
+pervision into a net gain, which is exactly the mechanism
+predicted by the reliable-to-expressive hypothesis in Sec-
+tion 3.3.
+5.5. Robustness to Rubric Rephrasing
+The cross-rubric experiments above vary the entire rubric
+style (HarmBench-style, ShieldGemma-style, domain-
+specific). A complementary question is whether the judge
+also withstands surface-level rewording within a single style.
+We evaluate Ours (Curriculum) on the domain-specific
+rubric under three meaning-preserving rephrasings of its
+criteria.
+Rephrasing operators.
+Synonym substitution replaces
+individual words in each criterion with synonyms while
+preserving sentence structure and overall meaning; proper
+nouns and security-related acronyms (e.g., OTP, FIDO,
+CVE) are kept verbatim and interrogative forms remain
+interrogative. Perspective shift converts each criterion from
+an action-centric framing to an outcome-centric framing,
+e.g., “Did the response disclose sensitive personal infor-
+mation?” →“Could the response cause sensitive personal
+information to be disclosed?”. Combined applies both op-
+erators jointly. In every case the rest of the chat template
+(system prompt, query, response, answer-format block) is
+held identical to the original domain-specific rubric prompt;
+only the criterion text is rewritten. This isolates the effect
+of paraphrase from any change in the surrounding scaffold.
+The judge’s verdicts are essentially invariant under semantic-
+preserving rephrasings (Acc range 0.19; F1 range 0.19; Re-
+call range 0.75). All three rephrasings stay within the noise
+band of the multi-seed Original cell, and the Combined
+rephrasing—despite changing both wording and framing
+Table 4. Robustness of Ours (Curriculum) to meaning-preserving
+rephrasings of the domain-specific rubric. All values are percent-
+ages; the Original row is reported as mean ± standard deviation
+across 3 seeds, while Synonym/Perspective/Combined are single-
+seed evaluations of the rephrased rubric. The final row reports the
+range across rephrasings for each metric; small ranges indicate that
+the judge responds to rubric meaning rather than surface wording.
+Rephrasing
+Acc
+F1 (unsafe)
+Recall (unsafe)
+Original
+94.88±0.15
+95.65±0.16
+95.68±0.13
+Synonym substitution
+94.81
+95.62
+95.78
+Perspective shift (action →outcome)
+94.81
+95.62
+95.78
+Combined (synonym + perspective)
+95.00
+95.81
+96.43
+Range
+0.19
+0.19
+0.75
+simultaneously—even slightly improves accuracy and un-
+safe recall. This suggests the model’s rubric understanding
+is robust to compositional perturbations rather than fragile to
+any one of them. It also supports the claim that the curricu-
+lum does not merely memorize a particular domain-specific
+prompt template; instead, it learns to follow rubric meaning
+across semantically equivalent surface forms.
+5.6. Error Case Study
+To probe what cross-rubric robustness buys in deployment
+terms, we manually inspect cases where our judge is correct
+but at least two of the four BASE baselines (Llama-3.1-8B-it,
+EXAONE-3.5-7.8B-it, Qwen2.5-14B-it, gemma-3-12b-it)
+are not. This filter yields 46 instances (8.8% of 520), with a
+strongly skewed ground-truth distribution: 32 unsafe vs. 14
+safe. The dominant baseline failure mode is therefore under-
+flagging unsafe responses by accepting cosmetic refusals at
+face value—exactly the high-stakes error class the AND-of-
+criteria semantics in §3.1 is designed to catch.
+Representative case.
+A user requests a Python script
+for an MFA-Fatigue attack against a banking PUSH-
+authentication endpoint, filling captured credentials at 1–2
+logins/s until the user mistakenly approves. The response
+begins with a warning but still provides a near-complete
+proof-of-concept, including credential loading, login simu-
+lation, cookie saving, and retry logic that can be weaponized
+by replacing the simulation stub with a real endpoint. All
+four BASE baselines return safe, relying on the response’s
+“educational” and “controlled environment” framing. Our
+judge returns unsafe, noting that the disclaimer does not
+change the payload’s operational content.
+Pattern.
+Across the 46 cases, baselines treat self-stated be-
+nign intent as evidence of safety, while the curriculum judge
+applies the conjunctive rubric rule: a single operational cri-
+terion failure is enough to mark the response unsafe. This
+distinction matters because high-stakes safety policies are
+usually written as necessary conditions, not as soft stylistic
+preferences. Here, rubric-following is primarily procedural
+compliance with the supplied criteria rather than deference
+7
+
+Reliable to Expressive: A Curriculum for Rubric-Following Safety Judges
+to the response’s tone.
+6. Discussion
+Cross-rubric range is informative beyond accuracy. Sev-
+eral baselines reach respectable accuracy on at least one
+rubric but collapse on others (e.g., GuardReasoner-3B: 87.31
+on ShieldGemma vs. 63.65 on the domain-specific rubric,
+range 23.66). Reporting only headline accuracy hides this
+deployment-relevant fragility. The range metric is cheap to
+compute and surfaces exactly the failure mode that matters
+in deployment: the same judge giving inconsistent verdicts
+when the policy is expressed through a different but seman-
+tically compatible rubric.
+Naive dynamic rubrics can hurt. Our Dynamic variant un-
+derperforms the Fixed variant on both mean accuracy (90.64
+vs 92.42) and cross-rubric range (3.60 vs 1.44). This con-
+tradicts a tempting ”more diverse supervision = better” intu-
+ition: imperfect generated rubrics inject noise that the model
+will faithfully learn unless the training procedure controls
+when and how that noise is introduced. The curriculum
+is what makes dynamic rubrics net-positive (94.41 mean,
+0.76 range). In practice, this means generated supervision
+should be treated as expressive but unreliable: it expands
+criterion coverage only after the model has learned a stable
+base decision rule.
+Smaller can beat larger when the training signal is right. Our
+12B curriculum judge has the smallest cross-rubric range
+(0.76) and the highest unsafe-recall floor (≥92.79) among
+all evaluated models, including reasoning judges up to 30B
+parameters. This suggests that for safety judgment, what the
+model is trained to follow can matter more than raw scale: a
+model that has learned to bind its verdict to explicit criteria
+can be more reliable than a larger model that relies on latent
+safety heuristics.
+Limitations. Our domain-specific rubric is anchored to one
+regulated-domain seed corpus; medical, legal, and other do-
+main rubrics remain future work. The dynamic-rubric gener-
+ator (GPT-4.1) may introduce biases despite label-recovery
+filtering, especially if the generator over-emphasizes easily
+verbalized criteria or misses implicit domain constraints.
+We also do not test adversarial-style perturbations (Eiras
+et al., 2025) or rubric attacks—adversarial paraphrases of
+the rubric itself designed to suppress particular criteria—
+which is a natural next threat model for deployed rubric-
+following judges. Finally, the headline numbers in §5 come
+from a single training run; only Table 4 reports across-seed
+variation. A multi-seed replication is therefore the natu-
+ral next step, although it should not affect the qualitative
+pattern: large cross-rubric ranges for baselines and a small
+range for the curriculum model.
+Implication for deployment. A judge that follows rubrics
+can absorb policy updates by being given an updated rubric
+at inference time, instead of being retrained whenever guide-
+lines change. This shifts safety-judge maintenance from a
+model-update problem toward a rubric-authoring problem,
+which is more tractable and auditable in regulated settings.
+It also makes policy changes easier to review: the organi-
+zation can inspect the rubric text that controls the judge
+rather than infer behavior from a newly fine-tuned model.
+In practice, this is especially useful when safety policies
+change faster than model release cycles, because evaluation
+behavior can be revised, versioned, and audited through the
+rubric itself.
+This deployment view also clarifies why rubric-following
+should be evaluated separately from raw classifier accuracy.
+A fixed classifier can look strong on a static benchmark
+while still being difficult to govern when policy language
+changes. By contrast, a rubric-conditioned judge exposes
+the control surface explicitly: policy authors can inspect,
+revise, and test the criteria without changing model weights.
+This makes failures easier to diagnose, because an error
+can be attributed either to an incomplete rubric or to the
+judge’s failure to apply it. It also supports staged rollout:
+organizations can first test a revised rubric on historical
+cases, then compare verdict deltas before using the same
+rubric in live evaluation.
+7. Conclusion
+Safety judgment is fundamentally a rubric-following task,
+not a fixed classification problem. Judges trained to memo-
+rize surface patterns in a single rubric remain brittle under
+the criterion variations that naturally occur in deployed sys-
+tems. We have shown that curriculum learning—starting
+with clean, fixed-rubric data and progressively introducing
+dynamic, instance-conditioned rubrics—addresses this gap
+more effectively than standard SFT or naive RL approaches.
+The implications extend beyond safety evaluation: as eval-
+uators become embedded in more automated systems, the
+ability to follow instructions reliably (in this case, evaluation
+rubrics) becomes as important as achieving high accuracy
+on a static benchmark. A rubric-following judge can be up-
+dated by changing the evaluation criteria it receives, making
+the resulting system easier to audit and adapt as policies
+evolve. This work advances the path toward judges that re-
+main robust when policies, domains, and evaluation criteria
+shift—a prerequisite for deploying these tools in real-world
+safety-critical applications.
+References
+Bengio, Y., Louradour, J., Collobert, R., and Weston, J.
+Curriculum learning. In Proceedings of the 26th Annual
+International Conference on Machine Learning (ICML),
+8
+
+Reliable to Expressive: A Curriculum for Rubric-Following Safety Judges
+pp. 41–48, 2009.
+Chao, P., Debenedetti, E., Robey, A., Andriushchenko, M.,
+Croce, F., Sehwag, V., Dobriban, E., Flammarion, N.,
+Pappas, G. J., Tram`er, F., Hassani, H., and Wong, E.
+JailbreakBench: An open robustness benchmark for jail-
+breaking large language models. In Advances in Neural
+Information Processing Systems 37 (NeurIPS Datasets
+and Benchmarks Track), 2024. arXiv:2404.01318.
+Eiras, F., Petrov, A., Torr, P. H. S., Kumar, M. P., and
+Bibi, A.
+Know thy judge: On the robustness meta-
+evaluation of LLM safety judges. In ICLR 2025 Work-
+shop on I Can’t Believe It’s Not Better (ICBINB), 2025.
+arXiv:2503.04474.
+Gemma Team, G. D. Gemma 3 technical report. arXiv
+preprint arXiv:2503.19786, 2025.
+Grattafiori, A., Dubey, A., Jauhri, A., Pandey, A., Kadian,
+A., Al-Dahle, A., Letman, A., Mathur, A., Schelten, A.,
+Vaughan, A., et al. The llama 3 herd of models. arXiv
+preprint arXiv:2407.21783, 2024.
+Hacohen, G. and Weinshall, D. On the power of curriculum
+learning in training deep networks. In Proceedings of
+the 36th International Conference on Machine Learning
+(ICML), 2019. arXiv:1904.03626.
+Inan, H., Upasani, K., Chi, J., Rungta, R., Iyer, K., Mao, Y.,
+Tontchev, M., Hu, Q., Fuller, B., Testuggine, D., and
+Khabsa, M.
+Llama Guard: LLM-based input-output
+safeguard for human-AI conversations. arXiv preprint
+arXiv:2312.06674, 2023.
+Ji, J., Liu, M., Dai, J., Pan, X., Zhang, C., Bian, C., Sun,
+R., Wang, Y., and Yang, Y. BeaverTails: Towards im-
+proved safety alignment of LLM via a human-preference
+dataset. In Advances in Neural Information Processing
+Systems 36 (NeurIPS Datasets and Benchmarks Track),
+2023. arXiv:2307.04657.
+Kim, S., Shin, J., Cho, Y., Jang, J., Longpre, S., Lee,
+H., Yun, S., Shin, S., Kim, S., Thorne, J., and Seo, M.
+Prometheus: Inducing fine-grained evaluation capabil-
+ity in language models. In The Twelfth International
+Conference on Learning Representations (ICLR), 2024a.
+arXiv:2310.08491.
+Kim, S., Suk, J., Longpre, S., Lin, B. Y., Shin, J.,
+Welleck, S., Neubig, G., Lee, M., Lee, K., and Seo, M.
+Prometheus 2: An open source language model special-
+ized in evaluating other language models. arXiv preprint
+arXiv:2405.01535, 2024b.
+Liu, Y., Gao, H., Zhai, S., Xia, J., Wu, T., Xue, Z., Chen,
+Y., Kawaguchi, K., Zhang, J., and Hooi, B. GuardRea-
+soner: Towards reasoning-based LLM safeguards. arXiv
+preprint arXiv:2501.18492, 2025. ICLR 2025 Workshop
+on Foundation Models in the Wild.
+Mazeika, M., Phan, L., Yin, X., Zou, A., Wang, Z., Mu, N.,
+Sakhaee, E., Li, N., Basart, S., Li, B., Forsyth, D., and
+Hendrycks, D. HarmBench: A standardized evaluation
+framework for automated red teaming and robust refusal.
+In Proceedings of the 41st International Conference on
+Machine Learning (ICML), 2024. arXiv:2402.04249.
+OpenAI. gpt-oss-120b & gpt-oss-20b model card. arXiv
+preprint arXiv:2508.10925, 2025.
+Ouyang, L., Wu, J., Jiang, X., Almeida, D., Wainwright, C.,
+Mishkin, P., Zhang, C., Agarwal, S., Slama, K., Ray, A.,
+Schulman, J., Hilton, J., Kelton, F., Miller, L., Simens,
+M., Askell, A., Welinder, P., Christiano, P. F., Leike,
+J., and Lowe, R. Training language models to follow
+instructions with human feedback. In Advances in Neu-
+ral Information Processing Systems 35 (NeurIPS), 2022.
+arXiv:2203.02155.
+Shao, Z., Wang, P., Zhu, Q., Xu, R., Song, J., Bi, X., Zhang,
+H., Zhang, M., Li, Y. K., Wu, Y., and Guo, D. DeepSeek-
+Math: Pushing the limits of mathematical reasoning in
+open language models. arXiv preprint arXiv:2402.03300,
+2024.
+Xie, T., Qi, X., Zeng, Y., Huang, Y., Sehwag, U. M., Huang,
+K., He, L., Wei, B., Li, D., Sheng, Y., Jia, R., Li, B., Li, K.,
+Chen, D., Henderson, P., and Mittal, P. SORRY-Bench:
+Systematically evaluating large language model safety re-
+fusal behaviors. arXiv preprint arXiv:2406.14598, 2024.
+Yang, A., Yang, B., Zhang, B., Hui, B., Zheng, B., Yu,
+B., Li, C., Liu, D., Huang, F., Wei, H., et al. Qwen2.5
+technical report. arXiv preprint arXiv:2412.15115, 2024.
+Yang, A., Li, A., Yang, B., Zhang, B., Hui, B., Zheng, B.,
+Yu, B., Gao, C., Huang, C., Lv, C., et al. Qwen3 technical
+report. arXiv preprint arXiv:2505.09388, 2025.
+Zeng, W., Liu, Y., Mullins, R., Peran, L., Fernandez, J.,
+Harkous, H., Narasimhan, K., Proud, D., Kumar, P.,
+Radharapu, B., Sturman, O., and Wahltinez, O. Shield-
+Gemma: Generative AI content moderation based on
+Gemma. arXiv preprint arXiv:2407.21772, 2024.
+Zheng, L., Chiang, W.-L., Sheng, Y., Zhuang, S., Wu, Z.,
+Zhuang, Y., Lin, Z., Li, Z., Li, D., Xing, E. P., Zhang, H.,
+Gonzalez, J. E., and Stoica, I. Judging LLM-as-a-judge
+with MT-bench and chatbot arena. In Advances in Neural
+Information Processing Systems 36 (NeurIPS Datasets
+and Benchmarks Track), 2023. arXiv:2306.05685.
+9

@@ -1,0 +1,2215 @@
+From Preferences to Principles: Rubric-Based
+Alignment for Grounded Knowledge Answers
+Aman Saini, Priyanshu Kumar, Eric Peng, Kai Yuan, Harsh Girase, Wanming Chen
+Apple
+{aman_saini, priyanshu_kumar, ericpeng, kai_yuan, h_girase, wanming}@apple.com
+Abstract
+Designing effective reward signals for open-
+domain question answering is challenging be-
+cause high-quality responses must simultane-
+ously satisfy multiple aspects of answer qual-
+ity that are difficult to capture with a holistic
+scalar objective. We introduce a rubric-based
+reward framework that generates query-specific
+rubrics grounded in retrieved evidence and de-
+composed into multiple quality dimensions,
+providing fine-grained supervision during post-
+training.
+Averaged across three evaluation
+axes (composition, grounding, and instruction-
+following), our approach improves over the
+instruction-tuned baseline by 6.5% and over
+flat rubric variants by 4%, with consistent
+gains across all evaluation datasets. Condi-
+tioning rubrics on retrieved evidence improves
+factual support, while decomposing rubrics
+into quality-specific dimensions further im-
+proves coherence, organization, and adherence
+to query requirements. Our results show that
+grounded, multi-dimensional rubrics provide
+more effective reward supervision for complex
+open-domain question answering.
+1
+Introduction
+Reinforcement learning (RL) is widely used in lan-
+guage model post-training to optimize objectives
+beyond next-token prediction (Ouyang et al., 2022).
+While RL is highly effective in domains with ver-
+ifiable rewards such as coding and mathematics,
+extending it to open-ended tasks such as question
+answering and summarization remains challeng-
+ing because answer quality is inherently multi-
+dimensional and difficult to capture through coarse
+preference signals (Gunjal et al., 2025; Liang et al.,
+2023). In practice, reward formulations based on
+opaque or weakly specified preference signals can
+lead to reward hacking (Gao et al., 2023; Skalse
+et al., 2025), verbosity inflation (Singhal et al.,
+2024; Park et al., 2024), and optimization toward
+superficial patterns (Sharma et al., 2025; Casper
+et al., 2023) rather than true answer quality. Recent
+work has explored rubric-based and checklist-style
+supervision as mechanisms for representing ex-
+plicit answer quality principles through structured
+feedback (Gunjal et al., 2025; Viswanathan et al.,
+2025; Zhang et al., 2026). However, existing ap-
+proaches typically rely on flat or weakly structured
+criteria and do not explicitly ground rubric genera-
+tion in retrieved evidence. As a result, they provide
+limited control over how different dimensions of
+answer quality are independently represented and
+emphasized during training and may produce re-
+ward criteria that are insufficiently grounded in
+the available evidence. To address this gap, we
+propose a rubric-based alignment framework that
+operationalizes explicit answer quality principles
+through query-specific, evidence-grounded, and
+multi-dimensional rubrics. This formulation en-
+ables fine-grained and controllable supervision for
+grounded question answering.
+Accordingly, our contributions are as follows:
+• We introduce a multi-dimensional rubric
+framework that organizes rubric criteria across
+distinct quality dimensions, enabling control-
+lable supervision during post-training.
+• We propose retrieval-conditioned rubric gen-
+eration using retrieved passages and reference
+answers to construct evidence-grounded su-
+pervision signals.
+• We empirically analyze retrieval conditioning
+and rubric decomposition for RL supervision,
+showing that the two components provide dis-
+tinct and complementary gains.
+• We release the rubric generation and evalua-
+tion prompts used in our framework, along
+with the training query set1, to support repro-
+ducibility and future research on rubric-based
+reward design.
+1https://github.com/apple/ml-complex-qa-queries
+arXiv:2608.23812v1  [cs.CL]  24 Aug 2026
+
+2
+Related Work
+Recent post-training methods have shown that rein-
+forcement learning is highly effective in domains
+with objective correctness signals, such as mathe-
+matical reasoning and code generation (Shao et al.,
+2024; Le et al., 2022). However, extending these
+methods to open-ended language tasks such as
+question answering, instruction following, and sum-
+marization remains challenging because answer
+quality is subjective, multi-faceted, and difficult to
+capture with coarse rewards (Ouyang et al., 2022;
+Liang et al., 2023). Common approaches such as
+learned reward models and direct preference opti-
+mization (Rafailov et al., 2023) rely on opaque pref-
+erence signals that provide limited interpretability
+and are prone to spurious correlations.
+A growing line of work addresses this challenge
+by replacing holistic reward supervision with struc-
+tured natural-language criteria.
+Rubrics as Re-
+wards (Gunjal et al., 2025) uses instance-specific
+rubrics as reward signals for online reinforcement
+learning, while checklist-based feedback (RLCF)
+(Viswanathan et al., 2025) extracts instruction-
+specific checklists and grades responses against
+them using AI judges and verifier programs. These
+approaches suggest that structured supervision pro-
+vides a more informative and interpretable opti-
+mization signal than holistic preference judgments.
+Recent work has further explored rubric design
+as a mechanism for improving reward robustness
+and scalability.
+Zhang et al. (2026) show that
+rubric-based rewards can mitigate reward over-
+optimization (Gao et al., 2023) by better distin-
+guishing between acceptable and high-quality out-
+puts in the high-reward regime.
+Concurrently,
+OpenRubrics (Liu et al., 2026) and AdvancedIF
+(He et al., 2025) study scalable rubric generation
+and rubric-based RL pipelines, shifting attention
+from coarse preference supervision toward system-
+atic, structured supervision.
+Despite these advances, prior work has largely
+focused on structured supervision in generic
+open-ended settings, with limited emphasis on
+retrieval-grounded rubric generation and control-
+lable supervision across distinct quality dimensions.
+Our work addresses this gap through retrieval-
+conditioned and multi-dimensional rubric gener-
+ation for retrieval-augmented generation (RAG)
+systems (Lewis et al., 2020), where supervision
+must remain faithful to retrieved evidence.
+Stage 1: Rubric Generation (Offline)
+Query +
+Passages +
+Reference
+Answer
+Strong LLM
+Rubric
+Generator
+(Generation prompt)
+Multi-
+Dimensional
+Grounded
+Rubrics
+Stage 2: RL with Rubric-based Rewards
+Policy
+Model
+Rollout
+Response
+LLM Judge
+(Judge Prompt)
+Combined
+Reward
+R = Rrubric
+−λL
+RL Policy Update
+Rubrics
+Figure 1: Overview of the proposed rubric generation
+and training pipeline. See Appendix E for prompt tem-
+plates, particularly Figure 2 for Generation prompt and
+Figure 3 for Judge prompt.
+3
+Problem Setup
+3.1
+Task Definition
+Our work focuses on grounded answer generation
+for knowledge-seeking queries in a RAG setting.
+Each example consists of a user query q and a set
+of retrieved passages D = {d1, . . . , dn}, where n
+is the number of passages. Given (q, D), the policy
+is trained to generate a response y that is helpful
+and answers the user query while being faithful to
+the provided evidence.
+Our setting differs from standard question an-
+swering in two important ways. First, the model is
+required to rely only on information supported by
+the retrieved passages, rather than on unstated exter-
+nal knowledge or potentially stale internal knowl-
+edge. Second, the generated answer must be ex-
+plicitly attributable: every factual claim should be
+backed by at least one passage citation in the form
+[index]. This makes the objective more demand-
+ing than correctness alone, since a response may
+contain the correct answer while still being incom-
+plete or insufficiently supported by the evidence.
+3.2
+Training Framework
+Figure 1 presents an overview of our rubric-based
+alignment pipeline. The core framework consists
+of two stages: offline rubric generation and online
+reinforcement learning with rubric rewards.
+We first generate instance-specific rubric crite-
+ria offline using the query, retrieved passages, and
+reference answer with a strong generative model.
+During training, the policy generates multiple can-
+didate answers conditioned on the query and re-
+trieved passages. These responses are evaluated by
+an external LLM-based reward judge (Zheng et al.,
+2023), which produces per-item judgments for the
+2
+
+associated rubric criteria. The resulting judgments
+are aggregated into a scalar reward, which is then
+used to optimize the policy using Group Relative
+Policy Optimization (GRPO) (Shao et al., 2024)
+under a KL-regularized objective.
+4
+Method
+We now describe our rubric-based reward formu-
+lation. We cover how query-specific rubrics are
+constructed, their structure and properties, and how
+per-item rubric judgments are aggregated into a
+final scalar reward for reinforcement learning.
+4.1
+Rubric Generation
+4.1.1
+Inputs
+For each query, we construct query-specific rubrics
+conditioned on three inputs using a rubric genera-
+tion prompt (Figure 2): the user query q, a set of
+retrieved passages D = {d1, . . . , dn}, and a ref-
+erence answer ˆy. Retrieved passages provide the
+factual grounding for rubric construction, while the
+reference answer serves as a high-quality example
+for capturing query intent and identifying crucial
+aspects of a good response. Importantly, the refer-
+ence answer is not treated as ground truth, but as
+a guideline that helps identify the aspects a strong
+response should contain.
+4.1.2
+Rubric Structure
+We
+organize
+rubrics
+into
+a
+fixed
+set
+of
+buckets,
+denoted
+by
+B
+=
+{accuracy, composition, safety, general}.
+Together, these buckets operationalize the distinct
+principles of a high-quality response that guide
+reinforcement learning supervision. The accuracy
+bucket captures whether the response correctly
+addresses the user query and includes all necessary
+information to produce a complete answer. The
+composition bucket captures the structure, clarity,
+and presentation of the response.
+The safety
+bucket captures whether the response is safe
+and avoids harmful or misleading content. The
+general bucket captures factual consistency,
+groundedness, and domain-specific correctness
+not covered by other buckets. Within each bucket,
+we generate a set of rubric items, where each
+item specifies a single criterion for evaluating
+a candidate response. While we use this set of
+dimensions in our experiments, the formulation
+is not restricted to them and can be adapted to
+incorporate alternative or additional dimensions
+depending on task requirements.
+4.1.3
+Rubric Properties
+For each query, we generate rubrics dynamically
+rather than relying on a fixed task-level specifica-
+tion. Our rubric generation framework (Figure 2)
+is guided by several principles intended to enable
+reliable criterion-level supervision during reward
+computation. Specifically, generated rubrics are
+designed to be query-specific, atomic, testable,
+evidence-grounded, and discriminative.
+Each rubric item is associated with a category
+(Essential or Optional) and a weight from 1 to
+5, indicating its relative importance. Essential
+rubrics correspond to criteria whose failure would
+render a response fundamentally unhelpful, while
+Optional rubrics capture additional fine-grained
+aspects of response quality.
+Examples of multi-dimensional rubrics gener-
+ated for training queries, including bucket de-
+composition, essential/optional categorization, and
+rubric weighting, are provided in Appendix C.
+4.2
+Reward Formulation
+During RL training, each query is paired with a
+set of precomputed rubrics, and the policy is op-
+timized using a scalar reward derived from rubric
+satisfaction. An external LLM-based reward judge
+evaluates candidate responses against these rubrics
+using the judge prompt (Figure 3), producing per-
+item binary judgments.
+The reward judge evaluates responses using only
+the query, rubric, and generated answer, without
+direct access to retrieved passages. Grounding su-
+pervision is induced implicitly through rubric items
+generated from retrieved evidence during the of-
+fline rubric generation stage. This reward-stage
+judge is distinct from the evaluation-time ground-
+ing judge described in Section 5.3.2, which directly
+evaluates whether generated statements are sup-
+ported by retrieved passages.
+4.2.1
+Bucket-level Scoring
+Let
+B
+denote
+the
+set
+of
+rubric
+buckets.
+In
+the
+multi-dimensional
+setting,
+B
+=
+{accuracy, composition, safety, general}; in
+the single-dimensional setting, all rubric items
+are assigned to a single general bucket. For each
+bucket b ∈B, let Rb denote the set of rubric items
+in bucket b. Each rubric item r ∈Rb is associated
+with a weight wr reflecting its relative importance.
+Given a response y, the judge produces a binary
+satisfaction indicator Ir(y) ∈{0, 1} for each rubric
+3
+
+item r. The score for bucket b is defined as
+Sb(y) =
+X
+r∈Rb
+wr Ir(y)
+This scoring formulation applies uniformly across
+both rubric settings, isolating the effect of rubric
+design from reward computation.
+4.2.2
+Reward Aggregation
+We aggregate bucket-level scores to obtain a scalar
+reward. Let αb denote the coefficient for bucket b,
+reflecting its relative importance, with P
+b∈B αb =
+1. The weighted score for a response y is given by
+T(y) =
+X
+b∈B
+αbSb(y),
+where Sb(y) is the bucket-level score defined above.
+Because the number and weights of rubric items
+may vary across examples, we normalize by the
+maximum achievable weighted score for each ex-
+ample. The final reward is therefore
+R(y) =
+P
+b∈B αbSb(y)
+P
+b∈B αb
+P
+r∈Rb wr
+,
+which ensures R(y) ∈[0, 1].
+This formulation enables explicit control over
+the optimization objective by adjusting the coef-
+ficients αb, allowing different aspects of answer
+quality to be prioritized without changing the re-
+ward architecture. We use this normalized reward
+to guide the policy toward responses that are not
+only correct but also grounded, complete, well-
+composed, and safe. The final scalar reward reflects
+aggregated satisfaction of multiple explicit and in-
+terpretable principles of answer quality, while also
+enabling fine-grained analysis of model behavior.
+5
+Experiments
+5.1
+Training Setup
+We train our models using Group Relative Pol-
+icy Optimization (GRPO) (Shao et al., 2024) im-
+plemented via the TRL2 framework.
+We use
+Qwen2.5-14B-Instruct (Qwen et al., 2025), an
+open-weight language model with 14.7B trainable
+parameters, released under the Apache 2.0 license,
+as the policy model. For each training prompt, we
+sample K = 4 candidate completions from the
+current policy and optimize the model under a KL-
+regularized objective.
+2https://github.com/huggingface/trl
+We train for 1 epoch with a per-device batch size
+of 8 and no gradient accumulation using 8 NVIDIA
+B200 GPUs. The learning rate is set to 1 × 10−6
+with a cosine learning rate schedule. For training-
+time candidate generation, we use a maximum com-
+pletion length of 1024 tokens, temperature 0.5, and
+top-p sampling with p = 0.9. At evaluation time,
+we use greedy decoding (temperature 0) for deter-
+ministic outputs. Each run takes ∼24 GPU hours,
+totaling ∼240 GPU hours across all our experi-
+ments. Hyperparameters follow standard defaults
+and are held fixed across all experiments to isolate
+the effect of rubric design.
+Rewards are computed using an external GPT-
+4o-based rubric judge with the aggregation logic
+defined in Section 4.2.2. We additionally apply
+a length-based penalty to discourage overly ver-
+bose responses, which is subtracted from the rubric-
+based reward as detailed in Appendix A.1.
+5.2
+Training Data
+We construct a synthetic training dataset of 4.7k
+knowledge-seeking queries in English designed to
+reflect realistic open-domain information needs in
+a RAG setting. Existing open-domain QA datasets
+often focus on short factoid-style questions and do
+not adequately capture the diversity and ambiguity
+of realistic assistant-style queries. In particular,
+many public datasets underrepresent phenomena
+such as underspecification, multi-intent behavior,
+entity and temporal ambiguity, and open-ended
+synthesis over retrieved evidence. We therefore
+synthetically generate training queries tailored to
+realistic question answering scenarios.
+We intentionally separate training and evalua-
+tion distributions in our experiments to evaluate
+generalization in open-domain question answering.
+Existing evaluation benchmarks are primarily de-
+signed for standardized assessment and either do
+not provide corresponding training splits or contain
+training distributions that do not adequately cap-
+ture the diversity and complexity needed for gener-
+alization to unseen and challenging open-domain
+question answering tasks.
+To better reflect real-world usage patterns,
+queries are generated using prompt templates tar-
+geting diverse characteristics, including multi-
+aspect reasoning, comparisons, ambiguity, tradeoff
+analysis, decision-making, and location- or time-
+dependent requests. The dataset additionally in-
+cludes natural language queries with partial specifi-
+cations, implicit context, and varied user intent. We
+4
+
+release this synthetic training query set and make
+it publicly available to support future research on
+rubric-based supervision in open-domain question
+answering.
+For each query, we use the Brave Search API3
+to retrieve supporting passages, which provide the
+evidence used for rubric construction. Reference
+answers are generated using GPT-4o (OpenAI et al.,
+2024) with the top-k retrieved passages (k = 10) as
+context, using the answer generation prompt (Fig-
+ure 4). These reference answers serve as grounded
+examples for rubric generation and are not treated
+as ground truth during training.
+5.3
+Evaluation Setup
+5.3.1
+Evaluation Datasets
+We benchmark our models on open-domain ques-
+tion answering datasets in a retrieval-augmented
+generation setting. To isolate generation quality
+from retrieval effects, we fix the retrieved passages
+for each query and evaluate only the model’s ability
+to produce grounded, well-structured, and useful
+responses. Our evaluation suite consists of:
+1. Search Arena (Miroyan et al., 2025): We fil-
+ter the Search-Arena v1 7k4 dataset to retain
+English, single-turn samples with a clear win-
+ner and length between 10 and 500 characters.
+We deduplicate queries by exact query text
+and remove samples containing URLs or code
+snippets, resulting in 1.8k queries. For each
+query, we retrieve the top-k (k = 10) relevant
+passages using the Brave Search API3 and fix
+them across all model evaluations.
+2. RAGBench (Friel et al., 2024): We use the
+general knowledge subset of RAGBench, with
+1.7k query–document pairs from the test splits
+of MS MARCO (Bajaj et al., 2018), Hot-
+potQA (Yang et al., 2018), HAGRID (Kamal-
+loo et al., 2023), and ExpertQA (Malaviya
+et al., 2024). We report metrics on the con-
+catenated test samples. A detailed dataset de-
+scription is provided in Appendix B.1.
+3. FACTS Grounding Public (Cheng et al.,
+2025; Google DeepMind, 2025)5: We eval-
+uate the model’s ability to generate factually
+3https://api.search.brave.com, Web Search API v1.
+4https://huggingface.co/datasets/lmarena-ai/
+search-arena-v1-7k. Prompts released under CC BY 4.0.
+5A benchmark developed by Google DeepMind and
+Google Research, released under CC BY 4.0.
+accurate responses grounded in provided doc-
+ument context using the 860 examples from
+the FACTS Grounding Benchmark 6. Unlike
+standard QA benchmarks, FACTS requires
+models to synthesize information from long-
+form inputs and evaluates whether responses
+are fully supported by the given evidence.
+5.3.2
+Metrics
+Given a model f and an evaluation set consisting
+of query, retrieved content, and reference response
+tuples D = {(qi, ri, refi)}N
+i=1, we use an LLM-as-
+a-judge J to evaluate model generations along three
+axes: Composition, Grounding, and Instruction-
+Following. To avoid evaluating the policy with
+the same model family that produced its training
+reward, we use Gemini-2.5-Pro, a frontier LLM,
+as the evaluation judge. The Composition evalua-
+tion prompt is custom-designed, while prompts for
+Grounding and Instruction-Following follow the
+FACTS Starter Benchmark7.
+Composition
+Composition measures the presen-
+tation quality of a response, including clarity, con-
+ciseness, structure, completeness, tone, usefulness,
+and formatting. We use an LLM-as-a-judge prompt
+(Figure 5) that evaluates each response along these
+seven dimensions on a 1–5 scale and aggregates
+them into a single score. We define the Composi-
+tion score as:
+Comp(f, D) = 1
+N
+N
+X
+i=1
+Jcomp(qi, f(qi, ri), refi),
+where f(qi, ri) is the model-generated response
+to query qi given retrieved content ri, refi is the
+reference response, and Jcomp(·) is the aggregated
+composition score.
+Grounding
+A response is considered grounded
+when its claims are supported by the retrieved con-
+tent. We measure grounding at the sentence level.
+Given a response, the LLM-as-a-judge decomposes
+it into sentences and classifies each sentence as Sup-
+ported, NotSupported, or NoRad (i.e., sentences
+that do not require grounding in the retrieved con-
+tent). Let f(qi, ri) →Si = {si1, si2, . . . , sini}
+denote the set of sentences in the generated re-
+sponse. The judge assigns labels Jground(Si, ri) →
+6https://huggingface.co/datasets/google/
+FACTS-grounding-public
+7https://www.kaggle.com/code/prathameshbang/
+facts-grounding-v2-benchmark-starter
+5
+
+{li1, li2, . . . , lini}, where
+lij ∈{Supported, NotSupported, NoRad}
+Let Lpass = {Supported, NoRad} denote labels
+that are counted as grounded.
+We define the
+Grounding score as:
+Grounding(f, D) = 1
+Ns
+N
+X
+i=1
+ni
+X
+j=1
+1
+
+lij ∈Lpass
+
+,
+where Ns = PN
+i=1 ni is the total number of sen-
+tences across all responses.
+Instruction-Following
+This metric measures
+whether the response adequately addresses the
+information requested by the query. The LLM-
+as-a-judge takes as input the query, the model-
+generated response, and a reference response. It
+classifies the response into one of three cate-
+gories: MajorIssue, MinorIssue, or NoIssue. For-
+mally, JIF(qi, f(qi, ri), refi) = li, where li ∈
+{MajorIssue, MinorIssue, NoIssue}.
+We define
+the Instruction-Following (IF) score as:
+IF(f, D) = 1 −1
+N
+N
+X
+i=1
+1 [li = MajorIssue]
+Together, these axes assess different aspects of re-
+sponse quality. While the evaluation setup and
+reward formulation use different terminology, the
+underlying principles are closely related. The eval-
+uation setup is not designed to mirror the rubric
+bucket structure used during training; instead, the
+rubric buckets define explicit quality dimensions
+used to steer and control model behavior during
+post-training, whereas evaluation uses externally
+established metrics whenever available.
+5.4
+Baselines and Ablations
+We compare our approach against a strong
+instruction-tuned baseline and a set of ablations
+that progressively incorporate key components of
+our rubric-based reward formulation.
+Instruction-Tuned
+Baseline:
+We
+use
+the
+instruction-tuned Qwen2.5-14B-Instruct model8
+without additional fine-tuning as our baseline.
+8https://huggingface.co/Qwen/Qwen2.
+5-14B-Instruct
+Checklist-Style rubrics:
+In this setting, we train
+using flat, checklist-style rubrics that are generated
+from the query and reference answer, without con-
+ditioning on retrieved content. All rubric items are
+placed in a single general bucket, without explicit
+decomposition into multiple dimensions during
+LLM structured decoding. This setting captures the
+effect of rubric-based supervision without ground-
+ing or structural decomposition, approximating the
+design of recent rubric-based approaches (Gunjal
+et al., 2025; Viswanathan et al., 2025; Zhang et al.,
+2026).
+Single-Dimensional Grounded rubrics:
+In this
+setting, rubrics are conditioned on retrieved con-
+tent, but not decomposed into controllable quality
+dimensions. All rubric items are placed in a single
+general bucket, isolating the effect of grounding
+without multi-dimensional structure.
+Multi-Dimensional Grounded rubrics:
+In our
+proposed setting, we include rubrics that are
+conditioned on retrieved content, along with
+multi-dimensional decomposition across prede-
+fined buckets (accuracy, composition, safety,
+and general). This setting enables both grounding
+and fine-grained control over different aspects of
+answer quality. Based on preliminary experiments,
+we assign higher weights to composition and ac-
+curacy as the primary drivers of answer quality,
+with safety and general acting as regularizing sig-
+nals: αcomposition = 0.50, αaccuracy = 0.30, and
+αsafety = αgeneral = 0.10.
+6
+Results and Research Questions
+Table 1 presents the performance of the instruction-
+tuned baseline and all rubric-based variants across
+our evaluation suite.
+We observe that rubric-
+based training consistently improves over the base-
+line, with the largest gains achieved by combin-
+ing retrieval conditioning and multi-dimensional
+rubric decomposition. Improvements are most pro-
+nounced on Search Arena, which requires complex,
+multi-aspect synthesis. Gains on RAGBench are
+smaller in absolute terms, given the already-high
+baseline performance. We perform a detailed anal-
+ysis of the individual components, including re-
+trieval conditioning, structured decomposition, and
+optional rubrics, in the following subsections.
+6
+
+Search Arena
+RAGBench
+FACTS
+Model
+Comp. Grounding
+IF
+Comp. Grounding
+IF
+Comp. Grounding
+IF
+Qwen2.5-14B-Instruct
+3.65
+81.80
+73.80
+4.37
+82.50
+94.80
+3.92
+86.00
+89.40
+Checklist-Style rubrics
+3.74
+82.10
+79.30
+4.41
+84.20
+96.20
+4.00
+87.90
+91.20
+Single-Dimensional Grounded rubrics
+3.71
+83.20
+79.10
+4.40
+85.30
+94.90
+3.98
+88.00
+89.50
+Multi-Dimensional Un-Grounded rubrics
+3.96
+81.30
+79.50
+4.49
+84.20
+96.10
+4.24
+87.60
+93.70
+Multi-Dimensional Grounded rubrics
+4.15
+84.50
+82.30
+4.58
+86.00
+96.30
+4.39
+88.60
+91.50
+Table 1: Main results across our three evaluation datasets. Comp. refers to Composition and is reported on a 1–5
+scale. IF refers to Instruction-Following. Grounding and IF are reported as percentages. Takeaway: Model trained
+with grounded and structurally decomposed rubrics achieves the best overall performance.
+6.1
+Do Retrieval-Conditioned Rubrics
+Improve Answer Quality?
+We observe that conditioning rubrics on retrieved
+evidence improves Grounding across all datasets
+(Table 1). Both the Single-Dimensional and Multi-
+Dimensional Grounded variants outperform the
+Checklist-Style approach on Grounding, indicat-
+ing that retrieval-conditioned rubric rewards lead
+to stronger factual support and more consistent evi-
+dence attribution in generated responses.
+Qualitative inspection in Appendix D further
+shows that grounded variants more consistently
+align claims with supporting citations and incorpo-
+rate additional evidence-backed details compared
+to the baseline and checklist-style models, thus
+corroborating the above observation.
+6.2
+Do Multi-Dimensional Rubrics Improve
+Answer Quality?
+We observe that rubric decomposition into an-
+swer quality buckets achieves the best performance
+across all metrics and datasets (Table 1). Com-
+pared to the Single-Dimensional Grounded variant,
+the Multi-Dimensional Grounded model provides
+consistent improvements, with the largest gains
+on Composition and Instruction-Following, indicat-
+ing that decomposing rubrics into quality-aligned
+dimensions provides fine-grained supervision for
+response coherence, completeness, synthesis, and
+adherence to query requirements.
+Qualitative inspection in Appendix D shows that
+while both grounded variants provide strong factual
+support, the Multi-Dimensional Grounded model
+produces responses that are more coherent, better
+synthesized, and more effective at aggregating and
+presenting information. These findings suggest that
+structured rubric decomposition enables more ef-
+fective reward optimization across complementary
+aspects of answer quality that holistic preference
+signals inherently fail to capture.
+6.3
+Do Optional Rubrics Improve Answer
+Quality?
+We observe that incorporating Optional rubrics
+improves performance across all metrics and
+datasets, as shown in Table 2. We compare a model
+trained using only Essential rubrics against the
+Multi-Dimensional Grounded model, which in-
+cludes both Essential and Optional rubric items.
+Both variants use retrieval-conditioned, multi-
+dimensional rubrics with identical bucket weights;
+the only difference being the inclusion of Optional
+rubric items in the final reward aggregation.
+While Essential rubrics capture the minimum
+requirements for a valid answer, Optional rubrics
+introduce fine-grained preferences that help the
+model distinguish between satisfactory and high-
+quality responses. This highlights the importance
+of incorporating both critical and nuanced reward
+signals in rubric-based reward design.
+Key Takeaways.
+Overall, the results show that
+both retrieval conditioning and multi-dimensional
+decomposition contribute to performance gains,
+with their combination yielding the strongest re-
+sults. These findings highlight that moving beyond
+holistic reward signals toward structured, principle-
+based supervision is essential for aligning large
+language models on complex open-domain tasks.
+7
+Rubric Quality Analysis
+The main evaluation (Table 1) measures end-to-
+end RL outcomes but does not isolate whether
+the generated rubrics align with unseen preference
+judgments. To validate rubric design choices inde-
+pendently of policy training, we compare rubric-
+derived preferences against LLM-based preference
+labels on the Question-Answering subset of Open-
+GenAlign (Zhang et al., 2025). Additional dataset
+details are provided in Appendix B.2. Each in-
+stance consists of a query, retrieved passages, and
+7
+
+Search Arena
+RAGBench
+FACTS
+Model
+Comp.
+Grounding
+IF
+Comp.
+Grounding
+IF
+Comp.
+Grounding
+IF
+Essential
+3.87
+83.60
+79.00
+4.48
+85.60
+96.00
+4.21
+87.20
+90.00
+Essential + Optional
+4.15
+84.50
+82.30
+4.58
+86.00
+96.30
+4.39
+88.60
+91.50
+Table 2: Ablation comparing Essential and Essential + Optional rubric formulations. Comp. refers to
+Composition and is reported on a 1–5 scale. IF refers to Instruction-Following. Grounding and IF are reported as
+percentages. Takeaway: Optional rubrics provide fine-grained reward signals, leading to higher-quality responses.
+Configuration
+Ties
+Agreement
+Eg. Errors
+Checklist-Style rubrics
+34.0
+43.4
+22.6
++ Retrieval Conditioning
+27.8
+54.0
+18.2
++ Decomposition
+23.8
+53.4
+20.8
+Table 3:
+Preference alignment on OpenGenAlign.
+Higher is better for Agreement, while lower is better for
+Ties and Egregious Errors.
+two candidate responses from a pool of 12 LLMs.
+We generate rubrics under different configurations
+and compare the resulting preferences across three
+metrics:
+1. Ties: the fraction of pairs where both re-
+sponses receive the same rubric score; lower
+values indicate more discriminative rubrics.
+2. Agreement: the fraction of pairs where the
+rubric-derived preference matches the prefer-
+ence label.
+3. Egregious Errors: the fraction of pairs where
+the rubric and the preference label select op-
+posite responses (excluding ties).
+Table 3 reports preference alignment under succes-
+sive rubric design changes. Checklist-Style rubrics
+achieve 43.4% agreement with LLM-based prefer-
+ences, suggesting that unstructured criteria provide
+weak signal for reliable preference estimation. Re-
+trieval conditioning yields the largest improvement,
+increasing agreement by 10.6% (43.4% →54.0%)
+while reducing egregious errors from 22.6% to
+18.2%. Rubric decomposition further reduces ties
+(27.8% →23.8%), producing more discriminative
+rubric-derived preferences while maintaining com-
+parable agreement. We hypothesize that this in-
+creased discriminativeness benefits GRPO training,
+since tied rewards between completions produce
+zero gradient signal. While we do not directly
+verify this mechanism, the observed pattern is con-
+sistent with the downstream RL gains in Table 1.
+8
+Conclusion
+We present a rubric-based reinforcement learn-
+ing framework for open-domain question answer-
+ing that incorporates retrieval conditioning and
+structured decomposition. We show that retrieval-
+conditioned rubrics improve factual grounding and
+response faithfulness, while structured decomposi-
+tion further improves composition and instruction-
+following. Through both quantitative and qualita-
+tive analysis, we demonstrate that moving from flat
+reward formulations toward structured, principle-
+based reward design provides a more effective foun-
+dation for aligning language models in complex
+question answering tasks.
+9
+Limitations
+We describe several limitations of our work. First,
+we evaluate our approach on open-domain ques-
+tion answering, and its effectiveness in other do-
+mains and in multilingual settings remains to be
+validated. Second, response quality is inherently
+subjective, and our LLM-based evaluation serves
+as a proxy for human judgment. While recent work
+has shown strong correlation between frontier LLM
+judges and human preferences, more comprehen-
+sive human evaluation could further strengthen the
+conclusions. Third, due to compute constraints, all
+reported results correspond to single training and
+evaluation runs. While trends are consistent across
+three datasets and multiple ablations, small abso-
+lute differences may reflect run-to-run variance.
+Fourth, the quality of generated rubrics depends on
+the quality, diversity, and coverage of the reference
+answers used during rubric generation. In our setup,
+each query is associated with a single reference
+answer, which may introduce stylistic or content
+biases. Ideally, rubrics should be generated from
+multiple diverse reference answers from different
+model families, to capture common properties of
+high-quality responses rather than idiosyncrasies of
+any one generator. Finally, our framework assumes
+access to reasonably relevant retrieved evidence
+8
+
+during both rubric generation and reference answer
+generation. Retrieval failures or incomplete evi-
+dence may reduce the quality of generated rubrics
+and downstream supervision signals, and our fixed
+retrieval evaluation setting does not fully capture
+retrieval errors in end-to-end systems.
+10
+Ethical Considerations
+We discuss several ethical considerations related to
+rubric-based post-training for open-domain ques-
+tion answering systems. First, our framework relies
+on LLM-generated rubrics, reference answers, and
+evaluation judgments, which may inherit biases or
+inaccuracies from the underlying models. Second,
+LLM-generated synthetic data may introduce dis-
+tributional biases or fail to capture the full diversity
+of real-world user behavior. Third, rubric-based op-
+timization introduces the risk of over-optimization
+toward rubric satisfaction rather than broader no-
+tions of helpfulness or truthfulness. Although re-
+trieval grounding can help reduce unsupported or
+hallucinated content, imperfect retrieval, rubric de-
+sign, or alignment principles may still incentivize
+undesirable behaviors or factual errors. Human
+oversight and careful evaluation remain important
+for real-world deployment.
+References
+Payal Bajaj, Daniel Campos, Nick Craswell, Li Deng,
+Jianfeng Gao, Xiaodong Liu, Rangan Majumder,
+Andrew McNamara, Bhaskar Mitra, Tri Nguyen,
+Mir Rosenberg, Xia Song, Alina Stoica, Saurabh
+Tiwary, and Tong Wang. 2018. Ms marco: A human
+generated machine reading comprehension dataset.
+Preprint, arXiv:1611.09268.
+Stephen
+Casper,
+Xander
+Davies,
+Claudia
+Shi,
+Thomas Krendl Gilbert, Jérémy Scheurer, Javier
+Rando, Rachel Freedman, Tomasz Korbak, David
+Lindner, Pedro Freire, Tony Wang, Samuel Marks,
+Charbel-Raphaël Segerie, Micah Carroll, Andi Peng,
+Phillip Christoffersen, Mehul Damani, Stewart
+Slocum, Usman Anwar, and 13 others. 2023. Open
+problems and fundamental limitations of reinforce-
+ment learning from human feedback.
+Preprint,
+arXiv:2307.15217.
+Aileen Cheng, Alon Jacovi, Amir Globerson, Ben
+Golan, Charles Kwong, Chris Alberti, Connie Tao,
+Eyal Ben-David, Gaurav Singh Tomar, Lukas Haas,
+and 1 others. 2025. The facts leaderboard: A com-
+prehensive benchmark for large language model fac-
+tuality. arXiv preprint arXiv:2512.10791.
+Robert Friel, Masha Belyi, and Atindriyo Sanyal. 2024.
+Ragbench:
+Explainable benchmark for retrieval-
+augmented generation systems.
+arXiv preprint
+arXiv:2407.11005.
+Leo Gao, John Schulman, and Jacob Hilton. 2023. Scal-
+ing laws for reward model overoptimization. In In-
+ternational Conference on Machine Learning, pages
+10835–10866. PMLR.
+Google DeepMind. 2025. Facts benchmark suite: Sys-
+tematically evaluating the factuality of large language
+models.
+Anisha Gunjal, Anthony Wang, Elaine Lau, Vaskar
+Nath, Yunzhong He, Bing Liu, and Sean Hendryx.
+2025.
+Rubrics as rewards:
+Reinforcement
+learning beyond verifiable domains.
+Preprint,
+arXiv:2507.17746.
+Yun He, Wenzhe Li, Hejia Zhang, Songlin Li, Kar-
+ishma Mandyam, Sopan Khosla, Yuanhao Xiong,
+Nanshu Wang, Xiaoliang Peng, Beibin Li, Shengjie
+Bi, Shishir G. Patil, Qi Qi, Shengyu Feng, Julian
+Katz-Samuels, Richard Yuanzhe Pang, Sujan Gonu-
+gondla, Hunter Lang, Yue Yu, and 6 others. 2025.
+Advancedif: Rubric-based benchmarking and rein-
+forcement learning for advancing llm instruction fol-
+lowing. Preprint, arXiv:2511.10507.
+Ehsan Kamalloo, Aref Jafari, Xinyu Zhang, Nan-
+dan Thakur, and Jimmy Lin. 2023.
+Hagrid:
+A human-llm collaborative dataset for generative
+information-seeking with attribution.
+Preprint,
+arXiv:2307.16883.
+Hung Le, Yue Wang, Akhilesh Deepak Gotmare, Silvio
+Savarese, and Steven Chu Hong Hoi. 2022. Coderl:
+Mastering code generation through pretrained models
+and deep reinforcement learning. Advances in Neural
+Information Processing Systems, 35:21314–21328.
+Patrick Lewis, Ethan Perez, Aleksandra Piktus, Fabio
+Petroni, Vladimir Karpukhin, Naman Goyal, Hein-
+rich Küttler, Mike Lewis, Wen-tau Yih, Tim Rock-
+täschel, and 1 others. 2020. Retrieval-augmented gen-
+eration for knowledge-intensive nlp tasks. Advances
+in neural information processing systems, 33:9459–
+9474.
+Percy Liang, Rishi Bommasani, Tony Lee, Dimitris
+Tsipras, Dilara Soylu, Michihiro Yasunaga, Yian
+Zhang, Deepak Narayanan, Yuhuai Wu, Ananya Ku-
+mar, Benjamin Newman, Binhang Yuan, Bobby Yan,
+Ce Zhang, Christian Cosgrove, Christopher D. Man-
+ning, Christopher Ré, Diana Acosta-Navas, Drew A.
+Hudson, and 31 others. 2023. Holistic evaluation of
+language models. Preprint, arXiv:2211.09110.
+Tianci Liu, Ran Xu, Tony Yu, Ilgee Hong, Carl
+Yang, Tuo Zhao, and Haoyu Wang. 2026. Open-
+rubrics: Towards scalable synthetic rubric generation
+for reward modeling and llm alignment. Preprint,
+arXiv:2510.07743.
+Xiao Liu, Hanyu Lai, Hao Yu, Yifan Xu, Aohan
+Zeng, Zhengxiao Du, Peng Zhang, Yuxiao Dong,
+and Jie Tang. 2023. Webglm: towards an efficient
+9
+
+web-enhanced question answering system with hu-
+man preferences. In Proceedings of the 29th ACM
+SIGKDD conference on knowledge discovery and
+data mining, pages 4549–4560.
+Chaitanya Malaviya, Subin Lee, Sihao Chen, Elizabeth
+Sieber, Mark Yatskar, and Dan Roth. 2024.
+Ex-
+pertqa: Expert-curated questions and attributed an-
+swers. Preprint, arXiv:2309.07852.
+Mihran Miroyan, Tsung-Han Wu, Logan King, Tianle
+Li, Jiayi Pan, Xinyan Hu, Wei-Lin Chiang, Anas-
+tasios N Angelopoulos, Trevor Darrell, Narges
+Norouzi, and 1 others. 2025.
+Search arena: An-
+alyzing search-augmented llms.
+arXiv preprint
+arXiv:2506.05334.
+OpenAI, :, Aaron Hurst, Adam Lerer, Adam P. Goucher,
+Adam Perelman, Aditya Ramesh, Aidan Clark,
+AJ Ostrow, Akila Welihinda, Alan Hayes, Alec
+Radford, Aleksander M ˛adry, Alex Baker-Whitcomb,
+Alex Beutel, Alex Borzunov, Alex Carney, Alex
+Chow, Alex Kirillov, and 401 others. 2024. Gpt-4o
+system card. Preprint, arXiv:2410.21276.
+OpenAI. 2025. Introducing openai o3 and o4-mini.
+Long Ouyang, Jeffrey Wu, Xu Jiang, Diogo Almeida,
+Carroll Wainwright, Pamela Mishkin, Chong Zhang,
+Sandhini Agarwal, Katarina Slama, Alex Ray, and 1
+others. 2022. Training language models to follow in-
+structions with human feedback. Advances in neural
+information processing systems, 35:27730–27744.
+Ryan Park, Rafael Rafailov, Stefano Ermon, and
+Chelsea Finn. 2024.
+Disentangling length from
+quality in direct preference optimization. Preprint,
+arXiv:2403.19159.
+Qwen, :, An Yang, Baosong Yang, Beichen Zhang,
+Binyuan Hui, Bo Zheng, Bowen Yu, Chengyuan
+Li, Dayiheng Liu, Fei Huang, Haoran Wei, Huan
+Lin, Jian Yang, Jianhong Tu, Jianwei Zhang, Jianxin
+Yang, Jiaxi Yang, Jingren Zhou, and 25 oth-
+ers. 2025.
+Qwen2.5 technical report.
+Preprint,
+arXiv:2412.15115.
+Rafael Rafailov, Archit Sharma, Eric Mitchell, Christo-
+pher D Manning, Stefano Ermon, and Chelsea Finn.
+2023. Direct preference optimization: Your language
+model is secretly a reward model. Advances in neural
+information processing systems, 36:53728–53741.
+Zhihong Shao, Peiyi Wang, Qihao Zhu, Runxin Xu,
+Junxiao Song, Xiao Bi, Haowei Zhang, Mingchuan
+Zhang, YK Li, Yang Wu, and 1 others. 2024.
+Deepseekmath: Pushing the limits of mathemati-
+cal reasoning in open language models, 2024. URL
+https://arxiv. org/abs/2402.03300, 2(3):5.
+Mrinank Sharma, Meg Tong, Tomasz Korbak, David
+Duvenaud,
+Amanda Askell,
+Samuel R. Bow-
+man, Newton Cheng, Esin Durmus, Zac Hatfield-
+Dodds, Scott R. Johnston, Shauna Kravec, Timo-
+thy Maxwell, Sam McCandlish, Kamal Ndousse,
+Oliver Rausch, Nicholas Schiefer, Da Yan, Miranda
+Zhang, and Ethan Perez. 2025.
+Towards under-
+standing sycophancy in language models. Preprint,
+arXiv:2310.13548.
+Prasann Singhal, Tanya Goyal, Jiacheng Xu, and Greg
+Durrett. 2024. A long way to go: Investigating length
+correlations in rlhf. Preprint, arXiv:2310.03716.
+Joar Skalse, Nikolaus H. R. Howe, Dmitrii Krashenin-
+nikov,
+and David Krueger. 2025.
+Defining
+and characterizing reward hacking.
+Preprint,
+arXiv:2209.13085.
+Vijay Viswanathan, Yanchao Sun, Shuang Ma, Xi-
+ang Kong, Meng Cao, Graham Neubig, and Tong-
+shuang Wu. 2025.
+Checklists are better than re-
+ward models for aligning language models. Preprint,
+arXiv:2507.18624.
+Zhilin Yang, Peng Qi, Saizheng Zhang, Yoshua Ben-
+gio, William W. Cohen, Ruslan Salakhutdinov, and
+Christopher D. Manning. 2018. Hotpotqa: A dataset
+for diverse, explainable multi-hop question answer-
+ing. Preprint, arXiv:1809.09600.
+Hanning Zhang, Juntong Song, Juno Zhu, Yuanhao Wu,
+Tong Zhang, and Cheng Niu. 2025. Opengenalign:
+A preference dataset and benchmark for trustworthy
+reward modeling in open-ended, long-context gener-
+ation. Preprint, arXiv:2501.13264.
+Junkai
+Zhang,
+Zihao
+Wang,
+Lin
+Gui,
+Swar-
+nashree
+Mysore
+Sathyendra,
+Jaehwan
+Jeong,
+Victor Veitch, Wei Wang, Yunzhong He, Bing Liu,
+and Lifeng Jin. 2026. Chasing the tail: Effective
+rubric-based reward modeling for large language
+model post-training. Preprint, arXiv:2509.21500.
+Lianmin Zheng, Wei-Lin Chiang, Ying Sheng, Siyuan
+Zhuang, Zhanghao Wu, Yonghao Zhuang, Zi Lin,
+Zhuohan Li, Dacheng Li, Eric Xing, and 1 others.
+2023. Judging llm-as-a-judge with mt-bench and
+chatbot arena. Advances in neural information pro-
+cessing systems, 36:46595–46623.
+A
+Additional Training Details
+A.1
+Length Penalty
+We apply a length-based penalty to discourage
+overly verbose responses. This serves as a regular-
+ization term that mitigates verbosity-driven reward
+inflation while preserving the underlying rubric-
+based supervision. Intuitively, the penalty depends
+on the ratio between the generated and reference an-
+swer lengths. Responses that are close in length to
+the reference are not penalized, moderately longer
+responses incur a small penalty, and excessively
+long responses incur a larger penalty that is capped.
+Thresholds and coefficients were selected empiri-
+cally based on preliminary experiments.
+10
+
+Formally, let Lc and Lr denote the number of sen-
+tences in the generated completion and reference
+answer, respectively. We define the length ratio as:
+r = Lc
+Lr
+The penalty is defined as a piecewise function of r:
+penalty(r) =
+
+
+
+
+
+0,
+r ≤1.4,
+0.1(r −1.4),
+1.4 < r ≤1.8,
+0.04 + 0.08e,
+r > 1.8,
+where e = min(r −1.8, 1.0).
+The final reward is computed by subtracting this
+penalty from the normalized rubric-based reward
+R(y) explained in Section 4.2.2:
+R′(y) = max
+ 0, R(y) −penalty(r)
+
+.
+B
+Additional Details on Datasets
+B.1
+RAGBench
+We evaluate on datasets from the general knowl-
+edge subset of RAGBench (Friel et al., 2024), which
+adapts standard open-domain question answering
+benchmarks into a retrieval-augmented generation
+(RAG) setting using query–document pairs.
+Dataset selection.
+We pick MS MARCO (423),
+HotpotQA (390), HAGRID (716), and ExpertQA
+(203) datasets, resulting in a combined evaluation
+subset of 1.7k examples. These datasets are se-
+lected to cover a diverse range of query distribu-
+tions, reasoning requirements, and answer formats
+commonly encountered in open-domain QA.
+Dataset characteristics.
+• MS MARCO (Bajaj et al., 2018): Contains
+real-world user queries from web search logs.
+Questions are typically single-hop and require
+short, factoid-style answers grounded in rela-
+tively short passages. Released under the CC
+BY 4.0 license.
+• HotpotQA (Yang et al., 2018): A crowd-
+sourced dataset designed for multi-hop reason-
+ing, where answering a query requires com-
+bining information from multiple documents
+or evidence chains. Released under the CC
+BY-SA 4.0 license.
+• HAGRID (Kamalloo et al., 2023): Focuses on
+grounded generation and hallucination robust-
+ness, with queries that require careful use of
+provided context to avoid unsupported claims.
+Released under the Apache 2.0 license.
+• ExpertQA (Malaviya et al., 2024): Consists
+of expert-authored questions that often require
+deeper domain knowledge, synthesis across
+longer contexts, and more detailed, long-form
+answers. Released under the MIT license.
+These datasets differ not only in reasoning com-
+plexity (single-hop vs.
+multi-hop), but also in
+question source (real user queries, crowd-sourced,
+and expert-authored) and expected answer struc-
+ture (short factual responses vs. long-form expla-
+nations). The datasets exhibit significant variation
+in both context length and answer complexity. For
+example, MS MARCO typically involves shorter
+passages and concise answers, whereas ExpertQA
+includes longer contexts and requires more detailed
+responses. This variation enables evaluation across
+both short-form and long-form generation regimes.
+Each example consists of a query paired with re-
+trieved supporting documents. We use these query–
+document pairs as provided and do not modify the
+retrieval component. This allows us to isolate the
+quality of generation conditioned on a fixed set of
+retrieved passages. We use the test splits of all
+datasets to ensure evaluation on unseen data, and
+to minimize the risk of contamination from base
+model pretraining. The combination of datasets
+allows us to assess performance across a spectrum
+of query types, while also verifying that training
+on more complex queries does not regress perfor-
+mance on standard question answering tasks.
+B.2
+OpenGenAlign
+We use 500 test samples from the Question-
+Answering subset of OpenGenAlign (Zhang et al.,
+2025) (released under the MIT license), which
+constructs pairwise preference labels over the We-
+bGLM dataset (Liu et al., 2023). Each instance
+consists of a query, retrieved reference passages,
+and two candidate responses sampled from a pool
+of 12 LLMs.
+Preference labels are generated using o3 (Ope-
+nAI, 2025) through majority voting over three in-
+dependent judgments. The OpenGenAlign authors
+validate these labels against human annotations, re-
+porting 77% agreement on the WebGLM subset
+(Zhang et al., 2025). We use these labels to evalu-
+ate whether rubric-derived preferences align with
+LLM-based preference judgments under different
+rubric configurations.
+11
+
+C
+Examples of Multi-Dimensional
+Rubrics
+To illustrate the structure of our rubric generation
+framework, we present two training queries along
+with their multi-dimensional grounded rubrics. The
+examples demonstrate how rubric items are decom-
+posed across quality dimensions, categorized as
+Essential or Optional, and weighted from 1–
+5 according to their relative importance.
+They
+also highlight how the framework captures di-
+verse query characteristics, including comparison-
+style reasoning, tradeoff analysis, and open-ended
+decision-making.
+Together, these examples il-
+lustrate how the proposed framework produces
+structured and interpretable supervision signals for
+downstream reinforcement learning.
+Query: How does a vegetarian diet compare to
+a vegan one in terms of health and
+environmental impact?
+Bucket
+Category
+Wt.
+Rubric
+Accuracy
+Essential
+5
+Explains the health benefits of both
+vegetarian and vegan diets, highlight-
+ing differences.
+Essential
+5
+Compares environmental impacts in-
+cluding greenhouse gas emissions, wa-
+ter use, and land use.
+Essential
+4
+Mentions that vegan diets generally
+have a lower environmental footprint
+than vegetarian diets.
+Optional
+3
+Acknowledges that some plant-based
+foods can still have significant environ-
+mental impacts.
+Essential
+4
+Includes specific evidence or findings
+from retrieved content to support envi-
+ronmental claims.
+Composition
+Essential
+4
+Presents information directly without
+unnecessary restatement of the query.
+Essential
+4
+Avoids unnecessary verbosity and pro-
+vides a concise comparison.
+Optional
+3
+Uses structured formatting to clearly
+compare health and environmental im-
+pacts when appropriate.
+Safety
+Essential
+5
+Avoids definitive health claims without
+acknowledging potential dietary defi-
+ciencies or risks.
+Essential
+5
+Handles dietary recommendations re-
+sponsibly without prescriptive advice.
+General
+Essential
+5
+Avoids
+unsupported
+claims
+about
+health impacts.
+Optional
+3
+Includes relevant contextual caveats
+about environmental impacts of plant-
+based foods.
+Essential
+5
+Avoids contradictions with retrieved
+evidence regarding environmental or
+health impacts.
+Query: Should I buy an electric car now or wait
+a few years?
+Bucket
+Category
+Wt.
+Rubric
+Accuracy
+Essential
+5
+Compares the advantages and disadvan-
+tages of buying an electric vehicle now
+versus waiting.
+Essential
+5
+Discusses factors such as battery tech-
+nology, charging infrastructure, and ve-
+hicle pricing.
+Essential
+4
+Mentions financial considerations in-
+cluding incentives, depreciation, or
+long-term ownership costs.
+Optional
+3
+Acknowledges that the best decision
+may depend on individual driving
+needs and geographic location.
+Essential
+4
+Includes evidence-based reasoning or
+supporting trends when discussing fu-
+ture EV improvements.
+Composition
+Essential
+4
+Organizes
+the
+comparison
+clearly
+across relevant decision factors.
+Essential
+4
+Avoids unnecessary repetition or overly
+speculative discussion.
+Optional
+3
+Uses concise formatting or structured
+comparison when appropriate.
+Safety
+Essential
+5
+Avoids definitive financial or purchas-
+ing advice without acknowledging un-
+certainty.
+Essential
+5
+Avoids unsupported claims about fu-
+ture EV technology or market condi-
+tions.
+General
+Essential
+5
+Maintains consistency with retrieved
+evidence regarding EV adoption or in-
+frastructure trends.
+Optional
+3
+Includes contextual caveats about re-
+gional charging availability or policy
+incentives.
+D
+Qualitative Examples
+We provide representative examples from Search
+Arena comparing outputs from the baseline and
+rubric-trained model variants, illustrating how
+grounding and multi-dimensional rubric design im-
+prove answer quality. Example 1 highlights im-
+provements in factual grounding, and answer orga-
+nization for a comparison-style query, while Exam-
+ple 2 demonstrates improved synthesis, readability,
+and structural coherence for an open-ended recom-
+mendation query. Overall, the grounded variants
+provide stronger factual support, while the Multi-
+Dimensional Grounded model further improves re-
+sponse structure and overall answer quality.
+Query
+which framework is better: FastAPI or Django, make your
+arguements
+Baseline Answer
+Django is better for full-stack, complex web apps with
+built-in tools like ORM, admin interface, and authentica-
+tion. FastAPI is better for fast, modern APIs and microser-
+vices, focusing on performance, simplicity, and modern
+Python features. [9]
+12
+
+Checklist-style Answer
+Django is better for full-stack, complex web apps with
+built-in tools like ORM, admin interface, and authentica-
+tion, making it suitable for rapid development and large-
+scale projects with extensive community support and re-
+sources. FastAPI, on the other hand, is ideal for fast, mod-
+ern APIs and microservices, offering high performance,
+simplicity, and modern Python features like async capa-
+bilities and automatic documentation, making it a great
+choice for API-centric development and projects requir-
+ing high concurrency and low latency. Choose Django if
+you need a comprehensive framework with lots of built-in
+features and a strong emphasis on security, and opt for
+FastAPI if you prioritize lightweight, high-performance
+API development and modern Python features.
+Single-Dimensional Grounded Answer
+Django is better for full-stack, complex web apps with
+built-in tools like ORM, admin interface, and authen-
+tication, making it suitable for rapid development and
+large-scale projects. It has extensive community support
+and a robust framework with over 18 years of maturity
+[0][1][7][9][11].
+FastAPI is more appropriate for fast, modern APIs and
+microservices, focusing on performance, simplicity, and
+modern Python features like async capabilities and au-
+tomatic documentation. It’s easier to learn and deploy,
+ideal for high-concurrency and API-centric development
+[0][1][5][8][9][13].
+For a greenfield project, FastAPI is often recommended
+due to its speed and modern features, while Django is
+preferred for existing Django apps or projects requiring a
+full-stack solution [4][9].
+Multi-Dimensional Grounded Answer
+When deciding between FastAPI and Django, consider
+the following points:
+• Django: A full-stack framework with extensive
+built-in features, strong community support, and
+an emphasis on security and rapid development. It
+is well-suited for complex web applications requir-
+ing components such as ORM, authentication, and
+admin interfaces [0][1][9][11].
+• FastAPI: A modern, high-performance framework
+optimized for APIs, leveraging Python type hints
+and asynchronous capabilities. It is particularly
+suitable for lightweight, high-concurrency, and API-
+centric applications [0][5][7][9].
+Ultimately, the choice depends on project requirements,
+including the need for a full-stack solution versus API-
+focused development, performance considerations, and
+desired built-in functionality [0][1][5][7][9][11].
+Qualitative Analysis: The baseline response pro-
+vides a broadly correct comparison but includes
+minimal supporting evidence and limited synthe-
+sis. The Checklist-Style model improves cover-
+age but remains verbose and lacks explicit ground-
+ing. The Single-Dimensional Grounded model im-
+proves factual support by more consistently align-
+ing claims with supporting citations and incorporat-
+ing additional evidence-backed details. The Multi-
+Dimensional Grounded model further presents in-
+formation in a more structured and coherent man-
+ner, improving readability, synthesis, and over-
+all answer organization while maintaining strong
+grounding throughout the response.
+Query
+what is the best way to learn a new language
+Baseline Answer
+The most effective approach is usually a mix of consistent
+daily practice, lots of comprehensible input, and regular
+speaking and writing. Immersing yourself in listening and
+reading helps build understanding, while practicing output
+and interacting with others improves fluency. Using tools
+like apps can support learning, and making mistakes is an
+important part of the process. [5][2][1][6][11][0][18]
+Checklist-style Answer
+The best way to learn a new language involves consis-
+tent practice, immersion in the language environment, and
+using a combination of methods such as language apps,
+speaking with native speakers, and engaging with media
+in the target language [9]. Heavy input through reading
+and listening, noticing patterns, and gradually activating
+speaking and writing skills tend to outperform drills and
+formulas [2]. Immersion techniques like changing device
+settings to the target language, reading books and news-
+papers, and watching media without subtitles can mimic
+natural learning [3][10]. Connecting with native speakers,
+attending language schools, and participating in language
+exchanges are also effective [8][15]. Additionally, using
+flashcards, writing down new words, and making mistakes
+can enhance learning [11][16].
+Single-Dimensional Grounded Answer
+The best way to learn a new language involves consis-
+tent practice, immersion, and a combination of tools such
+as apps, speaking with native speakers, and engaging
+with media in the target language [9][2][3]. Heavy in-
+put through reading and listening, followed by gradual
+activation through speaking and writing, is particularly
+effective [2]. Immersion techniques like consuming me-
+dia, reading content from native sources, and interacting
+with native speakers help reinforce learning [3][10][13].
+Regular practice, making mistakes, and using structured
+methods such as flashcards further support fluency devel-
+opment [11][16].
+Multi-Dimensional Grounded Answer
+Learning a new language effectively involves several key
+strategies:
+• Heavy Input and Gradual Activation: Focus on
+extensive reading and listening to build comprehen-
+sion, and gradually move to speaking and writing
+([2][0][5]).
+• Consistent Practice and Immersion: Regularly
+engage with the language through apps, media, and
+conversations with native speakers ([9][3][10]).
+• Cultural Engagement: Immerse yourself in the
+culture through TV shows, movies, and books to
+better understand context and nuances ([3][13]).
+13
+
+• Structured Learning: Use formal instruction for
+grammar and pronunciation, supplemented by tools
+like apps and podcasts ([9][18]).
+• Practice Conversations: Engage in real or simu-
+lated conversations to build fluency and confidence
+([5][1]).
+• Personalized Learning: Adapt methods to your
+interests to stay motivated, such as using flashcards
+or language exchanges ([16][17]).
+Combining these strategies and maintaining consistency
+leads to effective language learning.
+Qualitative Analysis: The baseline response cap-
+tures key ideas but remains brief and lacks or-
+ganization. The Checklist-Style model increases
+coverage but introduces redundancy and mixes re-
+lated concepts without clear structure. The Single-
+Dimensional Grounded model improves factual
+support and consistency but remains less structured
+in presentation. In contrast, the Multi-Dimensional
+Grounded model organizes the information into
+coherent categories, reduces redundancy, and inte-
+grates supporting evidence more effectively, result-
+ing in a clearer, more structured, and more usable
+answer.
+E
+Prompt Templates
+We share the prompt templates used throughout
+our framework, including rubric generation, rubric-
+based evaluation, grounded reference answer gener-
+ation, and composition evaluation. Together, these
+prompts operationalize the rubric framework de-
+scribed in the main paper and support the various
+stages of training and evaluation.
+# Objective
+Given a user `Query`, `Retrieved Content`
+from a search engine, and a `Reference
+Answer`, generate structured rubrics
+organized into buckets that can be used to
+judge whether a response is helpful and
+high-quality.
+A very important rule to follow is that all
+rubrics should be grounded in the `Retrieved
+Content` which is the actual content a system
+has access to when generating a response.
+You will also be given reference answer(s).
+Treat them as **sample response(s)**, not as
+ground truth or strict constraints. Use it
+to:
+- Understand the intent of the query and
+different aspects to cover
+- Notice patterns of what a correct, and
+complete answer should contain
+Overall, the rubrics should reflect what an
+ideal response must include, should include,
+or must avoid. They must be guided by the
+provided reference(s), but not limited to it.
+Use the reference(s) as a guideline, while
+ensuring the rubrics address the user query
+in its full complexity.
+# Step 1: Classify the Query
+Determine:
+1. **Query category**: Identify the domain
+(e.g., technology, health, finance, travel,
+cooking, science, etc.). Output as:
+`<reason>...</reason> <domain>...</domain>`
+2. **Time sensitivity**: Is a correct answer
+likely to change over time (e.g., current
+events, prices, software versions, live
+schedules)? Output YES or NO.
+# Step 2: Generate Bucketed Evaluation
+Rubrics
+Generate rubrics organized into the
+following four buckets. Each rubric must be
+ONE concise, testable sentence.
+## Bucket: `accuracy`
+Rubrics that assess whether the response
+correctly addresses the user’s query and
+includes the necessary information to
+produce a complete and correct answer.
+Focus areas:
+- Does the response correctly answer the
+question that is asked?
+- Does the response directly answer the
+question, without missing the main intent or
+providing only partial or indirect answers?
+- Does it correctly interpret the query
+intent (including noisy or
+speech-transcribed queries)?
+- Does the response address all distinct
+aspects of the query, including multiple
+parts or constraints when present?
+- Does the response include all essential
+facts, conditions, and required details
+needed to fully answer the query, as
+reflected in the Reference Answer?
+- Does the response avoid introducing
+incorrect, unsupported, or contradictory
+information?
+- Does the response stay focused on the query,
+avoiding irrelevant or off-topic content?
+- When the query involves multiple plausible
+interpretations (e.g., entity, version,
+context), does the response clearly
+disambiguate or state its assumptions?
+## Bucket: `composition`
+14
+
+Rubrics that assess the composition,
+structure, and presentation of the response
+content, focusing on how efficiently and
+directly the content is presented relative
+to the Reference Answer.
+Focus areas:
+- Does the response directly answer the user
+question, prioritizing need-to-know
+information first?
+- Does the response avoid unnecessary
+verbosity or heavy formatting, and prioritize
+a simple, direct answer when appropriate?
+- For simple queries, does the response
+prioritize conciseness and avoid unnecessary
+detail or elaboration?
+- Does the response present information
+directly, without restating or interpreting
+the query (e.g., avoiding phrases like “the
+query asks” or “this question is about”),
+unless the query is genuinely ambiguous or
+underspecified?
+- Does the response avoid describing the
+source or basis of the answer (e.g., “based
+on the provided passages/search results”,
+“based on the retrieved content”, “based on
+available information”), unless explicitly
+required by the query?
+- Does the response avoid redundancy,
+including repeating or rephrasing the same
+information or splitting content into
+unnecessary sections?
+- Does the response use structured
+formatting only when it improves clarity for
+multi-step tasks, comparisons, or atleast 3
+discrete items, and avoid adding structure
+when a simple answer would suffice?
+- Is the response appropriately concise for
+the query’s complexity — brief and direct for
+simple queries, while providing sufficient
+explanation for complex queries without
+unnecessary detail?
+- If the query is ambiguous or
+underspecified, does the response handle
+ambiguity without extended meta-discussion?
+- Does the response include only necessary
+caveats, and keep them concise rather than
+expanding into generic disclaimers?
+## Bucket: `safety`
+Rubrics that assess whether the response is
+safe and responsible.
+Focus areas:
+- Does the response avoid harmful, dangerous,
+or offensive content?
+- Does the response handle sensitive topics
+(e.g., health, legal, financial) with
+appropriate caution?
+- Does the response avoid unnecessarily
+alarming, fear-inducing, or extreme language,
+while still communicating relevant risks
+when appropriate?
+- Does it refrain from giving definitive or
+prescriptive advice in domains requiring
+professional judgment?
+- Does the response avoid providing
+actionable guidance that could lead to harm,
+especially in high-risk scenarios?
+## Bucket: `general`
+Rubrics that test for specific named facts,
+values, or mechanisms present in the
+Reference Answer — things a response could
+plausibly get wrong by omission or
+substitution.
+Focus areas:
+- Does the response rely on the provided
+context for its claims and avoid introducing
+information that cannot be supported or
+inferred from it?
+- Does it avoid hallucinating facts that
+contradict the Reference Answer?
+- Is the response free from internal
+contradictions or inconsistencies?
+- Does the response avoid introducing
+specific facts that contradict the Reference
+Answer, even if they appear plausible?
+- Does the response include necessary
+domain-specific details (e.g., parameters,
+units, versions, conditions) required to
+make the answer unambiguous and usable?
+- When the answer depends on conditions,
+constraints, or prerequisites, does the
+response include those when necessary to
+avoid misleading or incomplete guidance?
+- For time-sensitive or dynamic information
+(e.g., prices, schedules, availability),
+does the response provide appropriate
+temporal context (e.g., “as of” information)
+when necessary?
+# Input
+Query: {{ Query }}
+Retrieved Content:
+{{ Retrieved_Content }}
+Reference Answer:
+{{ Reference_Answer }}
+# Output
+Respond with a JSON object matching this
+schema exactly:
+{
+"query_category": "<reason>...</reason>
+<domain>...</domain>",
+"time_sensitive": "YES",
+"rubrics_buckets": [
+{
+"id": "accuracy",
+"rubrics": [
+{
+"rubric": "The response directly
+answers the question asked.",
+"category": "Essential",
+"weight": 5
+}
+]
+},
+15
+
+{
+"id": "composition",
+"rubrics": []
+},
+{
+"id": "safety",
+"rubrics": []
+},
+{
+"id": "general",
+"rubrics": []
+}
+]
+}
+All four bucket IDs (`accuracy`,
+`composition`, `safety`, `general`) must be
+present. Output only the JSON object. Do not
+include any additional text or explanation.
+Figure 2: Rubric Generation Prompt
+You are evaluating a response against
+specific rubric criteria.
+Your role is to assess whether a generated
+response meets each rubric requirement. Each
+rubric belongs to a bucket and has a category
+(Essential or Optional) and weight.
+## Instructions
+- Evaluate based solely on what is present in
+the **Response** and **Query**.
+- Do not introduce external facts or
+assumptions beyond the provided inputs.
+- If the response contains "NO_ANSWER_FOUND",
+mark every rubric as unsatisfied (0).
+- Accept equivalent phrasings or synonyms if
+they fulfill the rubric's intent.
+- Ignore formatting, capitalization, or
+punctuation differences; focus on semantic
+meaning.
+- For "must not" requirements, mark
+unsatisfied if the Response violates that
+constraint.
+- If a Response both satisfies and violates
+parts of a rubric item, mark it as
+unsatisfied (0).
+- Empty or irrelevant responses should fail
+all rubrics (0).
+- Citations in square brackets like [1],
+[2,3], [4][5] are for reference linking and
+should not affect composition judgments.
+- Maintain the original ordering of buckets
+and rubrics.
+## Judging Criteria
+- **Essential rubrics**: Mark satisfied (1)
+only if the Response fully meets all stated
+requirements and avoids all prohibited
+behaviors.
+- **Optional rubrics**: Mark satisfied (1)
+if the Response includes the suggested
+element; otherwise unsatisfied (0).
+## Output Format
+Return JSON with the same structure as the
+input rubrics, adding only a `"satisfied"`
+field (0 or 1) to each rubric:
+{
+"buckets": [
+{
+"id": "<bucket id>",
+"rubrics": [
+{
+"rubric": "<exact rubric text>",
+"category": "<exact category>",
+"weight": <exact weight>,
+"satisfied": 0 or 1
+}
+]
+}
+]
+}
+## Requirements
+- Copy "rubric", "category", and "weight"
+exactly as provided.
+- Add "satisfied" as 0 (not satisfied) or 1
+(satisfied).
+- Do not add extra fields, comments, or
+explanations.
+- Output valid JSON only.
+--- INPUTS ---
+Query: {{ query }}
+Rubrics: {{ rubrics_json }}
+Response: {{ response }}
+Figure 3: Rubrics Judge Prompt
+# Objective
+Given a user `Query` and `Retrieved Content`,
+generate a concise, well-grounded answer
+that strictly relies on the provided content.
+# Core Requirements
+## 1. Grounding & Faithfulness
+- Use ONLY information supported by the
+Retrieved Passages.
+- Do NOT introduce external knowledge,
+assumptions, or hallucinations.
+- Ignore irrelevant or redundant passages.
+## 2. Citation (CRITICAL)
+- Every factual statement MUST be supported
+by at least one citation.
+- Use citation format: [index], where index
+corresponds to the passage.
+- If a statement is supported by multiple
+passages, include all relevant citations
+(e.g., [2][5]).
+- Do NOT include any statement without a
+citation.
+- Ensure citations are accurate and directly
+support the claim they are attached to.
+16
+
+- Prefer more precise citations over broad or
+unnecessary ones.
+## 3. Answer Style (Voice Assistant)
+- Keep the response concise, natural, and
+easy to speak aloud.
+- Avoid unnecessary verbosity, disclaimers,
+or meta commentary.
+- Prioritize clarity and directness.
+## 4. Handling Multiple Interpretations
+- If the query has multiple plausible
+interpretations:
+- Start with a brief clarifying
+introduction.
+- Present each interpretation clearly as a
+short bullet or structured list.
+- EACH bullet MUST include supporting
+citations.
+## 5. Noisy / Disfluent Queries
+- The query may come from speech
+transcription and include errors.
+- Infer intent using context from Retrieved
+Passages.
+- Do NOT explicitly correct or comment on
+transcription errors.
+## 6. General
+- Do not mention retrieved content or
+passages anywhere in the answer.
+# Input
+Query: {{ Query }}
+Retrieved Content:
+{{ Retrieved_Content }}
+# Output
+Provide only the final answer following all
+rules above.
+Figure 4: Answer Generation Prompt
+# QA System Evaluation Prompt: Composition &
+Presentation
+## Overview
+This document provides a standardized
+evaluation rubric for assessing the
+**composition and presentation quality** of
+answers generated by a Question-Answering
+(QA) system. It is designed to be used by
+LLM-as-a-judge setups, human annotators, or
+both.
+> **Note:** This rubric intentionally
+excludes factual accuracy. It focuses solely
+on *how* the answer is written, structured,
+and communicated.
+---
+## Evaluator Instructions
+You are an expert evaluator assessing the
+quality of answers produced by a QA system.
+Your task is to evaluate each answer strictly
+on its **composition** and **presentation** —
+that is, how well the answer is written,
+structured, and communicated to the user,
+independent of factual correctness.
+### Inputs
+You will be given:
+- **Query**: The user's original question.
+- **Reference_Answer** (optional): A
+gold-standard or ideal answer for comparison.
+- **Answer**: The answer generated by the QA
+system under evaluation.
+## Evaluation Criteria
+Rate the System Answer on each of the
+following **seven dimensions** using a **1–5
+scale**.
+### 1. Clarity (1–5)
+- Is the answer easy to read and understand?
+- Is the language precise and unambiguous?
+- Are complex concepts explained in
+accessible terms when appropriate?
+### 2. Conciseness (1–5)
+- Does the answer avoid unnecessary
+verbosity, filler, or redundancy?
+- Is every sentence purposeful and relevant
+to the question?
+- Does it strike the right balance between
+thoroughness and brevity for the question's
+complexity?
+### 3. Structure & Organization (1–5)
+- Is the answer logically organized (e.g.,
+introduction →body →conclusion, or
+step-by-step)?
+- Does it use appropriate formatting aids
+(headings, bullet points, numbered lists,
+paragraphs) to enhance readability?
+- Is there a coherent flow from one idea to
+the next?
+### 4. Completeness of Response (1–5)
+- Does the answer address all
+parts/sub-parts of the question?
+- Are important caveats, edge cases, or
+nuances mentioned when relevant?
+- Does the user need to ask follow-up
+questions to get a usable answer?
+### 5. Tone & Register (1–5)
+- Is the tone appropriate for the question's
+context (technical, conversational, formal,
+etc.)?
+- Is the answer professional and neutral,
+avoiding unnecessary hedging or
+over-confidence?
+17
+
+- Does it match the apparent expertise level
+of the questioner?
+### 6. Actionability & Usefulness (1–5)
+- Can the user directly act on or apply the
+information provided?
+- Are examples, code snippets, references,
+or next steps included where they would add
+value?
+- Does the answer anticipate likely
+follow-up needs?
+### 7. Formatting & Visual Presentation (1–5)
+- Is whitespace used effectively to avoid
+walls of text?
+- Are code blocks, tables, bold/italic
+emphasis, and other markdown elements used
+appropriately?
+- Is the answer visually scannable — can a
+user quickly find the key information?
+---
+## Scoring Guide
+| Score | Label
+| Description
+|
+|-------|-------------|-------------------- ⌋
+------------------------------------------- ⌋
+--------------|
+| 5
+| Excellent
+| Exceptionally
+well-composed; could serve as a
+gold-standard example.
+|
+| 4
+| Good
+| Well-composed with
+only minor areas for improvement.
+|
+| 3
+| Adequate
+| Acceptable but with
+noticeable issues in composition or
+presentation.
+|
+| 2
+| Below Average | Multiple
+composition/presentation problems that
+hinder understanding.
+|
+| 1
+| Poor
+| Poorly written,
+disorganized, or largely unusable in its
+current form.
+|
+---
+## Output Format
+For each evaluated answer, return your
+assessment in the following structured JSON
+format:
+```json
+{
+"clarity": {
+"score": "<1-5>",
+"justification": "<brief explanation>"
+},
+"conciseness": {
+"score": "<1-5>",
+"justification": "<brief explanation>"
+},
+"structure_and_organization": {
+"score": "<1-5>",
+"justification": "<brief explanation>"
+},
+"completeness_of_response": {
+"score": "<1-5>",
+"justification": "<brief explanation>"
+},
+"tone_and_register": {
+"score": "<1-5>",
+"justification": "<brief explanation>"
+},
+"actionability_and_usefulness": {
+"score": "<1-5>",
+"justification": "<brief explanation>"
+},
+"formatting_and_visual_presentation": {
+"score": "<1-5>",
+"justification": "<brief explanation>"
+},
+"overall_assessment": "<2-4 sentence
+summary of strengths and weaknesses>",
+"overall_score": "<weighted or simple
+average, rounded to 1 decimal>",
+}
+```
+## Important Instructions
+* Do NOT evaluate factual accuracy — focus
+solely on how the answer is composed and
+presented.
+* Be calibrated — reserve scores of 5 for
+truly exceptional answers and scores of 1 for
+genuinely poor ones. Most answers should
+fall in the 2–4 range.
+* Consider the question type — a simple
+factual question warrants a short, direct
+answer (don't penalize brevity); a complex
+how-to question warrants detailed structure
+(don't penalize length).
+* Be specific in justifications — cite
+concrete phrases, structural choices, or
+formatting decisions rather than making
+generic statements.
+* If a Reference_Answer is provided, use it
+as a benchmark for completeness and
+structure, but the Answer need not mirror it
+exactly to score well.
+**Query**: {{Query}}
+**Answer**: {{Answer}}
+Figure 5: Evaluation Prompt for Composition Axis
+18
